@@ -39,6 +39,8 @@ const BASE_PERMISSION: Record<RepositoryRole, string> = {
 export interface RecordedCall {
   method: string;
   path: string;
+  /** Query string without `?`, empty when there is none. */
+  query: string;
   body?: unknown;
 }
 
@@ -49,6 +51,8 @@ export interface GitHubDouble {
   calls: RecordedCall[];
   /** Grants an installation access to repositories, as selecting them in the App's settings does. */
   install(installationId: number, repositoryIds: number[]): void;
+  /** Removes an installation, as uninstalling the App or revoking it does. */
+  uninstall(installationId: number): void;
   addPullRequest(pr: PullRequestFixture): void;
   /** Gives an account a role on a repository, as adding a collaborator or team does. */
   grantRole(repositoryId: number, login: string, role: RepositoryRole): void;
@@ -56,6 +60,11 @@ export interface GitHubDouble {
   outage: number | null;
   /** Every request answers GitHub's rate-limit 403 until cleared. */
   rateLimited: boolean;
+  /**
+   * Answers a request with the returned status instead of serving it, as a partial outage
+   * does; `null` serves it. Consulted before `outage`.
+   */
+  fault: ((call: RecordedCall) => number | null) | null;
   /**
    * Runs once each pull request read has its answer, before sending it, with how many reads
    * there have been. A test moves the PR on here, as a push landing mid-delivery does, and can
@@ -87,9 +96,13 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     mintedTokens,
     outage: null,
     rateLimited: false,
+    fault: null,
     afterPullRequestRead: null,
     install(installationId, repositoryIds) {
       installations.set(installationId, new Set(repositoryIds));
+    },
+    uninstall(installationId) {
+      installations.delete(installationId);
     },
     addPullRequest(pr) {
       pulls.set(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase(), pr);
@@ -124,6 +137,34 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     );
   }
 
+  /** A pull request as GitHub's REST API represents it. */
+  function pullRequestObject(pr: PullRequestFixture) {
+    const baseFullName = `${pr.owner}/${pr.repo}`;
+    const headRepo = pr.fork
+      ? { id: pr.fork.id, full_name: pr.fork.fullName, fork: true }
+      : { id: pr.repositoryId, full_name: baseFullName, fork: false };
+    return {
+      number: pr.number,
+      node_id: `PR_${pr.repositoryId}_${pr.number}`,
+      html_url: `https://github.com/${baseFullName}/pull/${pr.number}`,
+      state: pr.state ?? "open",
+      draft: pr.draft ?? false,
+      merged: false,
+      body: pr.body ?? null,
+      head: { sha: pr.headSha, ref: pr.headRef ?? "feature", repo: headRepo },
+      base: {
+        sha: pr.baseSha,
+        ref: pr.baseRef ?? "main",
+        repo: {
+          id: pr.repositoryId,
+          full_name: baseFullName,
+          html_url: `https://github.com/${baseFullName}`,
+          fork: false,
+        },
+      },
+    };
+  }
+
   function send(res: ServerResponse, status: number, body: unknown): void {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -134,8 +175,17 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const text = Buffer.concat(chunks).toString();
     const body = text ? JSON.parse(text) : undefined;
-    const path = new URL(req.url ?? "/", "http://github.test").pathname;
-    calls.push({ method: req.method ?? "GET", path, ...(body === undefined ? {} : { body }) });
+    const url = new URL(req.url ?? "/", "http://github.test");
+    const path = url.pathname;
+    const call: RecordedCall = {
+      method: req.method ?? "GET",
+      path,
+      query: url.search.replace(/^\?/, ""),
+      ...(body === undefined ? {} : { body }),
+    };
+    calls.push(call);
+    const faulted = double.fault?.(call) ?? null;
+    if (faulted !== null) return send(res, faulted, { message: "Service unavailable" });
     if (double.outage !== null) return send(res, double.outage, { message: "Service unavailable" });
     if (double.rateLimited) {
       res.setHeader("x-ratelimit-remaining", "0");
@@ -151,7 +201,14 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       const installationId = Number(tokenRoute[1]);
       const granted = installations.get(installationId);
       if (!granted) return send(res, 404, { message: "Not Found" });
-      const requested: number[] = body?.repository_ids ?? [...granted];
+      // Repository names are resolved within what the installation was granted.
+      const named = (body?.repositories as string[] | undefined)?.map(
+        (name) =>
+          [...repositoryIds].find(
+            ([fullName, id]) => fullName.split("/")[1] === name.toLowerCase() && granted.has(id),
+          )?.[1] ?? -1,
+      );
+      const requested: number[] = body?.repository_ids ?? named ?? [...granted];
       if (requested.some((id) => !granted.has(id))) {
         return send(res, 422, { message: "There is at least one repository that does not exist" });
       }
@@ -175,29 +232,59 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       if (!pr || !grant.repositoryIds.has(pr.repositoryId)) {
         return send(res, 404, { message: "Not Found" });
       }
-      const baseFullName = `${pr.owner}/${pr.repo}`;
-      const headRepo = pr.fork
-        ? { id: pr.fork.id, full_name: pr.fork.fullName, fork: true }
-        : { id: pr.repositoryId, full_name: baseFullName, fork: false };
-      const answer = {
-        number: pr.number,
-        node_id: `PR_${pr.repositoryId}_${pr.number}`,
-        html_url: `https://github.com/${baseFullName}/pull/${pr.number}`,
-        state: pr.state ?? "open",
-        draft: pr.draft ?? false,
-        merged: false,
-        body: pr.body ?? null,
-        head: { sha: pr.headSha, ref: pr.headRef ?? "feature", repo: headRepo },
-        base: {
-          sha: pr.baseSha,
-          ref: pr.baseRef ?? "main",
-          repo: { id: pr.repositoryId, full_name: baseFullName, fork: false },
-        },
-      };
+      const answer = pullRequestObject(pr);
       pullRequestReads += 1;
       await double.afterPullRequestRead?.(pullRequestReads);
       return send(res, 200, answer);
     }
+    const installationRoute = path.match(/^\/repos\/([^/]+)\/([^/]+)\/installation$/);
+    if (req.method === "GET" && installationRoute) {
+      if (!appJwtValid(req.headers.authorization)) {
+        return send(res, 401, { message: "A JSON web token could not be decoded" });
+      }
+      const [, owner = "", repo = ""] = installationRoute;
+      const repositoryId = repositoryIds.get(`${owner}/${repo}`.toLowerCase());
+      const installation = [...installations].find(([, granted]) =>
+        granted.has(repositoryId ?? -1),
+      );
+      if (!installation) return send(res, 404, { message: "Not Found" });
+      return send(res, 200, {
+        id: installation[0],
+        account: { login: owner },
+        repository_selection: "selected",
+      });
+    }
+
+    const pullsRoute = path.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls$/);
+    if (req.method === "GET" && pullsRoute) {
+      const [, owner = "", repo = ""] = pullsRoute;
+      const repositoryId = repositoryIds.get(`${owner}/${repo}`.toLowerCase());
+      const grant = tokens.get(req.headers.authorization?.replace(/^(token|Bearer) /, "") ?? "");
+      if (!grant) return send(res, 401, { message: "Bad credentials" });
+      if (repositoryId === undefined || !grant.repositoryIds.has(repositoryId)) {
+        return send(res, 404, { message: "Not Found" });
+      }
+      const state = url.searchParams.get("state") ?? "open";
+      const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
+      const page = Number(url.searchParams.get("page") ?? 1);
+      // Creation order stands in for numbers; GitHub's default is newest first.
+      const ascending = url.searchParams.get("direction") === "asc";
+      const listed = [...pulls.values()]
+        .filter(
+          (pr) =>
+            pr.repositoryId === repositoryId && (state === "all" || (pr.state ?? "open") === state),
+        )
+        .sort((a, b) => (ascending ? a.number - b.number : b.number - a.number));
+      const slice = listed.slice((page - 1) * perPage, page * perPage);
+      if (page * perPage < listed.length) {
+        res.setHeader(
+          "link",
+          `<${double.url}${path}?state=${state}&per_page=${perPage}&page=${page + 1}>; rel="next"`,
+        );
+      }
+      return send(res, 200, slice.map(pullRequestObject));
+    }
+
     const permissionRoute = path.match(
       /^\/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)\/permission$/,
     );

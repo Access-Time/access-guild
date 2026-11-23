@@ -21,7 +21,7 @@ const MAX_PAGES = 10;
 const FINISHED = new Set(["completed", "canceled"]);
 
 /** Every review task the bridge made for one PR, in any state. */
-async function reviewTasksOf(board: SupersessionBoard, of: PullRequestTasks) {
+export async function reviewTasksOf(board: SupersessionBoard, of: PullRequestTasks) {
   const found: MessageView[] = [];
   let after: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
@@ -37,6 +37,19 @@ async function reviewTasksOf(board: SupersessionBoard, of: PullRequestTasks) {
     after = cursor;
   }
   return found.filter((task) => task.task?.by === of.producerActor);
+}
+
+/**
+ * The tasks a supersession pass for `head` would still act on: tasks for another head that are
+ * not yet labelled superseded, or labelled but still unfinished.
+ */
+export function obsoleteTasks(tasks: readonly MessageView[], head: string): MessageView[] {
+  return tasks.filter(
+    (task) =>
+      task.labels?.head !== undefined &&
+      task.labels.head !== head &&
+      (task.labels[SUPERSEDED_BY_LABEL] === undefined || !FINISHED.has(task.task?.state ?? "")),
+  );
 }
 
 /**
@@ -79,12 +92,7 @@ export async function supersedeObsoleteTasks(
   if (alsoConsider && !tasks.some((task) => task.id === alsoConsider.id)) tasks.push(alsoConsider);
   const head = await currentHead();
   if (head === null) return { head, superseded: [] };
-  const obsolete = tasks.filter(
-    (task) =>
-      task.labels?.head !== undefined &&
-      task.labels.head !== head &&
-      (task.labels[SUPERSEDED_BY_LABEL] === undefined || !FINISHED.has(task.task?.state ?? "")),
-  );
+  const obsolete = obsoleteTasks(tasks, head);
   await Promise.all(obsolete.map((task) => supersede(board, task, head)));
   return { head, superseded: obsolete.map((task) => task.id) };
 }

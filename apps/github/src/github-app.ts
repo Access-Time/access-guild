@@ -49,6 +49,32 @@ const pullRequestResponse = z.object({
   base: z.object({ sha: z.string(), ref: z.string(), repo: z.object({ id: z.number().int() }) }),
 });
 
+/** An open PR as GitHub lists it, trimmed to what reconciliation decides whether to admit. */
+export interface OpenPullRequest {
+  number: number;
+  draft: boolean;
+  headSha: string;
+  /** The base repository, as admission's policy and installation checks take it. */
+  repository: { id: number; full_name: string; html_url: string };
+}
+
+const openPullRequestsResponse = z.array(
+  z.object({
+    number: z.number().int().positive(),
+    draft: z.boolean().optional(),
+    head: z.object({ sha: z.string() }),
+    base: z.object({
+      repo: z.object({
+        id: z.number().int().positive(),
+        full_name: z.string(),
+        html_url: z.string(),
+      }),
+    }),
+  }),
+);
+
+const PER_PAGE = 100;
+
 const b64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 
 /** App JWT per GitHub's rules: RS256, issued 60 s in the past for clock drift, under 10 min. */
@@ -114,22 +140,70 @@ export class GitHubApp {
   }
 
   /**
-   * An installation token limited to one repository with read access to pull requests. GitHub
-   * refuses repositories the installation was not granted, which is the installation check.
+   * An installation token limited to one repository, by id or by `owner/name`, with read access
+   * to pull requests. GitHub refuses repositories the installation was not granted, which is the
+   * installation check.
    */
   async installationToken(
     installationId: number,
-    repositoryId: number,
+    repository: number | string,
     permissions: Record<string, "read"> = { pull_requests: "read" },
   ): Promise<string> {
     const { appId, privateKey } = this.#options;
+    const scope =
+      typeof repository === "number"
+        ? { repository_ids: [repository] }
+        : { repositories: [repository.split("/")[1]] };
     const { token } = await this.#request(
       z.object({ token: z.string().min(1) }),
       `/app/installations/${installationId}/access_tokens`,
       appJwt(appId, privateKey),
-      { method: "POST", body: { repository_ids: [repositoryId], permissions } },
+      { method: "POST", body: { ...scope, permissions } },
     );
     return token;
+  }
+
+  /**
+   * The installation of this App that can reach the repository. GitHub answers 404 when the App
+   * is not installed there, was uninstalled, or the repository is not selected.
+   */
+  async repositoryInstallation(repositoryFullName: string): Promise<number> {
+    const { appId, privateKey } = this.#options;
+    const { id } = await this.#request(
+      z.object({ id: z.number().int().positive() }),
+      `/repos/${repositoryFullName}/installation`,
+      appJwt(appId, privateKey),
+    );
+    return id;
+  }
+
+  /**
+   * The repository's open PRs, oldest first, reading at most `maxPages` pages of 100.
+   * `truncated` says more were left unread.
+   */
+  async openPullRequests(
+    token: string,
+    repositoryFullName: string,
+    maxPages: number,
+  ): Promise<{ pulls: OpenPullRequest[]; truncated: boolean }> {
+    const pulls: OpenPullRequest[] = [];
+    for (let page = 1; page <= maxPages; page++) {
+      const listed = await this.#request(
+        openPullRequestsResponse,
+        `/repos/${repositoryFullName}/pulls?state=open&sort=created&direction=asc&per_page=${PER_PAGE}&page=${page}`,
+        token,
+      );
+      pulls.push(
+        ...listed.map((pr) => ({
+          number: pr.number,
+          draft: pr.draft === true,
+          headSha: pr.head.sha,
+          repository: pr.base.repo,
+        })),
+      );
+      if (listed.length < PER_PAGE) return { pulls, truncated: false };
+    }
+    return { pulls, truncated: true };
   }
 
   /**

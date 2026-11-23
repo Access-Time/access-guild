@@ -797,6 +797,7 @@ describe("repository policy and installation access", () => {
     expect(github.calls[0]).toEqual({
       method: "POST",
       path: "/app/installations/77/access_tokens",
+      query: "",
       body: { repository_ids: [1001], permissions: { pull_requests: "read" } },
     });
   });
