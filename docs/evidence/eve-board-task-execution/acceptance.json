@@ -1,0 +1,227 @@
+{
+  "generatedAt": "2026-11-23T09:29:06.379Z",
+  "board": {
+    "team": "access-time",
+    "name": null,
+    "channel": "review-acceptance",
+    "trustedProducer": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+acceptance-bridge"
+  },
+  "reviewer": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
+  "run": "20261123092725-8f1ac0",
+  "untrusted": [
+    {
+      "name": "another actor (your principal without the trusted profile)",
+      "task": "msg_411982b2-f4b9-4184-a98b-ad5a3d5761a9_1",
+      "channel": "review-acceptance"
+    },
+    {
+      "name": "misleading profile name github-bridge",
+      "task": "msg_1004cfcf-6df0-470a-ae41-4453b50bdc15_1",
+      "channel": "review-acceptance"
+    },
+    {
+      "name": "trusted producer outside the review channel",
+      "task": "msg_688521d5-e94d-4185-9763-c8fe7de1a22a_1",
+      "channel": "review-acceptance-elsewhere"
+    }
+  ],
+  "trusted": {
+    "task": "msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1",
+    "requestId": "board-verify:20261123092725-8f1ac0:trusted",
+    "result": {
+      "schema": "access-guild.review-result/v1",
+      "attemptId": "review-msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1-e1",
+      "verdict": "INCOMPLETE",
+      "report": {
+        "message": "msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_3",
+        "attachment": "att_6968c483-5084-43dc-a29a-cb704aa8aebe",
+        "sha256": "850393a1aa32dff83cce3fa8fe826616aa0c2a3c4ab931ac0808c8fb85978f95"
+      }
+    },
+    "thread": [
+      {
+        "id": "msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_2",
+        "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
+        "createdAt": "2026-11-23T09:28:45.240Z",
+        "text": "Review attempt review-msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1-e1 started for access-guild/board-acceptance#4476513 at c33c43020fe7b35766c38b4f5e8bed9ad0f1e8c3 (claim epoch 1, lease until 2026-11-23T09:33:44.487Z).\n\n```review-attempt\n{\n  \"taskId\": \"msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1\",\n  \"attemptId\": \"review-msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1-e1\",\n  \"requestId\": \"board-verify:20261123092725-8f1ac0:trusted\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 4476513,\n    \"headSha\": \"c33c43020fe7b35766c38b4f5e8bed9ad0f1e8c3\",\n    \"baseSha\": \"d4f2ce525711f68ab4a0faf06659ea2f17175a05\"\n  },\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T09:33:44.487Z\"\n}\n```",
+        "attachments": []
+      },
+      {
+        "id": "msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_3",
+        "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
+        "createdAt": "2026-11-23T09:28:51.694Z",
+        "text": "Review report for access-guild/board-acceptance#4476513 at c33c43020fe7b35766c38b4f5e8bed9ad0f1e8c3 (review-msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1-e1).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#4476513 at c33c43020fe7b35766c38b4f5e8bed9ad0f1e8c3: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M83VS1N3KEJQWGMDWD351Y5E\n\nThe full structured report is attached as review-report.json.",
+        "attachments": [
+          "att_6968c483-5084-43dc-a29a-cb704aa8aebe"
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "name": "reviewer Board worker running with an accepted credential",
+      "status": "PASS",
+      "detail": {
+        "identity": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer"
+      }
+    },
+    {
+      "name": "reviewer leaves another actor (your principal without the trusted profile) unclaimed and unanswered",
+      "status": "PASS",
+      "detail": {
+        "task": "msg_411982b2-f4b9-4184-a98b-ad5a3d5761a9_1",
+        "state": "ready",
+        "epoch": 0,
+        "touched": false
+      }
+    },
+    {
+      "name": "reviewer leaves misleading profile name github-bridge unclaimed and unanswered",
+      "status": "PASS",
+      "detail": {
+        "task": "msg_1004cfcf-6df0-470a-ae41-4453b50bdc15_1",
+        "state": "ready",
+        "epoch": 0,
+        "touched": false
+      }
+    },
+    {
+      "name": "reviewer leaves trusted producer outside the review channel unclaimed and unanswered",
+      "status": "PASS",
+      "detail": {
+        "task": "msg_688521d5-e94d-4185-9763-c8fe7de1a22a_1",
+        "state": "ready",
+        "epoch": 0,
+        "touched": false
+      }
+    },
+    {
+      "name": "no model sessions while idle or offered only untrusted work",
+      "status": "PASS",
+      "detail": {
+        "newSessions": [],
+        "idleSeconds": 70
+      }
+    },
+    {
+      "name": "untrusted tasks in the review channel were examined and denied by the reviewer",
+      "status": "PASS",
+      "detail": {
+        "denied": [
+          "msg_411982b2-f4b9-4184-a98b-ad5a3d5761a9_1",
+          "msg_1004cfcf-6df0-470a-ae41-4453b50bdc15_1"
+        ]
+      }
+    },
+    {
+      "name": "trusted task completed",
+      "status": "PASS",
+      "detail": {
+        "task": "msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1",
+        "state": "completed",
+        "reason": null
+      }
+    },
+    {
+      "name": "completion result names an accepted report",
+      "status": "PASS",
+      "detail": {
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1-e1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_3\",\"attachment\":\"att_6968c483-5084-43dc-a29a-cb704aa8aebe\",\"sha256\":\"850393a1aa32dff83cce3fa8fe826616aa0c2a3c4ab931ac0808c8fb85978f95\"}}"
+      }
+    },
+    {
+      "name": "attempt recorded on the task by the reviewer before its report",
+      "status": "PASS",
+      "detail": {
+        "attempt": "msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_2",
+        "report": "msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_3",
+        "attemptId": "review-msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1-e1"
+      }
+    },
+    {
+      "name": "granted lease within the hosted five-minute cap",
+      "status": "PASS",
+      "detail": {
+        "leaseUntil": "2026-11-23T09:33:44.487Z",
+        "grantedMs": 299247
+      }
+    },
+    {
+      "name": "report stored by the reviewer with a readable summary and the report attachment",
+      "status": "PASS",
+      "detail": {
+        "reply": "msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_3",
+        "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer"
+      }
+    },
+    {
+      "name": "accepted report is contract-valid, matches its digest and is bound to the task and snapshot",
+      "status": "PASS",
+      "detail": {
+        "digestMatches": true,
+        "verdict": "INCOMPLETE",
+        "binding": {
+          "taskId": "msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1",
+          "attemptId": "review-msg_5e792ce6-ac9c-496a-8c30-615073ad77fb_1-e1",
+          "requestId": "board-verify:20261123092725-8f1ac0:trusted",
+          "repository": {
+            "id": 1,
+            "fullName": "access-guild/board-acceptance"
+          },
+          "pullRequest": {
+            "number": 4476513,
+            "headSha": "c33c43020fe7b35766c38b4f5e8bed9ad0f1e8c3",
+            "baseSha": "d4f2ce525711f68ab4a0faf06659ea2f17175a05"
+          }
+        }
+      }
+    },
+    {
+      "name": "a fresh Eve session tagged with the attempt ran real inference after the claim",
+      "status": "PASS",
+      "detail": {
+        "sessions": [
+          {
+            "sessionId": "wrun_01M83VS1N3KEJQWGMDWD351Y5E",
+            "startedAt": "2026-11-23T09:28:45.528Z",
+            "outcome": "completed",
+            "models": [
+              "local-proxy/gpt-6.1-sol"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "no other model sessions during the run",
+      "status": "PASS",
+      "detail": {
+        "unrelated": []
+      }
+    },
+    {
+      "name": "reviewer logs the claim, a lease renewal before storing the report and the completion, without claim loss",
+      "status": "PASS"
+    },
+    {
+      "name": "task thread, report and reviewer logs carry no credentials",
+      "status": "PASS",
+      "detail": {
+        "leaked": []
+      }
+    },
+    {
+      "name": "claim lost during the attempt: the stale owner stored no report and did not complete the task",
+      "status": "PASS",
+      "detail": {
+        "task": "msg_35247d29-dc1f-4e78-95a4-d463c8da5f06_1",
+        "canceledDuringAttempt": true,
+        "state": "canceled",
+        "reviewerLog": [
+          "task msg_35247d29-dc1f-4e78-95a4-d463c8da5f06_1 claimed (epoch 1, lease until 2026-11-23T09:33:59.416Z); review-msg_35247d29-dc1f-4e78-95a4-d463c8da5f06_1-e1",
+          "task msg_35247d29-dc1f-4e78-95a4-d463c8da5f06_1 review-msg_35247d29-dc1f-4e78-95a4-d463c8da5f06_1-e1 stopped (claim lost: this claim on msg_35247d29-dc1f-4e78-95a4-d463c8da5f06_1 is over (not_claimed): claim it again); nothing accepted"
+        ]
+      }
+    }
+  ]
+}

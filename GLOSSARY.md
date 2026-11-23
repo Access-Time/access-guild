@@ -23,6 +23,10 @@ A score from 1 to 5 expressing confidence that the reviewed changes are correct,
 A request on the task board to review a fixed PR snapshot. Completion means the review was performed and its validated report accepted on Board, including when its code verdict is FAIL. GitHub delivery is tracked separately.
 _Avoid_: Review job
 
+**Review report**:
+The validated, platform-neutral result of a review attempt, bound to its task, attempt and PR snapshot: verdict, confidence, explanation, Standards/Spec coverage, findings and limitations. It is accepted only when the reviewer completes the task under a valid claim with a result naming it; a stored report without that completion is not publication authority.
+_Avoid_: Review comment
+
 **Review attempt**:
 One execution of a review task under a valid claim, linked to its review sessions and evidence. Recovery or an authorized manual re-review can require a fresh attempt even when the PR head has not changed.
 

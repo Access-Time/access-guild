@@ -3,6 +3,7 @@
 Recorded results from real runs. Files here are synthetic run output (session ids, model ids, replies, check statuses); they never contain credentials. Acceptance runs scan generated evidence for runtime secrets before writing it.
 
 - [factory-foundation/](factory-foundation/acceptance.json): maintained factory runtime acceptance, produced by `pnpm factory verify --restart --provider-failure --retention --evidence docs/evidence/factory-foundation`. `session-N.ndjson` files are the raw Eve session streams; `diagnostics-N.json` files are the reviewer's local diagnostic evidence for the same sessions (`pnpm factory inspect --json`).
+- [eve-board-task-execution/](eve-board-task-execution/acceptance.json): hosted Board acceptance of the reviewer's task lifecycle, produced by `pnpm factory board-verify --idle 70 --evidence docs/evidence/eve-board-task-execution` against the team board, with the accepted `review-report.json` (placeholder analysis) and the attempt session's local diagnostics.
 - [prototype/](prototype/): exploratory proofs that preceded the factory.
 
 ## Prototype evidence

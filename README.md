@@ -35,6 +35,34 @@ pnpm factory verify
 
 `verify` also checks that the running reviewer image was built for the model selected in `.env`. Other commands: `pnpm factory status` (service state, health and the model the running reviewer was built with), `pnpm factory down` (stops services; never removes volumes or credentials). Never run `docker compose down -v` or remove the proxy auth volume: it holds provider logins.
 
+### Work review tasks from Board
+
+The reviewer claims review tasks from the team's hosted Board itself (see [architecture](docs/architecture.md#board-task-execution)). Without Board settings its worker stays off and the reviewer only serves operators. To turn it on, give it the review channel, the trusted producer and a Board credential, then restart it:
+
+```sh
+pnpm factory board-setup --team <team slug> --channel review \
+  --producer vercel:project:<bridge project id>:production \
+  --token-file <private file with a Vercel token for the team>
+pnpm factory up
+```
+
+The token is checked against Board (the command prints the actor the reviewer writes as, never the token), stored as `.state/reviewer/board-token` (0400) and read by the reviewer at each request. The principal it belongs to can do everything on the team board, so prefer a dedicated account's team-scoped token; `--vercel-login` instead of `--token-file` copies your own Vercel CLI login, which is convenient for acceptance but puts your whole account in the reviewer container. `--producer` is the bridge's production principal (or `<principal>+<profile>` to accept a single profile); a handle is refused. Rerun `board-setup` to rotate the credential.
+
+The reviewer then logs `[board-worker] Board identity <actor>` and works one trusted ready task at a time: it records the attempt on the task, runs a fresh Eve session, stores the report as `review-report.json` with a readable summary, and completes the task naming that report. Review analysis is a placeholder for now: every report is `INCOMPLETE` and says no code was inspected.
+
+#### Hosted Board acceptance
+
+`pnpm factory board-verify` proves the lifecycle on the hosted board with your Vercel login as producer and observer. It creates its own trusted task, so for the run point the reviewer at a profile of your own principal and a separate channel, then restore the bridge producer:
+
+```sh
+pnpm factory board-setup --team <team slug> --channel review-acceptance \
+  --producer <your principal>+acceptance-bridge --token-file <token file>   # or --vercel-login
+pnpm factory up
+pnpm factory board-verify [--idle 70] [--wait 240] [--evidence docs/evidence/eve-board-task-execution]
+```
+
+(`vb whoami --scope <team>` with `npx @vercel/board@0.54.0` shows your principal.) It checks that the reviewer, with only untrusted work on Board for `--idle` seconds (longer than its one-minute discovery period), starts no model session and leaves tasks by your principal without the trusted profile, by a misleading `github-bridge` profile and in another channel unclaimed; that a trusted task is claimed under a lease of at most five minutes, recorded, reviewed in one fresh Eve session after the claim and completed with a contract-valid report whose digest the completion names; and that a task canceled during its attempt is left canceled with nothing stored or completed by the reviewer. It cancels its untrusted tasks afterwards; the completed one stays. Evidence is scanned for secrets before it is written. Cross-principal trust against the deployed bridge is outside this run.
+
 ### What bootstrap creates
 
 | Item                             | Location                      | Notes                                                                        |
@@ -42,6 +70,7 @@ pnpm factory verify
 | Proxy config with client API key | `.state/proxy/config.yaml`    | mode 0400, directory 0700                                                    |
 | Reviewer proxy client key        | `.state/reviewer/proxy-key`   | same key; mounted as a Compose secret                                        |
 | Reviewer operator key            | `.state/reviewer/eve-key`     | bearer key for the reviewer API                                              |
+| Reviewer Board credential        | `.state/reviewer/board-token` | empty until `pnpm factory board-setup`; mounted as a Compose secret          |
 | Compose settings                 | `.env`                        | non-secret: state dir, auth volume, model, port, retention, reviewer uid/gid |
 | Provider auth volume             | Docker volume named in `.env` | external to Compose; reused, never deleted                                   |
 

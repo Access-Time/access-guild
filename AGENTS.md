@@ -4,14 +4,14 @@ Self-hosted AI development factory. Start with [architecture](docs/architecture.
 
 ## Where things live
 
-| Path               | Owns                                                                                                              |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `agents/reviewer/` | Reviewer Eve agent: its own package, Dockerfile and runtime. `agent/` is Eve config; `src/` holds tested helpers. |
-| `infra/`           | Operator CLI (`pnpm factory …`): credential bootstrap, provider login, startup, real acceptance checks.           |
-| `compose.yaml`     | Self-hosted runtime: upstream CLIProxyAPI + reviewer.                                                             |
-| `apps/github/`     | GitHub bridge, its own Vercel project (not Compose): signed webhook intake admitting Board review tasks.          |
-| `packages/`        | Shared exchange contracts (`contracts/`: the review request); integration packages arrive with a real consumer.   |
-| `docs/evidence/`   | Recorded run evidence, including preserved prototype proofs.                                                      |
+| Path               | Owns                                                                                                                                                  |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents/reviewer/` | Reviewer Eve agent: its own package, Dockerfile and runtime, including its Board task lifecycle. `agent/` is Eve config; `src/` holds tested helpers. |
+| `infra/`           | Operator CLI (`pnpm factory …`): credential bootstrap, provider login, startup, real acceptance checks.                                               |
+| `compose.yaml`     | Self-hosted runtime: upstream CLIProxyAPI + reviewer.                                                                                                 |
+| `apps/github/`     | GitHub bridge, its own Vercel project (not Compose): signed webhook intake admitting Board review tasks.                                              |
+| `packages/`        | Shared exchange contracts (`contracts/`: review request and review report/result); integration packages arrive with a real consumer.                  |
+| `docs/evidence/`   | Recorded run evidence, including preserved prototype proofs.                                                                                          |
 
 ## Workflow
 
@@ -19,6 +19,7 @@ Self-hosted AI development factory. Start with [architecture](docs/architecture.
 - `pnpm format` fixes formatting. Each package has `typecheck`, `test` and, where relevant, `build`.
 - Runtime changes need the real acceptance run: `pnpm factory up && pnpm factory verify`. Container health alone is not proof.
 - Bridge changes need hosted acceptance on the deployed bridge: `pnpm factory bridge-verify` (see README). Local rehearsal tests do not prove hosted delivery.
+- Reviewer Board lifecycle changes need hosted Board acceptance: `pnpm factory board-verify` (see README). Local-backend tests do not prove hosted claim semantics.
 
 ## Hard rules
 
