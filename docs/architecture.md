@@ -16,10 +16,10 @@ GitHub ──webhook──▶ apps/github bridge ──▶ Board ◀──outbou
 
 ## Self-hosted runtime
 
-| Service    | Image                                             | Reachability                            | State                                                                                                      |
-| ---------- | ------------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `proxy`    | `eceasy/cli-proxy-api:v8.1.1` (digest pinned)     | project network only, no published port | provider OAuth in the external volume named by `PROXY_AUTH_VOLUME`; config from `.state/proxy/config.yaml` |
-| `reviewer` | built from `agents/reviewer` (Node 24, Eve 1.3.0) | `127.0.0.1:${REVIEWER_PORT}`            | Eve sessions in volume `reviewer-data`; secrets mounted from `.state/reviewer/`                            |
+| Service    | Image                                             | Reachability                            | State                                                                                                                              |
+| ---------- | ------------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `proxy`    | `eceasy/cli-proxy-api:v8.1.1` (digest pinned)     | project network only, no published port | provider OAuth in the external volume named by `PROXY_AUTH_VOLUME`; config from `.state/proxy/config.yaml`                         |
+| `reviewer` | built from `agents/reviewer` (Node 24, Eve 1.3.0) | `127.0.0.1:${REVIEWER_PORT}`            | Eve sessions in volume `reviewer-data`; diagnostic evidence in volume `reviewer-evidence`; secrets mounted from `.state/reviewer/` |
 
 The reviewer runs as `node`, read-only root filesystem, all capabilities dropped, `no-new-privileges`, memory/CPU/PID limits, no Docker socket and no home mounts. The proxy is upstream and runs as its image's root user, with capabilities dropped and no published ports.
 
@@ -35,9 +35,13 @@ The reviewer runs as `node`, read-only root filesystem, all capabilities dropped
 
 `pnpm factory bootstrap` writes `.state/` (0700 directories, 0400 files) and a non-secret `.env`. The proxy auth volume is declared external, so Compose never creates or deletes it; migration reuses the prototype's authenticated volume in place. Provider login (`pnpm factory login codex`) is an explicit interactive step.
 
-## Persistence
+## Persistence and diagnostics
 
-Eve session/workflow storage lives in the `reviewer-data` volume and survives container restart and replacement. Explicit 30-day diagnostic retention and evidence capture belong to the diagnostics slice.
+Eve session/workflow storage lives in the `reviewer-data` volume (Eve local World, `retention: "default"`) and survives container restart and replacement. The factory does not prune it.
+
+Local diagnostic evidence lives in a separate `reviewer-evidence` volume. `agents/reviewer/agent/instrumentation/diagnostics.ts` subscribes to Eve lifecycle events and records them through `src/evidence-store.ts`: one append-only NDJSON file per session, with the attempt reference (session title set by the Eve channel from `clientContext.attempt`), model runs, replies, tool calls and failures classified as auth/config/inference/tool/persistence. The store redacts runtime secret values on every write and bounds oversized values.
+
+Retention (`DIAGNOSTIC_RETENTION_DAYS`, default 30, set by bootstrap) runs in the reviewer at startup and hourly, and on demand through `pnpm factory prune`. It removes settled sessions whose last activity is older than the period and touches nothing but session evidence files. Board and provider retention are separate policies. Operators read evidence through `pnpm factory sessions|inspect`, which run `src/evidence-cli.ts` inside the reviewer container.
 
 ## Not yet present
 

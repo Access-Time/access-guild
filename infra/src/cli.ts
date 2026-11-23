@@ -1,21 +1,44 @@
-import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { compose, composeInteractive, type DockerContext, docker, volumeExists } from "./docker.ts";
 import { EveClient } from "./eve-client.ts";
-import { bootstrapState, type ComposeSettings, readComposeSettings } from "./state.ts";
+import {
+  applyRetention,
+  describeEvent,
+  describeSession,
+  listSessions,
+  showSession,
+} from "./evidence.ts";
+import {
+  bootstrapState,
+  type ComposeSettings,
+  DEFAULT_RETENTION_DAYS,
+  readComposeSettings,
+  SECRET_FILES,
+} from "./state.ts";
 import { verify } from "./verify.ts";
 
 const USAGE = `Usage: pnpm factory <command> [options]
 
   bootstrap [--proxy-auth-volume NAME] [--model ID] [--port N] [--state-dir DIR]
+            [--retention-days N]
                  Provision local credentials and Compose settings (idempotent).
+                 Local diagnostic retention defaults to 30 days.
   login codex    Interactive provider device login inside the proxy (operator TTY).
   up             Build and start proxy + reviewer, wait until ready.
   status         Show service state and reviewer health.
   down           Stop services. Never removes volumes or credentials.
-  verify [--restart] [--provider-failure] [--evidence DIR]
+  sessions [--attempt REF]
+                 List reviewer sessions from local diagnostic evidence.
+  inspect <session-or-attempt> [--json] [--stream]
+                 Show a session's evidence (lifecycle, model runs, tool calls,
+                 replies, classified failures). --stream also replays Eve's own
+                 stored session event stream.
+  prune          Apply the configured local diagnostic retention now.
+  verify [--restart] [--provider-failure] [--retention] [--evidence DIR]
                  Real acceptance: rejected credentials, authenticated Eve turn
-                 through the proxy, hardening and secret checks.`;
+                 through the proxy, diagnostic evidence, hardening and secret checks.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -26,7 +49,8 @@ function settings(): ComposeSettings {
   if (!values.FACTORY_STATE_DIR || !values.PROXY_AUTH_VOLUME) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
   }
-  return values as ComposeSettings;
+  // Settings written before retention was configurable get the 30-day default.
+  return { DIAGNOSTIC_RETENTION_DAYS: DEFAULT_RETENTION_DAYS, ...values } as ComposeSettings;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -40,6 +64,11 @@ async function main(argv: string[]): Promise<number> {
       "state-dir": { type: "string" },
       restart: { type: "boolean", default: false },
       "provider-failure": { type: "boolean", default: false },
+      retention: { type: "boolean", default: false },
+      "retention-days": { type: "string" },
+      attempt: { type: "string" },
+      json: { type: "boolean", default: false },
+      stream: { type: "boolean", default: false },
       evidence: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -61,6 +90,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values["proxy-auth-volume"] ? { proxyAuthVolume: values["proxy-auth-volume"] } : {}),
         ...(values.model ? { reviewerModel: values.model } : {}),
         ...(values.port ? { reviewerPort: values.port } : {}),
+        ...(values["retention-days"] ? { retentionDays: values["retention-days"] } : {}),
       });
       const volume = result.settings.PROXY_AUTH_VOLUME;
       const reused = volumeExists(volume);
@@ -71,7 +101,9 @@ async function main(argv: string[]): Promise<number> {
       console.log(
         `Proxy auth volume: ${volume} (${reused ? "existing, reused" : "created, empty"}).`,
       );
-      console.log(`Settings written to ${result.envFile}.`);
+      console.log(
+        `Settings written to ${result.envFile} (local diagnostic retention ${result.settings.DIAGNOSTIC_RETENTION_DAYS} days).`,
+      );
       console.log(
         reused
           ? "Next: `pnpm factory up`, then `pnpm factory verify`."
@@ -123,10 +155,56 @@ async function main(argv: string[]): Promise<number> {
       settings();
       await composeInteractive(ctx, ["down"]);
       return 0;
+    case "sessions": {
+      settings();
+      const sessions = listSessions(ctx).filter(
+        (session) => values.attempt === undefined || session.attempt === values.attempt,
+      );
+      if (values.json) console.log(JSON.stringify(sessions, null, 2));
+      else for (const session of sessions) console.log(describeSession(session));
+      if (!values.json) console.log(`${sessions.length} session(s) with local evidence.`);
+      return 0;
+    }
+    case "inspect": {
+      const current = settings();
+      if (!argument) throw new Error("Usage: pnpm factory inspect <session-or-attempt>");
+      const { session, events } = showSession(ctx, argument);
+      if (values.json) {
+        console.log(JSON.stringify({ session, events }, null, 2));
+      } else {
+        console.log(describeSession(session));
+        for (const failure of session.failures) {
+          console.log(`failure  ${failure.category}  ${failure.name}: ${failure.message}`);
+        }
+        for (const event of events) console.log(describeEvent(event));
+      }
+      if (values.stream) {
+        const key = readFileSync(
+          join(current.FACTORY_STATE_DIR, SECRET_FILES.reviewerEveKey),
+          "utf8",
+        ).trim();
+        console.log(`--- Eve session stream ${session.sessionId}`);
+        await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, `Bearer ${key}`).replay(
+          session.sessionId,
+          (line) => console.log(line),
+        );
+      }
+      return 0;
+    }
+    case "prune": {
+      settings();
+      const report = applyRetention(ctx);
+      console.log(
+        `Local diagnostic retention ${report.retentionDays} days: removed ${report.removed.length} expired session(s), kept ${report.kept}.`,
+      );
+      for (const sessionId of report.removed) console.log(`removed ${sessionId}`);
+      return 0;
+    }
     case "verify":
       return (await verify(ctx, settings(), {
         restart: values.restart,
         providerFailure: values["provider-failure"],
+        retention: values.retention,
         evidenceDir: values.evidence ? resolve(values.evidence) : undefined,
       }))
         ? 0

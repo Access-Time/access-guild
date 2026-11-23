@@ -2,6 +2,8 @@
 
 export interface Turn {
   sessionId: string;
+  /** Review-attempt reference the session was tagged with, if any. */
+  attempt?: string;
   outcome: string | null;
   reply: string;
   modelIds: string[];
@@ -62,14 +64,49 @@ export class EveClient {
     return response.status;
   }
 
-  async startTurn(message: string): Promise<string> {
+  /** Starts a session; `attempt` tags it with a review-attempt reference for tracing. */
+  async startTurn(message: string, attempt?: string): Promise<string> {
     const response = await fetch(`${this.baseUrl}/eve/v1/session`, {
       method: "POST",
       headers: this.headers(),
-      body: JSON.stringify({ message }),
+      body: JSON.stringify(
+        attempt === undefined ? { message } : { message, clientContext: { attempt } },
+      ),
     });
     if (!response.ok) throw new Error(`Session creation failed: HTTP ${response.status}`);
     return ((await response.json()) as { sessionId: string }).sessionId;
+  }
+
+  /**
+   * Replays a session's stored event stream from the start, as Eve serves it, until the
+   * stream is quiet for `idleMs` (a live session's stream otherwise stays open).
+   */
+  async replay(sessionId: string, onRecord: (line: string) => void, idleMs = 3000): Promise<void> {
+    const controller = new AbortController();
+    let idle = setTimeout(() => controller.abort(), idleMs);
+    try {
+      const response = await fetch(`${this.baseUrl}/eve/v1/session/${sessionId}/stream`, {
+        headers: this.headers(),
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        throw new Error(`Session stream failed: HTTP ${response.status}`);
+      }
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for await (const chunk of response.body) {
+        clearTimeout(idle);
+        idle = setTimeout(() => controller.abort(), idleMs);
+        buffer += decoder.decode(chunk, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) if (line.trim()) onRecord(line.trim());
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      clearTimeout(idle);
+    }
   }
 
   /** Reads the session event stream from the start until the first turn settles. */

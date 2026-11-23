@@ -57,6 +57,7 @@ describe("credential bootstrap", () => {
       PROXY_AUTH_VOLUME: "existing-auth",
       REVIEWER_MODEL: "gpt-6.1-sol",
       REVIEWER_PORT: "3002",
+      DIAGNOSTIC_RETENTION_DAYS: "30",
     });
     const env = read(envFile);
     for (const secret of ["reviewer/proxy-key", "reviewer/eve-key"]) {
@@ -82,6 +83,21 @@ describe("credential bootstrap", () => {
       REVIEWER_PORT: "3555",
     });
     expect(result.created).toBe(false);
+  });
+
+  it("records a configured local diagnostic retention and keeps it on later runs", () => {
+    bootstrapState({ stateDir, envFile, retentionDays: "14" });
+    bootstrapState({ stateDir, envFile });
+
+    expect(readComposeSettings(envFile).DIAGNOSTIC_RETENTION_DAYS).toBe("14");
+  });
+
+  it("rejects a retention that is not a positive whole number of days", () => {
+    for (const retentionDays of ["0", "-1", "2.5", "month"]) {
+      expect(() => bootstrapState({ stateDir, envFile, retentionDays })).toThrow(
+        /retention .*whole number of days/i,
+      );
+    }
   });
 
   it("refuses to guess when credential state is partial", () => {

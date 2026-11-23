@@ -1,9 +1,10 @@
 {
-  "generatedAt": "2026-11-23T05:44:58.846Z",
+  "generatedAt": "2026-11-23T06:03:46.606Z",
   "model": "gpt-6.1-sol",
   "proxyAuthVolume": "access-guild-proxy-poc_auth",
-  "reviewerImage": "sha256:068e5e699355eb6a0df523110732c54e31fe8bc15ddfb2aaa91097f4144809b3",
+  "reviewerImage": "sha256:63603d76632e72850af6a33684722258c0952dd7bc98cf87230071c0a35e1785",
   "dockerServer": "28.5.1",
+  "diagnosticRetentionDays": 30,
   "checks": [
     {
       "name": "reviewer runs unprivileged with narrow mounts and limits",
@@ -14,7 +15,8 @@
         "mounts": [
           "/app/agents/reviewer/.eve/.workflow-data",
           "/run/secrets/reviewer_eve_key",
-          "/run/secrets/reviewer_proxy_key"
+          "/run/secrets/reviewer_proxy_key",
+          "/var/lib/reviewer/evidence"
         ],
         "forbidden": 0
       }
@@ -83,7 +85,7 @@
       "name": "authenticated Eve turn through proxy",
       "status": "PASS",
       "detail": {
-        "sessionId": "wrun_01M83EYBHQSBY7ZZQF8WW3MSKS",
+        "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
         "outcome": "completed",
         "reply": "Hello world",
         "modelIds": [
@@ -92,12 +94,71 @@
       }
     },
     {
+      "name": "turn recorded as traceable session reference and evidence",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123060301_pxzw1t-attempt-1",
+        "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+        "outcome": "completed",
+        "models": [
+          "local-proxy/gpt-6.1-sol"
+        ],
+        "failures": [],
+        "events": 7
+      }
+    },
+    {
       "name": "session history readable after restart",
       "status": "PASS",
       "detail": {
-        "sessionId": "wrun_01M83EYBHQSBY7ZZQF8WW3MSKS",
+        "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
         "outcome": "completed",
         "reply": "Hello world"
+      }
+    },
+    {
+      "name": "diagnostic evidence readable after restart",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123060301_pxzw1t-attempt-1",
+        "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+        "outcome": "completed",
+        "models": [
+          "local-proxy/gpt-6.1-sol"
+        ],
+        "failures": [],
+        "events": 7
+      }
+    },
+    {
+      "name": "reviewer container replaced",
+      "status": "PASS",
+      "detail": {
+        "before": "7af78c9f4615",
+        "after": "202e5369ad51"
+      }
+    },
+    {
+      "name": "session history readable after container replacement",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+        "outcome": "completed",
+        "reply": "Hello world"
+      }
+    },
+    {
+      "name": "diagnostic evidence readable after container replacement",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123060301_pxzw1t-attempt-1",
+        "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+        "outcome": "completed",
+        "models": [
+          "local-proxy/gpt-6.1-sol"
+        ],
+        "failures": [],
+        "events": 7
       }
     },
     {
@@ -124,10 +185,10 @@
       }
     },
     {
-      "name": "authenticated inference after restart",
+      "name": "authenticated inference after restart and replacement",
       "status": "PASS",
       "detail": {
-        "sessionId": "wrun_01M83EYGE8CR7TX8ZXWWYT9G0N",
+        "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
         "outcome": "completed",
         "reply": "Hello world",
         "modelIds": [
@@ -136,10 +197,24 @@
       }
     },
     {
+      "name": "diagnostic evidence for turn after restart",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123060301_pxzw1t-attempt-2",
+        "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
+        "outcome": "completed",
+        "models": [
+          "local-proxy/gpt-6.1-sol"
+        ],
+        "failures": [],
+        "events": 7
+      }
+    },
+    {
       "name": "unavailable model fails visibly without fallback",
       "status": "PASS",
       "detail": {
-        "sessionId": "wrun_01M83EYV157ERYTDRMRNZPA7XH",
+        "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
         "outcome": "cancelled",
         "modelIds": [
           "local-proxy/gpt-unavailable-factory-check"
@@ -157,10 +232,108 @@
       }
     },
     {
+      "name": "provider failure recorded as inference failure, not auth/config",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123060301_pxzw1t-attempt-3",
+        "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
+        "outcome": "failed",
+        "models": [
+          "local-proxy/gpt-unavailable-factory-check"
+        ],
+        "failures": [
+          {
+            "category": "inference",
+            "message": "unknown provider for model gpt-unavailable-factory-check"
+          }
+        ],
+        "events": 8
+      }
+    },
+    {
+      "name": "configured local diagnostic retention applies",
+      "status": "PASS",
+      "detail": {
+        "configured": "30",
+        "effective": 30
+      }
+    },
+    {
+      "name": "synthetic evidence with controlled timestamps recorded",
+      "status": "PASS",
+      "detail": {
+        "run": "verify_20261123060301_pxzw1t"
+      }
+    },
+    {
+      "name": "expired evidence removed by retention",
+      "status": "PASS",
+      "detail": {
+        "removed": [
+          "verify_20261123060301_pxzw1t_expired"
+        ]
+      }
+    },
+    {
+      "name": "unexpired and active evidence kept by retention",
+      "status": "PASS",
+      "detail": {
+        "kept": [
+          "verify_20261123060301_pxzw1t_unexpired",
+          "verify_20261123060301_pxzw1t_active",
+          "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ"
+        ]
+      }
+    },
+    {
+      "name": "retention leaves unrelated files in the evidence volume",
+      "status": "PASS",
+      "detail": {
+        "cleanedTestEvidence": 2
+      }
+    },
+    {
+      "name": "Eve session history intact after retention",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ"
+      }
+    },
+    {
+      "name": "proxy rejects missing client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy rejects malformed client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy has authenticated provider route for selected model",
+      "status": "PASS",
+      "detail": {
+        "status": 200,
+        "model": "gpt-6.1-sol",
+        "owner": "openai"
+      }
+    },
+    {
+      "name": "reviewer and proxy logs contain no runtime secrets",
+      "status": "PASS",
+      "detail": {
+        "found": []
+      }
+    },
+    {
       "name": "reviewer build context excludes state, env and unrelated files",
       "status": "PASS",
       "detail": {
-        "files": 9,
+        "files": 14,
         "unexpected": []
       }
     },
@@ -181,19 +354,25 @@
   ],
   "sessions": [
     {
-      "file": "session-1.ndjson",
-      "sessionId": "wrun_01M83EYBHQSBY7ZZQF8WW3MSKS",
-      "outcome": "completed"
+      "attempt": "verify_20261123060301_pxzw1t-attempt-1",
+      "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+      "outcome": "completed",
+      "stream": "session-1.ndjson",
+      "diagnostics": "diagnostics-1.json"
     },
     {
-      "file": "session-2.ndjson",
-      "sessionId": "wrun_01M83EYGE8CR7TX8ZXWWYT9G0N",
-      "outcome": "completed"
+      "attempt": "verify_20261123060301_pxzw1t-attempt-2",
+      "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
+      "outcome": "completed",
+      "stream": "session-2.ndjson",
+      "diagnostics": "diagnostics-2.json"
     },
     {
-      "file": "session-3.ndjson",
-      "sessionId": "wrun_01M83EYV157ERYTDRMRNZPA7XH",
-      "outcome": "cancelled"
+      "attempt": "verify_20261123060301_pxzw1t-attempt-3",
+      "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
+      "outcome": "cancelled",
+      "stream": "session-3.ndjson",
+      "diagnostics": "diagnostics-3.json"
     }
   ]
 }

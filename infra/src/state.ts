@@ -8,7 +8,11 @@ export interface ComposeSettings {
   PROXY_AUTH_VOLUME: string;
   REVIEWER_MODEL: string;
   REVIEWER_PORT: string;
+  /** Local diagnostic evidence retention in days. Board and provider retention are separate. */
+  DIAGNOSTIC_RETENTION_DAYS: string;
 }
+
+export const DEFAULT_RETENTION_DAYS = "30";
 
 export interface BootstrapOptions {
   stateDir: string;
@@ -16,6 +20,7 @@ export interface BootstrapOptions {
   proxyAuthVolume?: string;
   reviewerModel?: string;
   reviewerPort?: string;
+  retentionDays?: string;
 }
 
 export interface BootstrapResult {
@@ -96,6 +101,11 @@ function writeComposeSettings(envFile: string, settings: ComposeSettings): void 
  */
 export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   const { stateDir, envFile } = options;
+  if (options.retentionDays !== undefined && !/^[1-9]\d*$/.test(options.retentionDays)) {
+    throw new Error(
+      `Diagnostic retention must be a positive whole number of days (got "${options.retentionDays}").`,
+    );
+  }
   ensurePrivateDir(stateDir);
   ensurePrivateDir(join(stateDir, "proxy"));
   ensurePrivateDir(join(stateDir, "reviewer"));
@@ -123,6 +133,8 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
       options.proxyAuthVolume ?? previous.PROXY_AUTH_VOLUME ?? DEFAULT_PROXY_AUTH_VOLUME,
     REVIEWER_MODEL: options.reviewerModel ?? previous.REVIEWER_MODEL ?? "gpt-6.1-sol",
     REVIEWER_PORT: options.reviewerPort ?? previous.REVIEWER_PORT ?? "3002",
+    DIAGNOSTIC_RETENTION_DAYS:
+      options.retentionDays ?? previous.DIAGNOSTIC_RETENTION_DAYS ?? DEFAULT_RETENTION_DAYS,
   };
   writeComposeSettings(envFile, settings);
   return { created, stateDir, envFile, settings };

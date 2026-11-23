@@ -25,19 +25,24 @@ pnpm factory up
 pnpm factory verify
 ```
 
-`verify` checks that missing/malformed credentials are rejected by both the reviewer and the proxy, runs a real authenticated Eve turn through the proxy to GPT Sol, checks container hardening and published ports, and scans the reviewer image for runtime secrets. Add `--restart` (restart persistence), `--provider-failure` (an unavailable model fails visibly, without fallback) and `--evidence DIR` (write synthetic evidence).
+`verify` checks that missing/malformed credentials are rejected by both the reviewer and the proxy, runs a real authenticated Eve turn through the proxy to GPT Sol, checks that the turn left a traceable session reference and diagnostic evidence, checks container hardening and published ports, and scans the reviewer image and service logs for runtime secrets. Options:
+
+- `--restart`: restarts proxy and reviewer, then replaces the reviewer container, and proves Eve session history and diagnostic evidence survive both before running a new turn.
+- `--provider-failure`: an unavailable model fails visibly, without fallback, and its evidence classifies it as an inference failure (not auth/config).
+- `--retention`: proves local retention with controlled timestamps (see below).
+- `--evidence DIR`: writes run evidence (`acceptance.json`, Eve session streams, per-session diagnostics), after scanning it for secrets.
 
 Other commands: `pnpm factory status`, `pnpm factory down` (stops services; never removes volumes or credentials). Never run `docker compose down -v` or remove the proxy auth volume: it holds provider logins.
 
 ### What bootstrap creates
 
-| Item                             | Location                      | Notes                                           |
-| -------------------------------- | ----------------------------- | ----------------------------------------------- |
-| Proxy config with client API key | `.state/proxy/config.yaml`    | mode 0400, directory 0700                       |
-| Reviewer proxy client key        | `.state/reviewer/proxy-key`   | same key; mounted as a Compose secret           |
-| Reviewer operator key            | `.state/reviewer/eve-key`     | bearer key for the reviewer API                 |
-| Compose settings                 | `.env`                        | non-secret: state dir, auth volume, model, port |
-| Provider auth volume             | Docker volume named in `.env` | external to Compose; reused, never deleted      |
+| Item                             | Location                      | Notes                                                      |
+| -------------------------------- | ----------------------------- | ---------------------------------------------------------- |
+| Proxy config with client API key | `.state/proxy/config.yaml`    | mode 0400, directory 0700                                  |
+| Reviewer proxy client key        | `.state/reviewer/proxy-key`   | same key; mounted as a Compose secret                      |
+| Reviewer operator key            | `.state/reviewer/eve-key`     | bearer key for the reviewer API                            |
+| Compose settings                 | `.env`                        | non-secret: state dir, auth volume, model, port, retention |
+| Provider auth volume             | Docker volume named in `.env` | external to Compose; reused, never deleted                 |
 
 `.state/` and `.env` are gitignored and excluded from image builds. Set `--state-dir` to keep state elsewhere. On Linux hosts, the reviewer runs as uid 1000, so the reviewer secret files must be readable by that uid.
 
@@ -45,9 +50,37 @@ Other commands: `pnpm factory status`, `pnpm factory down` (stops services; neve
 
 The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve compiles the model into the image, so change it with `pnpm factory bootstrap --model <id>` followed by `pnpm factory up` (rebuild). There is no fallback provider: an unavailable model fails the turn with `MODEL_CALL_FAILED`.
 
+## Diagnostics
+
+### Where history and evidence live
+
+| Data                      | Where                                                         | Lifecycle                                                       |
+| ------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |
+| Eve session history       | volume `access-guild-factory_reviewer-data` (Eve local World) | Kept by Eve (`retention: "default"`); not pruned by the factory |
+| Local diagnostic evidence | volume `access-guild-factory_reviewer-evidence`               | Factory retention, default 30 days                              |
+| Provider logins           | external proxy auth volume                                    | Never touched by retention                                      |
+| Board tasks/results       | Vercel Board (later slices)                                   | Board's own policy; local retention never touches it            |
+
+Both reviewer volumes survive `restart`, `down`/`up` and container replacement. Evidence is one record per Eve lifecycle event: session start (with attempt reference), turns, the delivered message, model runs and replies, tool requests/results (as later slices add tools), and failures classified as `auth`, `config`, `inference`, `tool` or `persistence`. Runtime secret values are redacted before evidence is written; large values keep a bounded preview. A failure to write evidence is logged as `[diagnostics] persistence failure` and does not fail the turn.
+
 ### Inspecting sessions
 
-The reviewer API listens on `http://127.0.0.1:3002` (loopback only). Sessions can be streamed with the operator key, e.g. `GET /eve/v1/session/<id>/stream`, or inspected with `eve remote connect --url http://127.0.0.1:3002`. Session history persists in volume `access-guild-factory_reviewer-data`.
+```sh
+pnpm factory sessions                   # session references: id, attempt, outcome, models, failure categories
+pnpm factory sessions --attempt <ref>   # sessions for one review attempt
+pnpm factory inspect <session-or-attempt>           # evidence timeline and classified failures
+pnpm factory inspect <session-or-attempt> --stream  # also replay Eve's stored session event stream
+```
+
+A caller tags a session with its review attempt by sending `clientContext: { "attempt": "<ref>" }` with the first message; the reviewer records it as the session title and evidence attempt reference. Later slices use Board attempt ids here.
+
+The reviewer API listens on `http://127.0.0.1:3002` (loopback only) and needs the operator key. Eve's self-hosted surfaces also work: `GET /eve/v1/session/<id>/stream` with `Authorization: Bearer <operator key>`, and the remote TUI for new conversations, run from `agents/reviewer`: `pnpm exec eve remote connect --url http://127.0.0.1:3002 -H "Authorization: Bearer $(cat ../../.state/reviewer/eve-key)"` (this puts the key on that command line; use it only on a trusted machine). There is no bundled Vercel Agent Runs dashboard in the self-hosted runtime.
+
+### Retention
+
+Local diagnostic retention defaults to 30 days. Change it with `pnpm factory bootstrap --retention-days N` followed by `pnpm factory up`. The reviewer applies it at startup and hourly; `pnpm factory prune` applies it immediately. A session's evidence expires when its last recorded activity is older than the retention period and it has no unsettled turn; active sessions are kept regardless of age. Retention removes only session evidence files in the evidence volume: never Eve history, provider logins, Board data or other files.
+
+`pnpm factory verify --retention` proves this without waiting real days: it writes test-scoped synthetic evidence with controlled timestamps (expired, unexpired and an old but active session) plus an unrelated file, runs the real prune, checks that only the expired session went and that real session evidence, Eve history and the provider login still work, then removes its synthetic leftovers.
 
 ## Contributing
 

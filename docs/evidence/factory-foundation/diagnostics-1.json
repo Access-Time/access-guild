@@ -1,0 +1,101 @@
+{
+  "session": {
+    "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+    "attempt": "verify_20261123060301_pxzw1t-attempt-1",
+    "startedAt": "2026-11-23T06:03:02.064Z",
+    "lastActivityAt": "2026-11-23T06:03:03.904Z",
+    "turns": 1,
+    "openTurns": 0,
+    "outcome": "completed",
+    "models": [
+      "local-proxy/gpt-6.1-sol"
+    ],
+    "calls": 0,
+    "failures": []
+  },
+  "events": [
+    {
+      "at": "2026-11-23T06:03:02.064Z",
+      "type": "session.started",
+      "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+      "data": {
+        "attempt": "verify_20261123060301_pxzw1t-attempt-1",
+        "channel": "channel:eve",
+        "audience": "private"
+      }
+    },
+    {
+      "at": "2026-11-23T06:03:02.067Z",
+      "type": "turn.started",
+      "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+      "turnId": "turn_0",
+      "data": {
+        "sequence": 0
+      }
+    },
+    {
+      "at": "2026-11-23T06:03:02.068Z",
+      "type": "delivery.consumed",
+      "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+      "turnId": "turn_0",
+      "data": {
+        "deliveryId": "4711ed45-23c3-41fe-80dd-e1b52556adc8",
+        "message": "hello world"
+      }
+    },
+    {
+      "at": "2026-11-23T06:03:02.078Z",
+      "type": "model.started",
+      "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+      "turnId": "turn_0",
+      "data": {
+        "runId": "run_0",
+        "modelId": "local-proxy/gpt-6.1-sol"
+      }
+    },
+    {
+      "at": "2026-11-23T06:03:03.893Z",
+      "type": "model.call.settled",
+      "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+      "turnId": "turn_0",
+      "data": {
+        "runId": "run_0",
+        "outcome": "completed",
+        "finishReason": "stop",
+        "responseModelId": "gpt-6.1-sol",
+        "usage": {
+          "inputTokens": 80,
+          "outputTokens": 6,
+          "inputTokenDetails": {
+            "cacheReadTokens": 0
+          }
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello world"
+          }
+        ]
+      }
+    },
+    {
+      "at": "2026-11-23T06:03:03.900Z",
+      "type": "model.settled",
+      "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+      "turnId": "turn_0",
+      "data": {
+        "runId": "run_0",
+        "outcome": "completed"
+      }
+    },
+    {
+      "at": "2026-11-23T06:03:03.904Z",
+      "type": "turn.settled",
+      "sessionId": "wrun_01M83G0BGJ727MZCWPY2ZMYYDJ",
+      "turnId": "turn_0",
+      "data": {
+        "outcome": "completed"
+      }
+    }
+  ]
+}

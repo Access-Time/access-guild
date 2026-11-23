@@ -43,9 +43,13 @@ services:
       PROXY_BASE_URL: http://proxy:8317/v1
       PROXY_KEY_FILE: /run/secrets/reviewer_proxy_key
       EVE_KEY_FILE: /run/secrets/reviewer_eve_key
+      EVIDENCE_DIR: /var/lib/reviewer/evidence
+      # Local diagnostic evidence retention; Board and provider retention are separate.
+      DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-30}
     secrets: [reviewer_proxy_key, reviewer_eve_key]
     volumes:
       - reviewer-data:/app/agents/reviewer/.eve/.workflow-data
+      - reviewer-evidence:/var/lib/reviewer/evidence
     mem_limit: 2g
     cpus: 2
     pids_limit: 512
@@ -64,3 +68,6 @@ volumes:
     name: ${PROXY_AUTH_VOLUME:?run pnpm factory bootstrap}
   # Eve session/workflow storage, kept across container replacement.
   reviewer-data:
+  # Local diagnostic evidence (session references, tool/report events, failures).
+  # Pruned only by the reviewer's configured retention, never by Compose.
+  reviewer-evidence:
