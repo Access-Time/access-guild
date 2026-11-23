@@ -1,0 +1,10 @@
+# Fallback for builders that ignore Dockerfile-specific ignore files.
+.state
+.env
+.git
+.james
+**/node_modules
+**/.eve
+**/.output
+docs/evidence
+prototype

@@ -1,0 +1,17 @@
+# Evidence
+
+Recorded results from real runs. Files here are synthetic run output (session ids, model ids, replies, check statuses); they never contain credentials. Acceptance runs scan generated evidence for runtime secrets before writing it.
+
+- [factory-foundation/](factory-foundation/acceptance.json): maintained factory runtime acceptance, produced by `pnpm factory verify --restart --provider-failure --retention --evidence docs/evidence/factory-foundation`. `session-N.ndjson` files are the raw Eve session streams; `diagnostics-N.json` files are the reviewer's local diagnostic evidence for the same sessions (`pnpm factory inspect --json`).
+- [prototype/](prototype/): exploratory proofs that preceded the factory.
+
+## Prototype evidence
+
+The throwaway prototype source (`prototype/proxy`, `prototype/eve`) was removed after the factory runtime replaced it and passed the same real proxy/Eve boundary checks. The source is recoverable from git history at commit `119bbd9`. The prototype READMEs and RESULTS files below are kept verbatim as the historical record, so the commands they mention refer to that removed source.
+
+| Proof | Result | What replaced it |
+| --- | --- | --- |
+| [Proxy](prototype/proxy/RESULTS.md) | Streaming, file-tool round trip, seeded spec review and restart on Codex and Claude | Root `compose.yaml` proxy service reusing the same provider-auth volume; `pnpm factory login codex`. The synthetic review smoke client and Claude login were exploratory and are not part of the first release. |
+| [Eve hello world](prototype/eve/RESULTS.md) | Real Eve 1.3.0 turn via GPT Sol, 401 for anonymous sessions, history after restart | `agents/reviewer` package and `pnpm factory verify` |
+
+The prototype's local state is not deleted: provider logins stay in Docker volume `access-guild-proxy-poc_auth` (now used by the factory proxy) and prototype Eve history stays in `access-guild-eve-hello-poc_eve-data`.

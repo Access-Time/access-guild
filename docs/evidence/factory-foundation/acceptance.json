@@ -1,0 +1,414 @@
+{
+  "generatedAt": "2026-11-23T06:25:36.505Z",
+  "model": "gpt-6.1-sol",
+  "proxyAuthVolume": "access-guild-proxy-poc_auth",
+  "reviewerImage": "sha256:dcb0aaa6d50d2de7566aa10411d66e75ec9b4d9d6930cf0b2346d6193ae07d74",
+  "dockerServer": "28.5.1",
+  "diagnosticRetentionDays": 30,
+  "checks": [
+    {
+      "name": "running reviewer image built for selected model",
+      "status": "PASS",
+      "detail": {
+        "selected": "gpt-6.1-sol",
+        "running": "gpt-6.1-sol"
+      }
+    },
+    {
+      "name": "reviewer runs unprivileged with narrow mounts and limits",
+      "status": "PASS",
+      "detail": {
+        "user": "node",
+        "uid": 1000,
+        "gid": 1000,
+        "readOnly": true,
+        "mounts": [
+          "/app/agents/reviewer/.eve/.workflow-data",
+          "/run/secrets/reviewer_eve_key",
+          "/run/secrets/reviewer_proxy_key",
+          "/var/lib/reviewer/evidence"
+        ],
+        "forbidden": 0
+      }
+    },
+    {
+      "name": "only the reviewer operator API is published, on loopback",
+      "status": "PASS",
+      "detail": {
+        "exposures": [
+          "reviewer:127.0.0.1:3002"
+        ]
+      }
+    },
+    {
+      "name": "reviewer rejects missing operator credential",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "reviewer rejects non-bearer operator credential",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "reviewer rejects malformed operator credential",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "reviewer rejects truncated operator credential",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy rejects missing client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy rejects malformed client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy has authenticated provider route for selected model",
+      "status": "PASS",
+      "detail": {
+        "status": 200,
+        "model": "gpt-6.1-sol",
+        "owner": "openai"
+      }
+    },
+    {
+      "name": "authenticated Eve turn through proxy",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83H80GB45F13ZY3KMPA17WK",
+        "outcome": "completed",
+        "reply": "Hello world",
+        "modelIds": [
+          "local-proxy/gpt-6.1-sol"
+        ]
+      }
+    },
+    {
+      "name": "turn recorded as traceable session reference and evidence",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123062440_hxxpqy-attempt-1",
+        "linkedSessions": 1,
+        "sessionId": "wrun_01M83H80GB45F13ZY3KMPA17WK",
+        "outcome": "completed",
+        "models": [
+          "local-proxy/gpt-6.1-sol"
+        ],
+        "failures": [],
+        "events": 7
+      }
+    },
+    {
+      "name": "sessions and inspect work while the reviewer is stopped",
+      "status": "PASS",
+      "detail": {
+        "reviewerRunning": false,
+        "listed": true,
+        "inspected": [
+          "wrun_01M83H80GB45F13ZY3KMPA17WK"
+        ]
+      }
+    },
+    {
+      "name": "session history readable after restart",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83H80GB45F13ZY3KMPA17WK",
+        "outcome": "completed",
+        "reply": "Hello world"
+      }
+    },
+    {
+      "name": "diagnostic evidence readable after restart",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123062440_hxxpqy-attempt-1",
+        "linkedSessions": 1,
+        "sessionId": "wrun_01M83H80GB45F13ZY3KMPA17WK",
+        "outcome": "completed",
+        "models": [
+          "local-proxy/gpt-6.1-sol"
+        ],
+        "failures": [],
+        "events": 7
+      }
+    },
+    {
+      "name": "reviewer container replaced",
+      "status": "PASS",
+      "detail": {
+        "before": "40a9f6964a98",
+        "after": "668591c154a1"
+      }
+    },
+    {
+      "name": "session history readable after container replacement",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83H80GB45F13ZY3KMPA17WK",
+        "outcome": "completed",
+        "reply": "Hello world"
+      }
+    },
+    {
+      "name": "diagnostic evidence readable after container replacement",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123062440_hxxpqy-attempt-1",
+        "linkedSessions": 1,
+        "sessionId": "wrun_01M83H80GB45F13ZY3KMPA17WK",
+        "outcome": "completed",
+        "models": [
+          "local-proxy/gpt-6.1-sol"
+        ],
+        "failures": [],
+        "events": 7
+      }
+    },
+    {
+      "name": "proxy rejects missing client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy rejects malformed client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy has authenticated provider route for selected model",
+      "status": "PASS",
+      "detail": {
+        "status": 200,
+        "model": "gpt-6.1-sol",
+        "owner": "openai"
+      }
+    },
+    {
+      "name": "authenticated inference after restart and replacement",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83H8QPHQSSB0F67B6GZMWBE",
+        "outcome": "completed",
+        "reply": "Hello world",
+        "modelIds": [
+          "local-proxy/gpt-6.1-sol"
+        ]
+      }
+    },
+    {
+      "name": "diagnostic evidence for turn after restart",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123062440_hxxpqy-attempt-2",
+        "linkedSessions": 1,
+        "sessionId": "wrun_01M83H8QPHQSSB0F67B6GZMWBE",
+        "outcome": "completed",
+        "models": [
+          "local-proxy/gpt-6.1-sol"
+        ],
+        "failures": [],
+        "events": 7
+      }
+    },
+    {
+      "name": "unavailable model fails visibly without fallback",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
+        "outcome": "cancelled",
+        "modelIds": [
+          "local-proxy/gpt-unavailable-factory-check"
+        ],
+        "failures": [
+          {
+            "type": "model.settled",
+            "message": "MODEL_CALL_FAILED: unknown provider for model gpt-unavailable-factory-check"
+          },
+          {
+            "type": "session.ended",
+            "message": "MODEL_CALL_FAILED: unknown provider for model gpt-unavailable-factory-check"
+          }
+        ]
+      }
+    },
+    {
+      "name": "provider failure recorded as inference failure, not auth/config",
+      "status": "PASS",
+      "detail": {
+        "attempt": "verify_20261123062440_hxxpqy-attempt-3",
+        "linkedSessions": 1,
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
+        "outcome": "failed",
+        "models": [
+          "local-proxy/gpt-unavailable-factory-check"
+        ],
+        "failures": [
+          {
+            "category": "inference",
+            "message": "unknown provider for model gpt-unavailable-factory-check"
+          }
+        ],
+        "events": 8
+      }
+    },
+    {
+      "name": "configured local diagnostic retention applies",
+      "status": "PASS",
+      "detail": {
+        "configured": "30",
+        "effective": 30
+      }
+    },
+    {
+      "name": "synthetic evidence with controlled timestamps recorded",
+      "status": "PASS",
+      "detail": {
+        "run": "verify_20261123062440_hxxpqy"
+      }
+    },
+    {
+      "name": "expired evidence removed by retention",
+      "status": "PASS",
+      "detail": {
+        "removed": [
+          "verify_20261123062440_hxxpqy_abandoned",
+          "verify_20261123062440_hxxpqy_expired"
+        ]
+      }
+    },
+    {
+      "name": "abandoned unsettled evidence removed after the retention period",
+      "status": "PASS",
+      "detail": {
+        "abandoned": [
+          "verify_20261123062440_hxxpqy_abandoned"
+        ]
+      }
+    },
+    {
+      "name": "unexpired and active evidence kept by retention",
+      "status": "PASS",
+      "detail": {
+        "kept": [
+          "verify_20261123062440_hxxpqy_unexpired",
+          "verify_20261123062440_hxxpqy_active",
+          "wrun_01M83H80GB45F13ZY3KMPA17WK"
+        ]
+      }
+    },
+    {
+      "name": "retention leaves unrelated files in the evidence volume",
+      "status": "PASS",
+      "detail": {
+        "cleanedTestEvidence": 2
+      }
+    },
+    {
+      "name": "Eve session history intact after retention",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83H80GB45F13ZY3KMPA17WK"
+      }
+    },
+    {
+      "name": "proxy rejects missing client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy rejects malformed client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy has authenticated provider route for selected model",
+      "status": "PASS",
+      "detail": {
+        "status": 200,
+        "model": "gpt-6.1-sol",
+        "owner": "openai"
+      }
+    },
+    {
+      "name": "reviewer and proxy logs contain no runtime secrets",
+      "status": "PASS",
+      "detail": {
+        "found": []
+      }
+    },
+    {
+      "name": "reviewer build context excludes state, env and unrelated files",
+      "status": "PASS",
+      "detail": {
+        "files": 15,
+        "unexpected": []
+      }
+    },
+    {
+      "name": "reviewer image filesystem contains no runtime secrets",
+      "status": "PASS",
+      "detail": {
+        "found": []
+      }
+    },
+    {
+      "name": "evidence contains no runtime secrets",
+      "status": "PASS",
+      "detail": {
+        "found": []
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "attempt": "verify_20261123062440_hxxpqy-attempt-1",
+      "sessionId": "wrun_01M83H80GB45F13ZY3KMPA17WK",
+      "outcome": "completed",
+      "stream": "session-1.ndjson",
+      "diagnostics": "diagnostics-1.json"
+    },
+    {
+      "attempt": "verify_20261123062440_hxxpqy-attempt-2",
+      "sessionId": "wrun_01M83H8QPHQSSB0F67B6GZMWBE",
+      "outcome": "completed",
+      "stream": "session-2.ndjson",
+      "diagnostics": "diagnostics-2.json"
+    },
+    {
+      "attempt": "verify_20261123062440_hxxpqy-attempt-3",
+      "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
+      "outcome": "cancelled",
+      "stream": "session-3.ndjson",
+      "diagnostics": "diagnostics-3.json"
+    }
+  ]
+}

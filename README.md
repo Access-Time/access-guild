@@ -1,0 +1,107 @@
+# Access Guild factory
+
+Self-hosted AI development factory. Eve agents and the model proxy run in Docker; the GitHub bridge runs on Vercel; Vercel Board coordinates work. The first agent is the PR reviewer. See [architecture](docs/architecture.md) and [glossary](GLOSSARY.md).
+
+## Requirements
+
+Docker with Compose v2, Node 24 and pnpm 10 (`corepack enable` or `npm i -g pnpm@10`). Then `pnpm install`.
+
+## Run the factory runtime
+
+Credential bootstrap is separate from startup and only needs to happen once per machine.
+
+```sh
+# 1. Provision local credentials (idempotent; never prints secret values).
+#    Reuse an existing provider-auth volume, or omit the flag to create an empty one.
+pnpm factory bootstrap --proxy-auth-volume access-guild-proxy-poc_auth
+
+# 2. Only if the auth volume is new or the provider login expired (interactive, in your terminal):
+pnpm factory login codex
+
+# 3. Start proxy + reviewer. Use this rather than plain `docker compose up`, which skips
+#    the exported-env, secret-access and volume-ownership checks.
+pnpm factory up
+
+# 4. Prove it works end to end with real inference.
+pnpm factory verify
+```
+
+`verify` checks that missing/malformed credentials are rejected by both the reviewer and the proxy, runs a real authenticated Eve turn through the proxy to GPT Sol, checks that the turn left a traceable session reference and diagnostic evidence, checks container hardening and published ports, and scans the reviewer image and service logs for runtime secrets. Options:
+
+- `--restart`: stops the reviewer and proves `sessions`/`inspect` still read its evidence, restarts proxy and reviewer, then replaces the reviewer container, and proves Eve session history and diagnostic evidence survive both before running a new turn.
+- `--provider-failure`: an unavailable model fails visibly, without fallback, and its evidence classifies it as an inference failure (not auth/config).
+- `--retention`: proves local retention with controlled timestamps (see below).
+- `--evidence DIR`: writes run evidence (`acceptance.json`, Eve session streams, per-session diagnostics), after scanning it for secrets.
+
+`verify` also checks that the running reviewer image was built for the model selected in `.env`. Other commands: `pnpm factory status` (service state, health and the model the running reviewer was built with), `pnpm factory down` (stops services; never removes volumes or credentials). Never run `docker compose down -v` or remove the proxy auth volume: it holds provider logins.
+
+### What bootstrap creates
+
+| Item                             | Location                      | Notes                                                                        |
+| -------------------------------- | ----------------------------- | ---------------------------------------------------------------------------- |
+| Proxy config with client API key | `.state/proxy/config.yaml`    | mode 0400, directory 0700                                                    |
+| Reviewer proxy client key        | `.state/reviewer/proxy-key`   | same key; mounted as a Compose secret                                        |
+| Reviewer operator key            | `.state/reviewer/eve-key`     | bearer key for the reviewer API                                              |
+| Compose settings                 | `.env`                        | non-secret: state dir, auth volume, model, port, retention, reviewer uid/gid |
+| Provider auth volume             | Docker volume named in `.env` | external to Compose; reused, never deleted                                   |
+
+`.state/` and `.env` are gitignored and excluded from image builds. Set `--state-dir` to keep state elsewhere.
+
+On Linux hosts, Compose secrets keep their host owner and 0400 mode, so bootstrap records your uid/gid (`REVIEWER_UID`/`REVIEWER_GID`) and the reviewer image's `node` user is built with them. Run bootstrap and `up` as the non-root user that owns `.state/`: bootstrap refuses root, and `bootstrap`/`up` stop with the fix if the secret files are owned by a different uid than the reviewer runs as. On macOS, Docker Desktop maps file ownership, so the reviewer keeps the image's uid 1000.
+
+The reviewer never runs as root: a uid or gid of 0 (or a zero-padded or non-numeric id) is refused by bootstrap, by every command that reads `.env`, and by the image build itself, and `verify` checks the numeric ids of the running reviewer process against `.env`.
+
+`.env` is the only source of these settings. Compose would prefer a variable exported in your shell, so every `pnpm factory` command except `bootstrap` refuses to run while an exported `FACTORY_STATE_DIR`, `PROXY_AUTH_VOLUME`, `REVIEWER_MODEL`, `REVIEWER_PORT`, `DIAGNOSTIC_RETENTION_DAYS`, `REVIEWER_UID` or `REVIEWER_GID` disagrees with it. Unset the variable, or change the setting with `pnpm factory bootstrap`.
+
+#### Changing the reviewer uid on an existing host
+
+Docker copies the image's ownership into the reviewer's named volumes only when they are first created. If bootstrap later records a different uid (for example, re-run as another Linux user), the existing Eve history and evidence stay owned by the old uid and the reviewer could not write them. `bootstrap` and `up` check both reviewer volumes read-only and stop, naming the volume. They never change ownership or delete anything. Either run bootstrap as the user who owns the volumes, or hand the contents to the new uid explicitly (this keeps the data):
+
+```sh
+docker run --rm --volume=access-guild-factory_reviewer-data:/volume <reviewer base image> chown -R <uid>:<gid> /volume
+docker run --rm --volume=access-guild-factory_reviewer-evidence:/volume <reviewer base image> chown -R <uid>:<gid> /volume
+```
+
+The error message prints these commands with the pinned base image and your ids. Never remove these volumes to get past the check.
+
+### Model selection
+
+The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve compiles the model into the image (and records it as the image label `io.access-guild.reviewer.model`), so change it with `pnpm factory bootstrap --model <id>` followed by `pnpm factory up` (rebuild). `status` and `up` report the model of the running image; `status` flags an image that no longer matches `.env`, and commands refuse a `REVIEWER_MODEL` exported in your shell that disagrees with `.env` (see above). There is no fallback provider: an unavailable model fails the turn with `MODEL_CALL_FAILED`.
+
+## Diagnostics
+
+### Where history and evidence live
+
+| Data                      | Where                                                         | Lifecycle                                                       |
+| ------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |
+| Eve session history       | volume `access-guild-factory_reviewer-data` (Eve local World) | Kept by Eve (`retention: "default"`); not pruned by the factory |
+| Local diagnostic evidence | volume `access-guild-factory_reviewer-evidence`               | Factory retention, default 30 days                              |
+| Provider logins           | external proxy auth volume                                    | Never touched by retention                                      |
+| Board tasks/results       | Vercel Board (later slices)                                   | Board's own policy; local retention never touches it            |
+
+Both reviewer volumes survive `restart`, `down`/`up` and container replacement. Evidence is one record per Eve lifecycle event: session start (with attempt reference), turns, the delivered message, model runs and replies, tool requests/results (as later slices add tools), and failures classified as `auth`, `config`, `inference`, `tool` or `persistence`. Runtime secret values are redacted before evidence is written; large values keep a bounded preview. A failure to write evidence is logged as `[diagnostics] persistence failure` and does not fail the turn.
+
+### Inspecting sessions
+
+```sh
+pnpm factory sessions                   # session references: id, attempt, outcome, models, failure categories
+pnpm factory sessions --attempt <ref>   # sessions for one review attempt
+pnpm factory inspect <session-or-attempt>           # evidence timeline and classified failures (every session of an attempt)
+pnpm factory inspect <session-or-attempt> --stream  # also replay Eve's stored session event stream
+```
+
+`sessions`, `inspect` and `prune` run in a one-off container from the reviewer image attached only to the evidence volume (read-only except for `prune`, no network, no secrets, memory/CPU/PID limits), so they work while the reviewer is stopped or failing to start. Only `inspect --stream` needs the running reviewer. A review attempt can span several sessions; `inspect <attempt>` shows all of them.
+
+A caller tags a session with its review attempt by sending `clientContext: { "attempt": "<ref>" }` with the first message; the reviewer records it as the session title and evidence attempt reference. Later slices use Board attempt ids here.
+
+The reviewer API listens on `http://127.0.0.1:3002` (loopback only) and needs the operator key. Eve's self-hosted surfaces also work: `GET /eve/v1/session/<id>/stream` with `Authorization: Bearer <operator key>`, and the remote TUI for new conversations, run from `agents/reviewer`: `pnpm exec eve remote connect --url http://127.0.0.1:3002 -H "Authorization: Bearer $(cat ../../.state/reviewer/eve-key)"` (this puts the key on that command line; use it only on a trusted machine). There is no bundled Vercel Agent Runs dashboard in the self-hosted runtime.
+
+### Retention
+
+Local diagnostic retention defaults to 30 days. Change it with `pnpm factory bootstrap --retention-days N` followed by `pnpm factory up`; an exported `DIAGNOSTIC_RETENTION_DAYS` is refused, so the reviewer's own prune and `pnpm factory prune` always use the same period. The reviewer applies it at startup and hourly; `pnpm factory prune` applies it immediately. A session's evidence expires when its last recorded activity is older than the retention period. Active sessions keep recording activity, so they stay within it; a session with an unsettled turn that has been silent for the whole period (for example a turn interrupted by a crash) is treated as abandoned and expires too. `prune` reports abandoned sessions separately. Retention removes only session evidence files in the evidence volume: never Eve history, provider logins, Board data or other files.
+
+`pnpm factory verify --retention` proves this without waiting real days: it writes test-scoped synthetic evidence with controlled timestamps (expired, unexpired, a recent active session and an old abandoned unsettled one) plus an unrelated file, runs the real prune, checks that only the expired and abandoned sessions went and that real session evidence, Eve history and the provider login still work, then removes its synthetic leftovers.
+
+## Contributing
+
+Read [AGENTS.md](AGENTS.md) and [coding standards](CODING_STANDARDS.md). `pnpm validate` runs format/lint, typecheck, tests and build, as CI does.

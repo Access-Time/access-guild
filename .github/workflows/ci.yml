@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm validate
+
+  runtime-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose configuration
+        env:
+          FACTORY_STATE_DIR: /tmp/factory-state
+          PROXY_AUTH_VOLUME: ci-proxy-auth
+        run: docker compose config --quiet
+      - name: Build reviewer image
+        run: docker build -f agents/reviewer/Dockerfile -t access-guild/reviewer:ci .
+      - name: Reviewer image refuses root uid/gid
+        run: |
+          for ids in "0 1000" "1000 0" "00 1000"; do
+            set -- $ids
+            if docker build -f agents/reviewer/Dockerfile --build-arg REVIEWER_UID=$1 --build-arg REVIEWER_GID=$2 . 2>build.log; then
+              echo "build with uid $1 gid $2 succeeded"; exit 1
+            fi
+            grep -q "never runs as root" build.log
+          done

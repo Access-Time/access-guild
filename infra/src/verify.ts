@@ -1,0 +1,606 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  buildContextFiles,
+  compose,
+  type DockerContext,
+  docker,
+  execInReviewer,
+  exportImageFilesystem,
+  REVIEWER_BASE_IMAGE,
+  REVIEWER_IMAGE,
+  runningReviewerContainer,
+  runningReviewerModel,
+} from "./docker.ts";
+import { EveClient, type Turn } from "./eve-client.ts";
+import {
+  applyRetention,
+  type EvidenceEvent,
+  listSessions,
+  type SessionReference,
+  showSessions,
+} from "./evidence.ts";
+import { scanForSecrets } from "./secret-scan.ts";
+import { type ComposeSettings, runningReviewerUserProblem, SECRET_FILES } from "./state.ts";
+
+const HELLO = "hello world";
+const PROXY_OWNERS = new Set(["openai", "codex"]);
+
+export interface VerifyOptions {
+  restart: boolean;
+  providerFailure: boolean;
+  retention: boolean;
+  evidenceDir: string | undefined;
+}
+
+interface Check {
+  name: string;
+  status: "PASS" | "FAIL";
+  detail?: unknown;
+}
+
+interface ProxyProbe {
+  missing: number;
+  malformed: number;
+  authorized: number;
+  models: { id: string; owned_by?: string }[];
+}
+
+/** Probes the proxy from inside the reviewer container; prints statuses and model ids only. */
+const PROXY_PROBE = `
+import { readFileSync } from "node:fs";
+const url = process.env.PROXY_BASE_URL + "/models";
+const key = readFileSync(process.env.PROXY_KEY_FILE, "utf8").trim();
+const status = async (headers) => (await fetch(url, { headers })).status;
+const missing = await status({});
+const malformed = await status({ authorization: "Bearer " + key.slice(0, -2) + "xx" });
+const response = await fetch(url, { headers: { authorization: "Bearer " + key } });
+const models = response.ok ? (await response.json()).data.map(({ id, owned_by }) => ({ id, owned_by })) : [];
+console.log(JSON.stringify({ missing, malformed, authorized: response.status, models }));
+`;
+
+/**
+ * Writes test-scoped synthetic evidence with controlled timestamps through the reviewer's
+ * evidence store, plus an unrelated file in the evidence volume. Prints non-secret JSON.
+ */
+const SEED_RETENTION_EVIDENCE = (run: string) => `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { EvidenceStore } from "/app/agents/reviewer/src/evidence-store.ts";
+import { configuredRetentionDays } from "/app/agents/reviewer/src/evidence-runtime.ts";
+const DAY = 24 * 60 * 60 * 1000;
+const days = configuredRetentionDays();
+const root = process.env.EVIDENCE_DIR;
+const now = Date.now();
+const seed = (sessionId, ageDays, settled) => {
+  const store = new EvidenceStore({ root, now: () => new Date(now - ageDays * DAY) });
+  store.record({ type: "session.started", sessionId, data: { attempt: sessionId } });
+  store.record({ type: "turn.started", sessionId, turnId: "turn_0" });
+  if (settled) store.record({ type: "turn.settled", sessionId, turnId: "turn_0", data: { outcome: "completed" } });
+};
+seed("${run}_expired", days + 1, true);
+seed("${run}_unexpired", days - 0.5, true);
+seed("${run}_active", 0, false);
+seed("${run}_abandoned", days + 1, false);
+writeFileSync(join(root, "${run}-unrelated.txt"), "not session evidence");
+console.log(JSON.stringify({ days }));
+`;
+
+/** The numeric ids the reviewer process actually runs with. */
+const PROCESS_IDS = `console.log(JSON.stringify({ uid: process.getuid(), gid: process.getgid() }));`;
+
+const RETENTION_LEFTOVERS = (run: string) => `
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { EvidenceStore } from "/app/agents/reviewer/src/evidence-store.ts";
+const root = process.env.EVIDENCE_DIR;
+const unrelated = join(root, "${run}-unrelated.txt");
+const unrelatedKept = existsSync(unrelated);
+rmSync(unrelated, { force: true });
+const store = new EvidenceStore({ root });
+const cleaned = ["expired", "unexpired", "active", "abandoned"].filter((suffix) => store.remove("${run}_" + suffix));
+console.log(JSON.stringify({ unrelatedKept, cleaned }));
+`;
+
+export class Acceptance {
+  readonly checks: Check[] = [];
+  /** Test-scoped reference for this run's sessions and synthetic evidence. */
+  readonly run =
+    `verify_${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}_${Math.random().toString(36).slice(2, 8)}`;
+  private attempts = 0;
+  private readonly ctx: DockerContext;
+  private readonly settings: ComposeSettings;
+  private readonly operator: EveClient;
+  private readonly secrets: Record<string, string>;
+
+  constructor(ctx: DockerContext, settings: ComposeSettings) {
+    this.ctx = ctx;
+    this.settings = settings;
+    const read = (file: string) =>
+      readFileSync(join(settings.FACTORY_STATE_DIR, file), "utf8").trim();
+    const eveKey = read(SECRET_FILES.reviewerEveKey);
+    this.secrets = {
+      "reviewer operator key": eveKey,
+      "proxy client key": read(SECRET_FILES.reviewerProxyKey),
+    };
+    this.operator = new EveClient(this.baseUrl, `Bearer ${eveKey}`);
+  }
+
+  get baseUrl(): string {
+    return `http://127.0.0.1:${this.settings.REVIEWER_PORT}`;
+  }
+
+  private record(name: string, pass: boolean, detail?: unknown): boolean {
+    const check: Check = { name, status: pass ? "PASS" : "FAIL" };
+    if (detail !== undefined) check.detail = detail;
+    this.checks.push(check);
+    console.log(
+      `${check.status}  ${name}${detail === undefined ? "" : `  ${JSON.stringify(detail)}`}`,
+    );
+    return pass;
+  }
+
+  async proxyAccess(model: string): Promise<boolean> {
+    const probe = execInReviewer<ProxyProbe>(this.ctx, PROXY_PROBE);
+    this.record("proxy rejects missing client key", probe.missing === 401, {
+      status: probe.missing,
+    });
+    this.record("proxy rejects malformed client key", probe.malformed === 401, {
+      status: probe.malformed,
+    });
+    const route = probe.models.find((entry) => entry.id === model);
+    const routed = probe.authorized === 200 && !!route && PROXY_OWNERS.has(route.owned_by ?? "");
+    this.record("proxy has authenticated provider route for selected model", routed, {
+      status: probe.authorized,
+      model,
+      owner: route?.owned_by ?? null,
+      hint: routed
+        ? undefined
+        : "Provider login missing or expired: run `pnpm factory login codex`.",
+    });
+    return routed;
+  }
+
+  async operatorAccess(): Promise<void> {
+    const key = this.secrets["reviewer operator key"] ?? "";
+    const attempts: [string, string | undefined][] = [
+      ["missing operator credential", undefined],
+      ["non-bearer operator credential", `Basic ${key}`],
+      ["malformed operator credential", `Bearer ${key.slice(0, -2)}xx`],
+      ["truncated operator credential", `Bearer ${key.slice(0, -1)}`],
+    ];
+    for (const [label, authorization] of attempts) {
+      const status = await new EveClient(this.baseUrl, authorization).createSessionStatus(HELLO);
+      this.record(`reviewer rejects ${label}`, status === 401, { status });
+    }
+  }
+
+  nextAttempt(): string {
+    this.attempts += 1;
+    return `${this.run}-attempt-${this.attempts}`;
+  }
+
+  async helloTurn(name: string, expectedModel: string): Promise<Turn> {
+    const attempt = this.nextAttempt();
+    const turn = await this.operator.readTurn(await this.operator.startTurn(HELLO, attempt));
+    turn.attempt = attempt;
+    const pass =
+      turn.outcome === "completed" &&
+      turn.reply === "Hello world" &&
+      turn.modelIds.length > 0 &&
+      turn.modelIds.every((id) => id === `local-proxy/${expectedModel}`);
+    this.record(name, pass, {
+      sessionId: turn.sessionId,
+      outcome: turn.outcome,
+      reply: turn.reply,
+      modelIds: turn.modelIds,
+    });
+    return turn;
+  }
+
+  /** Proves a real turn left a traceable session reference and diagnostic evidence. */
+  sessionEvidence(
+    name: string,
+    turn: Turn,
+    expect: (session: SessionReference, events: EvidenceEvent[]) => boolean,
+  ): boolean {
+    let session: SessionReference | undefined;
+    let events: EvidenceEvent[] = [];
+    let linked = 0;
+    try {
+      const found = showSessions(this.ctx, turn.attempt ?? turn.sessionId);
+      linked = found.length;
+      ({ session, events } = found[0] ?? { session: undefined, events: [] });
+    } catch (error) {
+      return this.record(name, false, { error: (error as Error).message });
+    }
+    return this.record(
+      name,
+      linked === 1 && session?.sessionId === turn.sessionId && expect(session, events),
+      {
+        attempt: turn.attempt,
+        linkedSessions: linked,
+        sessionId: session?.sessionId ?? null,
+        outcome: session?.outcome ?? null,
+        models: session?.models ?? [],
+        failures: session?.failures.map(({ category, message }) => ({ category, message })) ?? [],
+        events: events.length,
+      },
+    );
+  }
+
+  helloEvidence(name: string, turn: Turn, model: string): boolean {
+    return this.sessionEvidence(
+      name,
+      turn,
+      (session, events) =>
+        session.outcome === "completed" &&
+        session.failures.length === 0 &&
+        session.models.every((id) => id === `local-proxy/${model}`) &&
+        events.some(
+          (event) =>
+            event.type === "model.call.settled" &&
+            JSON.stringify(event.data?.content ?? "").includes(turn.reply),
+        ),
+    );
+  }
+
+  /** Session history and evidence remain readable through the operator surfaces. */
+  async historyAndEvidenceSurvive(label: string, previous: Turn, model: string): Promise<void> {
+    await this.operator.waitReady();
+    const replay = await this.operator.readTurn(previous.sessionId);
+    this.record(`session history readable after ${label}`, replay.reply === previous.reply, {
+      sessionId: replay.sessionId,
+      outcome: replay.outcome,
+      reply: replay.reply,
+    });
+    this.helloEvidence(`diagnostic evidence readable after ${label}`, previous, model);
+  }
+
+  /** Operators can still read evidence when the reviewer service is down. */
+  evidenceReadableWhileStopped(previous: Turn): void {
+    compose(this.ctx, ["stop", "reviewer"]);
+    try {
+      const running = runningReviewerContainer(this.ctx);
+      let detail: Record<string, unknown> = { reviewerRunning: running !== "" };
+      let pass = running === "";
+      try {
+        const listed = listSessions(this.ctx).some((s) => s.sessionId === previous.sessionId);
+        const shown = showSessions(this.ctx, previous.attempt ?? previous.sessionId);
+        detail = { ...detail, listed, inspected: shown.map(({ session }) => session.sessionId) };
+        pass &&= listed && shown.some(({ session }) => session.sessionId === previous.sessionId);
+      } catch (error) {
+        detail = { ...detail, error: (error as Error).message };
+        pass = false;
+      }
+      this.record("sessions and inspect work while the reviewer is stopped", pass, detail);
+    } finally {
+      compose(this.ctx, ["up", "-d", "--wait", "reviewer"]);
+    }
+  }
+
+  /** The running reviewer image was built for the selected model, not a stale one. */
+  runningModel(model: string): void {
+    const running = runningReviewerModel(this.ctx);
+    this.record("running reviewer image built for selected model", running === model, {
+      selected: model,
+      running: running ?? null,
+    });
+  }
+
+  async restartPreservesState(previous: Turn, model: string): Promise<Turn> {
+    this.evidenceReadableWhileStopped(previous);
+    await this.operator.waitReady();
+    compose(this.ctx, ["restart", "proxy", "reviewer"]);
+    await this.historyAndEvidenceSurvive("restart", previous, model);
+    // Replacement: a new reviewer container from the image, reattached to the volumes.
+    const before = compose(this.ctx, ["ps", "-q", "reviewer"]).trim();
+    compose(this.ctx, ["up", "-d", "--force-recreate", "--wait", "reviewer"]);
+    const after = compose(this.ctx, ["ps", "-q", "reviewer"]).trim();
+    this.record("reviewer container replaced", before !== "" && after !== "" && before !== after, {
+      before: before.slice(0, 12),
+      after: after.slice(0, 12),
+    });
+    await this.historyAndEvidenceSurvive("container replacement", previous, model);
+    await this.proxyAccess(model);
+    const next = await this.helloTurn(
+      "authenticated inference after restart and replacement",
+      model,
+    );
+    this.helloEvidence("diagnostic evidence for turn after restart", next, model);
+    return next;
+  }
+
+  /**
+   * Local retention with controlled timestamps on test-scoped synthetic evidence: the
+   * operator prune keeps unexpired and active sessions, removes the expired one and an
+   * abandoned unsettled one, and
+   * leaves real sessions, unrelated files, Eve history and provider login untouched.
+   */
+  async retention(real: Turn, model: string): Promise<void> {
+    const seeded = execInReviewer<{ days: number }>(this.ctx, SEED_RETENTION_EVIDENCE(this.run));
+    this.record(
+      "configured local diagnostic retention applies",
+      seeded.days === Number(this.settings.DIAGNOSTIC_RETENTION_DAYS),
+      { configured: this.settings.DIAGNOSTIC_RETENTION_DAYS, effective: seeded.days },
+    );
+    const ids = (suffix: string) => `${this.run}_${suffix}`;
+    const present = () => new Set(listSessions(this.ctx).map((session) => session.sessionId));
+    const before = present();
+    this.record(
+      "synthetic evidence with controlled timestamps recorded",
+      ["expired", "unexpired", "active", "abandoned"].every((suffix) => before.has(ids(suffix))),
+      { run: this.run },
+    );
+    const report = applyRetention(this.ctx, this.settings.DIAGNOSTIC_RETENTION_DAYS);
+    const after = present();
+    this.record(
+      "expired evidence removed by retention",
+      report.removed.includes(ids("expired")) && !after.has(ids("expired")),
+      {
+        removed: report.removed.filter((id) => id.startsWith(this.run)),
+      },
+    );
+    this.record(
+      "abandoned unsettled evidence removed after the retention period",
+      report.abandoned.includes(ids("abandoned")) && !after.has(ids("abandoned")),
+      { abandoned: report.abandoned.filter((id) => id.startsWith(this.run)) },
+    );
+    this.record(
+      "unexpired and active evidence kept by retention",
+      after.has(ids("unexpired")) && after.has(ids("active")) && after.has(real.sessionId),
+      { kept: [ids("unexpired"), ids("active"), real.sessionId].filter((id) => after.has(id)) },
+    );
+    const leftovers = execInReviewer<{ unrelatedKept: boolean; cleaned: string[] }>(
+      this.ctx,
+      RETENTION_LEFTOVERS(this.run),
+    );
+    this.record(
+      "retention leaves unrelated files in the evidence volume",
+      leftovers.unrelatedKept,
+      {
+        cleanedTestEvidence: leftovers.cleaned.length,
+      },
+    );
+    const replay = await this.operator.readTurn(real.sessionId);
+    this.record("Eve session history intact after retention", replay.reply === real.reply, {
+      sessionId: real.sessionId,
+    });
+    await this.proxyAccess(model);
+  }
+
+  /** Operational logs must not carry runtime secrets either. */
+  async logsHaveNoSecrets(): Promise<void> {
+    const logs = compose(this.ctx, ["logs", "--no-color", "reviewer", "proxy"]);
+    const found = await scanForSecrets(
+      (async function* () {
+        yield Buffer.from(logs);
+      })(),
+      this.secrets,
+    );
+    this.record("reviewer and proxy logs contain no runtime secrets", found.length === 0, {
+      found,
+    });
+  }
+
+  /** Points the reviewer at an unserved model and proves the failure surfaces unrouted. */
+  async providerFailure(model: string): Promise<Turn> {
+    const unavailable = "gpt-unavailable-factory-check";
+    // Compose gives exported variables precedence over the generated .env. The model
+    // is compiled into the image, so the check builds a temporary image and restores it.
+    const upReviewer = () => compose(this.ctx, ["up", "-d", "--build", "--wait", "reviewer"]);
+    process.env.REVIEWER_MODEL = unavailable;
+    try {
+      upReviewer();
+      await this.operator.waitReady();
+      const attempt = this.nextAttempt();
+      const turn = await this.operator.readTurn(await this.operator.startTurn(HELLO, attempt));
+      turn.attempt = attempt;
+      const pass =
+        turn.outcome !== "completed" &&
+        turn.reply === "" &&
+        turn.modelIds.length > 0 &&
+        turn.modelIds.every((id) => id === `local-proxy/${unavailable}`) &&
+        turn.failures.some((failure) => failure.message.includes(unavailable));
+      this.record("unavailable model fails visibly without fallback", pass, {
+        sessionId: turn.sessionId,
+        outcome: turn.outcome,
+        modelIds: turn.modelIds,
+        failures: turn.failures,
+      });
+      this.sessionEvidence(
+        "provider failure recorded as inference failure, not auth/config",
+        turn,
+        (session) =>
+          session.outcome === "failed" &&
+          session.failures.length > 0 &&
+          session.failures.every((failure) => failure.category === "inference") &&
+          session.failures.some((failure) => failure.message.includes(unavailable)),
+      );
+      return turn;
+    } finally {
+      process.env.REVIEWER_MODEL = model;
+      upReviewer();
+      await this.operator.waitReady();
+    }
+  }
+
+  runtimeHardening(): void {
+    const id = compose(this.ctx, ["ps", "-q", "reviewer"]).trim();
+    const [info] = JSON.parse(docker(this.ctx, ["inspect", id])) as {
+      Config: { User: string };
+      HostConfig: {
+        Privileged: boolean;
+        ReadonlyRootfs: boolean;
+        CapDrop: string[] | null;
+        SecurityOpt: string[] | null;
+        Memory: number;
+        NanoCpus: number;
+        PidsLimit: number | null;
+      };
+      Mounts: { Type: string; Source: string; Destination: string }[];
+    }[];
+    if (!info) throw new Error("Reviewer container not found.");
+    const mounts = info.Mounts.map((mount) => mount.Destination).sort();
+    // The numeric ids, not the user name: `node` can be built with any uid, including 0.
+    const ids = execInReviewer<{ uid: number; gid: number }>(this.ctx, PROCESS_IDS);
+    const userProblem = runningReviewerUserProblem(this.settings, ids);
+    const forbidden = info.Mounts.filter(
+      (mount) =>
+        /docker\.sock/.test(mount.Source + mount.Destination) ||
+        mount.Destination === "/root/.cli-proxy-api" ||
+        /\/Users\/[^/]+\/?$|\/home\/[^/]+\/?$|\/\.(ssh|aws|config|codex|claude)\b/.test(
+          mount.Source,
+        ),
+    );
+    const host = info.HostConfig;
+    this.record(
+      "reviewer runs unprivileged with narrow mounts and limits",
+      userProblem === undefined &&
+        !host.Privileged &&
+        host.ReadonlyRootfs &&
+        (host.CapDrop ?? []).includes("ALL") &&
+        (host.SecurityOpt ?? []).includes("no-new-privileges:true") &&
+        host.Memory > 0 &&
+        host.NanoCpus > 0 &&
+        (host.PidsLimit ?? 0) > 0 &&
+        forbidden.length === 0,
+      {
+        user: info.Config.User,
+        uid: ids.uid,
+        gid: ids.gid,
+        ...(userProblem ? { problem: userProblem } : {}),
+        readOnly: host.ReadonlyRootfs,
+        mounts,
+        forbidden: forbidden.length,
+      },
+    );
+    const published = compose(this.ctx, ["ps", "--all", "--format", "json"])
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line)) as {
+      Service: string;
+      Publishers: { URL: string; PublishedPort: number }[] | null;
+    }[];
+    const exposures = published.flatMap((service) =>
+      (service.Publishers ?? [])
+        .filter((publisher) => publisher.PublishedPort > 0)
+        .map((publisher) => `${service.Service}:${publisher.URL}:${publisher.PublishedPort}`),
+    );
+    this.record(
+      "only the reviewer operator API is published, on loopback",
+      exposures.length > 0 && exposures.every((entry) => entry.startsWith("reviewer:127.0.0.1:")),
+      { exposures },
+    );
+  }
+
+  buildContextIsAllowlisted(): void {
+    const files = buildContextFiles(this.ctx, "agents/reviewer/Dockerfile", REVIEWER_BASE_IMAGE);
+    const leaked = files.filter(
+      (file) =>
+        !/^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|agents\/reviewer\/(package\.json|agent\/.+|src\/.+))$/.test(
+          file,
+        ) || /\.test\.ts$/.test(file),
+    );
+    this.record(
+      "reviewer build context excludes state, env and unrelated files",
+      files.length > 0 && leaked.length === 0,
+      { files: files.length, unexpected: leaked },
+    );
+  }
+
+  async imageHasNoSecrets(): Promise<void> {
+    const { stream, done } = exportImageFilesystem(REVIEWER_IMAGE);
+    const found = await scanForSecrets(stream as AsyncIterable<Buffer>, this.secrets);
+    await done;
+    this.record("reviewer image filesystem contains no runtime secrets", found.length === 0, {
+      found,
+    });
+  }
+
+  async writeEvidence(dir: string, turns: Turn[]): Promise<void> {
+    const report = {
+      generatedAt: new Date().toISOString(),
+      model: this.settings.REVIEWER_MODEL,
+      proxyAuthVolume: this.settings.PROXY_AUTH_VOLUME,
+      reviewerImage: docker(this.ctx, [
+        "image",
+        "inspect",
+        REVIEWER_IMAGE,
+        "--format",
+        "{{.Id}}",
+      ]).trim(),
+      dockerServer: docker(this.ctx, ["version", "--format", "{{.Server.Version}}"]).trim(),
+      diagnosticRetentionDays: Number(this.settings.DIAGNOSTIC_RETENTION_DAYS),
+      checks: this.checks,
+      sessions: turns.map((turn, index) => ({
+        attempt: turn.attempt ?? null,
+        sessionId: turn.sessionId,
+        outcome: turn.outcome,
+        stream: `session-${index + 1}.ndjson`,
+        diagnostics: `diagnostics-${index + 1}.json`,
+      })),
+    };
+    // Eve's own session stream plus the reviewer's local diagnostic evidence per session.
+    const files: [string, string][] = [
+      ["acceptance.json", `${JSON.stringify(report, null, 2)}\n`],
+      ...turns.flatMap((turn, index): [string, string][] => [
+        [`session-${index + 1}.ndjson`, `${turn.records.join("\n")}\n`],
+        [
+          `diagnostics-${index + 1}.json`,
+          `${JSON.stringify(showSessions(this.ctx, turn.sessionId), null, 2)}\n`,
+        ],
+      ]),
+    ];
+    const found = await scanForSecrets(
+      (async function* () {
+        for (const [, contents] of files) yield Buffer.from(`${contents}\0`);
+      })(),
+      this.secrets,
+    );
+    this.record("evidence contains no runtime secrets", found.length === 0, { found });
+    if (found.length > 0) return;
+    mkdirSync(dir, { recursive: true });
+    report.checks = this.checks;
+    files[0] = ["acceptance.json", `${JSON.stringify(report, null, 2)}\n`];
+    for (const [name, contents] of files) writeFileSync(join(dir, name), contents);
+    console.log(`Evidence written to ${dir}`);
+  }
+
+  get passed(): boolean {
+    return this.checks.length > 0 && this.checks.every((check) => check.status === "PASS");
+  }
+}
+
+export async function verify(
+  ctx: DockerContext,
+  settings: ComposeSettings,
+  options: VerifyOptions,
+): Promise<boolean> {
+  const acceptance = new Acceptance(ctx, settings);
+  const model = settings.REVIEWER_MODEL;
+  console.log(`Reviewer ${acceptance.baseUrl}; selected model local-proxy/${model}`);
+  await new EveClient(acceptance.baseUrl, undefined).waitReady();
+  const turns: Turn[] = [];
+  acceptance.runningModel(model);
+  acceptance.runtimeHardening();
+  await acceptance.operatorAccess();
+  if (await acceptance.proxyAccess(model)) {
+    const hello = await acceptance.helloTurn("authenticated Eve turn through proxy", model);
+    turns.push(hello);
+    acceptance.helloEvidence(
+      "turn recorded as traceable session reference and evidence",
+      hello,
+      model,
+    );
+    if (options.restart) turns.push(await acceptance.restartPreservesState(hello, model));
+    if (options.providerFailure) turns.push(await acceptance.providerFailure(model));
+    if (options.retention) await acceptance.retention(hello, model);
+  }
+  await acceptance.logsHaveNoSecrets();
+  acceptance.buildContextIsAllowlisted();
+  await acceptance.imageHasNoSecrets();
+  if (options.evidenceDir) await acceptance.writeEvidence(options.evidenceDir, turns);
+  console.log(acceptance.passed ? "Overall: PASS" : "Overall: FAIL");
+  return acceptance.passed;
+}

@@ -1,0 +1,77 @@
+# Self-hosted factory runtime: model proxy + reviewer Eve agent.
+# Run `pnpm factory bootstrap` (and provider login once), then start with `pnpm factory up`.
+# Plain `docker compose up` skips the factory's env-override, secret-access and volume-ownership checks.
+# The GitHub bridge is deployed separately to Vercel and is intentionally absent here.
+name: access-guild-factory
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    options: { max-size: "5m", max-file: "2" }
+
+services:
+  proxy:
+    <<: *hardening
+    # Upstream CLIProxyAPI; owns provider OAuth state. Runs as the image's root user.
+    image: eceasy/cli-proxy-api:v8.1.1@sha256:e2f9c436ff992ef5830227ccc9fb67d40246bb1420708fbcd18e1de675e88c98
+    restart: unless-stopped
+    # No published ports: only services on this project network can reach it.
+    volumes:
+      - ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/proxy/config.yaml:/CLIProxyAPI/config.yaml:ro
+      - proxy-auth:/root/.cli-proxy-api
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 256
+
+  reviewer:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: agents/reviewer/Dockerfile
+      args:
+        REVIEWER_MODEL: ${REVIEWER_MODEL:-gpt-6.1-sol}
+        # Operator's uid/gid on Linux hosts (set by bootstrap) so mounted secrets are readable.
+        REVIEWER_UID: ${REVIEWER_UID:-1000}
+        REVIEWER_GID: ${REVIEWER_GID:-1000}
+    image: access-guild/reviewer:local
+    restart: unless-stopped
+    depends_on: [proxy]
+    user: node
+    read_only: true
+    tmpfs: [/tmp]
+    # Loopback only: the operator API is never exposed beyond this host.
+    ports:
+      - "127.0.0.1:${REVIEWER_PORT:-3002}:3000"
+    environment:
+      PROXY_BASE_URL: http://proxy:8317/v1
+      PROXY_KEY_FILE: /run/secrets/reviewer_proxy_key
+      EVE_KEY_FILE: /run/secrets/reviewer_eve_key
+      EVIDENCE_DIR: /var/lib/reviewer/evidence
+      # Local diagnostic evidence retention; Board and provider retention are separate.
+      DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-30}
+    secrets: [reviewer_proxy_key, reviewer_eve_key]
+    volumes:
+      - reviewer-data:/app/agents/reviewer/.eve/.workflow-data
+      - reviewer-evidence:/var/lib/reviewer/evidence
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 512
+
+secrets:
+  reviewer_proxy_key:
+    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/proxy-key
+  reviewer_eve_key:
+    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/eve-key
+
+volumes:
+  # Provider logins. External so Compose never creates or deletes it; bootstrap
+  # selects it (e.g. the existing prototype volume) and creates it only if absent.
+  proxy-auth:
+    external: true
+    name: ${PROXY_AUTH_VOLUME:?run pnpm factory bootstrap}
+  # Eve session/workflow storage, kept across container replacement.
+  reviewer-data:
+  # Local diagnostic evidence (session references, tool/report events, failures).
+  # Pruned only by the reviewer's configured retention, never by Compose.
+  reviewer-evidence:
