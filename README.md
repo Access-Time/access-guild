@@ -18,7 +18,8 @@ pnpm factory bootstrap --proxy-auth-volume access-guild-proxy-poc_auth
 # 2. Only if the auth volume is new or the provider login expired (interactive, in your terminal):
 pnpm factory login codex
 
-# 3. Start proxy + reviewer (plain `docker compose up -d --build` works too).
+# 3. Start proxy + reviewer. Use this rather than plain `docker compose up`, which skips
+#    the exported-env, secret-access and volume-ownership checks.
 pnpm factory up
 
 # 4. Prove it works end to end with real inference.

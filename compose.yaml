@@ -1,5 +1,6 @@
 # Self-hosted factory runtime: model proxy + reviewer Eve agent.
-# Run `pnpm factory bootstrap` (and provider login once) before `docker compose up -d`.
+# Run `pnpm factory bootstrap` (and provider login once), then start with `pnpm factory up`.
+# Plain `docker compose up` skips the factory's env-override, secret-access and volume-ownership checks.
 # The GitHub bridge is deployed separately to Vercel and is intentionally absent here.
 name: access-guild-factory
 

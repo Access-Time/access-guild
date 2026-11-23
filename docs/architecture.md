@@ -10,7 +10,7 @@ GitHub ──webhook──▶ apps/github bridge ──▶ Board ◀──outbou
 
 ## Deployment boundaries
 
-- **Self-hosted runtime (root `compose.yaml`)**: upstream CLIProxyAPI and the reviewer Eve agent. Started with `docker compose up -d` after credential bootstrap. No inbound public endpoint, tunnel or worker callback: agents reach Board and GitHub outbound only.
+- **Self-hosted runtime (root `compose.yaml`)**: upstream CLIProxyAPI and the reviewer Eve agent. Started with `pnpm factory up` after credential bootstrap; plain `docker compose up` would skip the factory's env-override and ownership checks. No inbound public endpoint, tunnel or worker callback: agents reach Board and GitHub outbound only.
 - **GitHub bridge (`apps/github`, Vercel)**: deployed independently from this monorepo. It verifies signed GitHub webhooks, admits review tasks to Board, and publishes accepted results. It is not in Compose and never needs network access to Docker services. It is delivered by the GitHub review intake slice; this foundation only reserves its workspace location and keeps Compose free of it.
 - **Board (Vercel)**: authoritative task, claim and result store. Not self-hosted.
 
