@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-23T11:53:14.154Z",
+  "generatedAt": "2026-11-23T12:18:34.611Z",
   "board": {
     "team": "access-time",
     "name": null,
@@ -7,66 +7,66 @@
     "trustedProducer": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+acceptance-bridge"
   },
   "reviewer": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-  "run": "20261123114314-bb41ef",
+  "run": "20261123120725-cd2aed",
   "untrusted": [
     {
       "name": "another actor (your principal without the trusted profile)",
-      "task": "msg_126c1de1-e0b7-4db2-884b-69d7ca2c2035_1",
+      "task": "msg_722d318c-f484-4282-adc8-16a2f69ecd54_1",
       "channel": "review-acceptance"
     },
     {
       "name": "misleading profile name github-bridge",
-      "task": "msg_575b3fea-f0dd-44fa-b172-527135076c2b_1",
+      "task": "msg_b58113be-4df1-41ee-b5ad-7e6136937c26_1",
       "channel": "review-acceptance"
     },
     {
       "name": "trusted producer outside the review channel",
-      "task": "msg_68403be8-2e07-4c3f-8a59-3b164848da67_1",
+      "task": "msg_9b67ff51-b907-4821-9e0a-c510aaec663d_1",
       "channel": "review-acceptance-elsewhere"
     }
   ],
   "trusted": {
-    "task": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1",
-    "requestId": "board-verify:20261123114314-bb41ef:trusted",
+    "task": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1",
+    "requestId": "board-verify:20261123120725-cd2aed:trusted",
     "result": {
       "schema": "access-guild.review-result/v1",
-      "attemptId": "review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1",
+      "attemptId": "review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1",
       "verdict": "INCOMPLETE",
       "report": {
-        "message": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_4",
-        "attachment": "att_b0ad9c39-9c8a-409c-8446-08a0ab34ee46",
-        "sha256": "b8575b327747c70a9fb86249def1f82411f038da6e2604818e8aa6c1b645c1ee"
+        "message": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_4",
+        "attachment": "att_c9a7124f-4878-4e20-9a4a-4ba52c8324a8",
+        "sha256": "7cca6b087c5da1ba4f5e93cf7a2eb8b99655108b80483c3dd6a89dc53e369e26"
       }
     },
     "thread": [
       {
-        "id": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_2",
+        "id": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_2",
         "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-        "createdAt": "2026-11-23T11:44:54.335Z",
-        "text": "Review attempt review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1 started for access-guild/board-acceptance#11643400 at c35536904137ebd761f77c568a0c0c4e77cb53b3 (claim epoch 1, lease until 2026-11-23T11:49:52.396Z). Execution budget until 2026-11-23T12:04:53.715Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:trusted\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643400,\n    \"headSha\": \"c35536904137ebd761f77c568a0c0c4e77cb53b3\",\n    \"baseSha\": \"121ff33160d8b67393917bfc72579bedacc01c6c\"\n  },\n  \"attemptId\": \"review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1\",\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:44:53.716Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:44:53.715Z\",\n  \"deadlineAt\": \"2026-11-23T12:04:53.715Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:49:52.396Z\"\n}\n```",
+        "createdAt": "2026-11-23T12:09:06.729Z",
+        "text": "Review attempt review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1 started for access-guild/board-acceptance#15683340 at 09531a7fa4d087aa8d851bf2b997e26402bc1924 (claim epoch 1, lease until 2026-11-23T12:14:04.793Z). Execution budget until 2026-11-23T12:29:06.226Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:trusted\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683340,\n    \"headSha\": \"09531a7fa4d087aa8d851bf2b997e26402bc1924\",\n    \"baseSha\": \"b71ad9aaa086f9c9164b18d4c4bec8673e879c68\"\n  },\n  \"attemptId\": \"review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1\",\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:09:06.226Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:09:06.226Z\",\n  \"deadlineAt\": \"2026-11-23T12:29:06.226Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:14:04.793Z\"\n}\n```",
         "attachments": []
       },
       {
-        "id": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_3",
+        "id": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_3",
         "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-        "createdAt": "2026-11-23T11:44:55.056Z",
-        "text": "Review attempt review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1 started Eve session wrun_01M843JB8QXN1DVHRS454H29YC.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1\",\n  \"sessionId\": \"wrun_01M843JB8QXN1DVHRS454H29YC\"\n}\n```",
+        "createdAt": "2026-11-23T12:09:07.479Z",
+        "text": "Review attempt review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1 started Eve session wrun_01M844YNMF2BYKTR1VTNBH9QER.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1\",\n  \"sessionId\": \"wrun_01M844YNMF2BYKTR1VTNBH9QER\"\n}\n```",
         "attachments": []
       },
       {
-        "id": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_4",
+        "id": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_4",
         "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-        "createdAt": "2026-11-23T11:45:00.697Z",
-        "text": "Review report for access-guild/board-acceptance#11643400 at c35536904137ebd761f77c568a0c0c4e77cb53b3 (review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#11643400 at c35536904137ebd761f77c568a0c0c4e77cb53b3: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M843JB8QXN1DVHRS454H29YC\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1\",\n  \"sha256\": \"b8575b327747c70a9fb86249def1f82411f038da6e2604818e8aa6c1b645c1ee\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:49:57.590Z\"\n}\n```",
+        "createdAt": "2026-11-23T12:09:13.293Z",
+        "text": "Review report for access-guild/board-acceptance#15683340 at 09531a7fa4d087aa8d851bf2b997e26402bc1924 (review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#15683340 at 09531a7fa4d087aa8d851bf2b997e26402bc1924: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M844YNMF2BYKTR1VTNBH9QER\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1\",\n  \"sha256\": \"7cca6b087c5da1ba4f5e93cf7a2eb8b99655108b80483c3dd6a89dc53e369e26\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:14:10.512Z\"\n}\n```",
         "attachments": [
-          "att_b0ad9c39-9c8a-409c-8446-08a0ab34ee46"
+          "att_c9a7124f-4878-4e20-9a4a-4ba52c8324a8"
         ]
       },
       {
-        "id": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_5",
+        "id": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_5",
         "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-        "createdAt": "2026-11-23T11:45:01.862Z",
-        "text": "Review report msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_4 of attempt review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1 was stored under claim epoch 1, which still held the task afterwards (lease until 2026-11-23T11:50:01.152Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1\",\n  \"message\": \"msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_4\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:50:01.152Z\"\n}\n```",
+        "createdAt": "2026-11-23T12:09:14.332Z",
+        "text": "Review report msg_9b91c930-810d-4eda-bf75-c0037fd6f787_4 of attempt review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1 was stored under claim epoch 1, which still held the task afterwards (lease until 2026-11-23T12:14:13.647Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1\",\n  \"message\": \"msg_9b91c930-810d-4eda-bf75-c0037fd6f787_4\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:14:13.647Z\"\n}\n```",
         "attachments": []
       }
     ]
@@ -76,120 +76,120 @@
     "tasks": [
       {
         "scenario": "takeover",
-        "task": "msg_61586f21-d49d-4c74-8ea6-07202949cc72_1",
+        "task": "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1",
         "state": "completed",
         "reason": null,
-        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_61586f21-d49d-4c74-8ea6-07202949cc72_5\",\"attachment\":\"att_f8d132be-f854-4b1b-8468-5290944d0def\",\"sha256\":\"110dca969275693f53f5dd58796222320ec664d27cd173a486f30cc2b5c1b739\"}}",
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_792b2fbb-7581-43d7-8728-a90284ebcf12_5\",\"attachment\":\"att_2b2fb04e-a9cf-4ba5-bb56-e33148ab42b8\",\"sha256\":\"b71dd943d0d88207cd47da2578a41662d9c83ba10255c8f62d3402487a8d3260\"}}",
         "thread": [
           {
-            "id": "msg_61586f21-d49d-4c74-8ea6-07202949cc72_2",
+            "id": "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_2",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:45:18.259Z",
-            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_61586f21-d49d-4c74-8ea6-07202949cc72_1\",\n  \"attemptId\": \"review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-takeover\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643402,\n    \"headSha\": \"bc4940e96f8c24d8cd19e57289e79790068d7225\",\n    \"baseSha\": \"f63eb8a11f45184afd8dbe38b9ce85a5078bce6d\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:45:17.784Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:45:16.602Z\",\n  \"claimEpoch\": 1\n}\n```",
+            "createdAt": "2026-11-23T12:09:30.622Z",
+            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1\",\n  \"attemptId\": \"review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-takeover\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683342,\n    \"headSha\": \"ff3e9d6dc98b8d598bbda265c1b336932c199356\",\n    \"baseSha\": \"963a6310d83ea1d0f40ae6700d6d702361eea81a\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:09:30.112Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:09:29.033Z\",\n  \"claimEpoch\": 1\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_61586f21-d49d-4c74-8ea6-07202949cc72_3",
+            "id": "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_3",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:45:57.873Z",
-            "text": "Review attempt review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2 (retry 1 of 2) started for access-guild/board-acceptance#11643402 at bc4940e96f8c24d8cd19e57289e79790068d7225 (claim epoch 2, lease until 2026-11-23T11:50:56.025Z). Execution budget until 2026-11-23T12:05:16.602Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_61586f21-d49d-4c74-8ea6-07202949cc72_1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-takeover\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643402,\n    \"headSha\": \"bc4940e96f8c24d8cd19e57289e79790068d7225\",\n    \"baseSha\": \"f63eb8a11f45184afd8dbe38b9ce85a5078bce6d\"\n  },\n  \"attemptId\": \"review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2\",\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T11:45:57.379Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:45:16.602Z\",\n  \"deadlineAt\": \"2026-11-23T12:05:16.602Z\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:50:56.025Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:10:06.261Z",
+            "text": "Review attempt review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2 (retry 1 of 2) started for access-guild/board-acceptance#15683342 at ff3e9d6dc98b8d598bbda265c1b336932c199356 (claim epoch 2, lease until 2026-11-23T12:15:04.319Z). Execution budget until 2026-11-23T12:29:29.033Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-takeover\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683342,\n    \"headSha\": \"ff3e9d6dc98b8d598bbda265c1b336932c199356\",\n    \"baseSha\": \"963a6310d83ea1d0f40ae6700d6d702361eea81a\"\n  },\n  \"attemptId\": \"review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2\",\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T12:10:05.683Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:09:29.033Z\",\n  \"deadlineAt\": \"2026-11-23T12:29:29.033Z\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:15:04.319Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_61586f21-d49d-4c74-8ea6-07202949cc72_4",
+            "id": "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_4",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:45:58.620Z",
-            "text": "Review attempt review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2 started Eve session wrun_01M843M9BG4RZACPQPPXRR4698.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2\",\n  \"sessionId\": \"wrun_01M843M9BG4RZACPQPPXRR4698\"\n}\n```",
+            "createdAt": "2026-11-23T12:10:07.056Z",
+            "text": "Review attempt review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2 started Eve session wrun_01M8450FQDF1BXJ7Y090FZGZQH.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2\",\n  \"sessionId\": \"wrun_01M8450FQDF1BXJ7Y090FZGZQH\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_61586f21-d49d-4c74-8ea6-07202949cc72_5",
+            "id": "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_5",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:04.056Z",
-            "text": "Review report for access-guild/board-acceptance#11643402 at bc4940e96f8c24d8cd19e57289e79790068d7225 (review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#11643402 at bc4940e96f8c24d8cd19e57289e79790068d7225: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M843M9BG4RZACPQPPXRR4698\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2\",\n  \"sha256\": \"110dca969275693f53f5dd58796222320ec664d27cd173a486f30cc2b5c1b739\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:51:01.207Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:10:12.817Z",
+            "text": "Review report for access-guild/board-acceptance#15683342 at ff3e9d6dc98b8d598bbda265c1b336932c199356 (review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#15683342 at ff3e9d6dc98b8d598bbda265c1b336932c199356: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M8450FQDF1BXJ7Y090FZGZQH\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2\",\n  \"sha256\": \"b71dd943d0d88207cd47da2578a41662d9c83ba10255c8f62d3402487a8d3260\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:15:10.060Z\"\n}\n```",
             "attachments": [
-              "att_f8d132be-f854-4b1b-8468-5290944d0def"
+              "att_2b2fb04e-a9cf-4ba5-bb56-e33148ab42b8"
             ]
           },
           {
-            "id": "msg_61586f21-d49d-4c74-8ea6-07202949cc72_6",
+            "id": "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_6",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:05.164Z",
-            "text": "Review report msg_61586f21-d49d-4c74-8ea6-07202949cc72_5 of attempt review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T11:51:04.432Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2\",\n  \"message\": \"msg_61586f21-d49d-4c74-8ea6-07202949cc72_5\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:51:04.432Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:10:14.063Z",
+            "text": "Review report msg_792b2fbb-7581-43d7-8728-a90284ebcf12_5 of attempt review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T12:15:13.228Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2\",\n  \"message\": \"msg_792b2fbb-7581-43d7-8728-a90284ebcf12_5\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:15:13.228Z\"\n}\n```",
             "attachments": []
           }
         ]
       },
       {
         "scenario": "retries spent",
-        "task": "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1",
+        "task": "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1",
         "state": "failed",
         "reason": "3 attempts did not finish (2 transient retries allowed); last: interrupted; review INCOMPLETE",
         "result": null,
         "thread": [
           {
-            "id": "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_2",
+            "id": "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_2",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:45:19.758Z",
-            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1\",\n  \"attemptId\": \"review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-retries\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643403,\n    \"headSha\": \"1047ed5441b7a3aa64e80bc990de359b00c97e13\",\n    \"baseSha\": \"d3d4133729b84a950c939f69b2afb0706bbb184a\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:45:19.320Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:45:16.602Z\",\n  \"claimEpoch\": 1\n}\n```",
+            "createdAt": "2026-11-23T12:09:32.109Z",
+            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1\",\n  \"attemptId\": \"review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-retries\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683343,\n    \"headSha\": \"ff3a92274f4a2575d59e46c36ba2887f9bef476d\",\n    \"baseSha\": \"a78e82d215e88c19f30a52a57fa6a049b4dbd5b9\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:09:31.595Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:09:29.033Z\",\n  \"claimEpoch\": 1\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_3",
+            "id": "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_3",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:45:20.536Z",
-            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a2.\n\n```review-attempt\n{\n  \"taskId\": \"msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1\",\n  \"attemptId\": \"review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a2\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-retries\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643403,\n    \"headSha\": \"1047ed5441b7a3aa64e80bc990de359b00c97e13\",\n    \"baseSha\": \"d3d4133729b84a950c939f69b2afb0706bbb184a\"\n  },\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T11:45:19.956Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:45:16.602Z\",\n  \"claimEpoch\": 1\n}\n```",
+            "createdAt": "2026-11-23T12:09:32.812Z",
+            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a2.\n\n```review-attempt\n{\n  \"taskId\": \"msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1\",\n  \"attemptId\": \"review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a2\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-retries\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683343,\n    \"headSha\": \"ff3a92274f4a2575d59e46c36ba2887f9bef476d\",\n    \"baseSha\": \"a78e82d215e88c19f30a52a57fa6a049b4dbd5b9\"\n  },\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T12:09:32.269Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:09:29.033Z\",\n  \"claimEpoch\": 1\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_4",
+            "id": "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_4",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:45:21.232Z",
-            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a3.\n\n```review-attempt\n{\n  \"taskId\": \"msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1\",\n  \"attemptId\": \"review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a3\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-retries\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643403,\n    \"headSha\": \"1047ed5441b7a3aa64e80bc990de359b00c97e13\",\n    \"baseSha\": \"d3d4133729b84a950c939f69b2afb0706bbb184a\"\n  },\n  \"attempt\": 3,\n  \"startedAt\": \"2026-11-23T11:45:20.747Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:45:16.602Z\",\n  \"claimEpoch\": 1\n}\n```",
+            "createdAt": "2026-11-23T12:09:33.498Z",
+            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a3.\n\n```review-attempt\n{\n  \"taskId\": \"msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1\",\n  \"attemptId\": \"review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a3\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-retries\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683343,\n    \"headSha\": \"ff3a92274f4a2575d59e46c36ba2887f9bef476d\",\n    \"baseSha\": \"a78e82d215e88c19f30a52a57fa6a049b4dbd5b9\"\n  },\n  \"attempt\": 3,\n  \"startedAt\": \"2026-11-23T12:09:33.014Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:09:29.033Z\",\n  \"claimEpoch\": 1\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_5",
+            "id": "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_5",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:09.399Z",
-            "text": "Review of access-guild/board-acceptance#11643403 at 1047ed5441b7a3aa64e80bc990de359b00c97e13 could not finish: 3 attempts did not finish (2 transient retries allowed); last: interrupted; review INCOMPLETE\n\nVerdict: INCOMPLETE. The change was not reviewed to a conclusion and no report is accepted.\n\nAttempts:\n- review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a1: interrupted\n- review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a2: interrupted\n- review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a3: interrupted\n\n```review-incomplete\n{\n  \"taskId\": \"msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-retries\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643403,\n    \"headSha\": \"1047ed5441b7a3aa64e80bc990de359b00c97e13\",\n    \"baseSha\": \"d3d4133729b84a950c939f69b2afb0706bbb184a\"\n  },\n  \"verdict\": \"INCOMPLETE\",\n  \"cause\": \"retries\",\n  \"reason\": \"3 attempts did not finish (2 transient retries allowed); last: interrupted; review INCOMPLETE\",\n  \"budgetStartedAt\": \"2026-11-23T11:45:16.602Z\",\n  \"deadlineAt\": \"2026-11-23T12:05:16.602Z\",\n  \"attempts\": [\n    {\n      \"attemptId\": \"review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a1\",\n      \"attempt\": 1,\n      \"startedAt\": \"2026-11-23T11:45:19.320Z\",\n      \"outcome\": \"interrupted\",\n      \"cause\": null,\n      \"sessions\": [],\n      \"snapshot\": {\n        \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-retries\",\n        \"headSha\": \"1047ed5441b7a3aa64e80bc990de359b00c97e13\",\n        \"baseSha\": \"d3d4133729b84a950c939f69b2afb0706bbb184a\"\n      }\n    },\n    {\n      \"attemptId\": \"review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a2\",\n      \"attempt\": 2,\n      \"startedAt\": \"2026-11-23T11:45:19.956Z\",\n      \"outcome\": \"interrupted\",\n      \"cause\": null,\n      \"sessions\": [],\n      \"snapshot\": {\n        \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-retries\",\n        \"headSha\": \"1047ed5441b7a3aa64e80bc990de359b00c97e13\",\n        \"baseSha\": \"d3d4133729b84a950c939f69b2afb0706bbb184a\"\n      }\n    },\n    {\n      \"attemptId\": \"review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a3\",\n      \"attempt\": 3,\n      \"startedAt\": \"2026-11-23T11:45:20.747Z\",\n      \"outcome\": \"interrupted\",\n      \"cause\": null,\n      \"sessions\": [],\n      \"snapshot\": {\n        \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-retries\",\n        \"headSha\": \"1047ed5441b7a3aa64e80bc990de359b00c97e13\",\n        \"baseSha\": \"d3d4133729b84a950c939f69b2afb0706bbb184a\"\n      }\n    }\n  ]\n}\n```",
+            "createdAt": "2026-11-23T12:10:19.072Z",
+            "text": "Review of access-guild/board-acceptance#15683343 at ff3a92274f4a2575d59e46c36ba2887f9bef476d could not finish: 3 attempts did not finish (2 transient retries allowed); last: interrupted; review INCOMPLETE\n\nVerdict: INCOMPLETE. The change was not reviewed to a conclusion and no report is accepted.\n\nAttempts:\n- review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a1: interrupted\n- review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a2: interrupted\n- review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a3: interrupted\n\n```review-incomplete\n{\n  \"taskId\": \"msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-retries\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683343,\n    \"headSha\": \"ff3a92274f4a2575d59e46c36ba2887f9bef476d\",\n    \"baseSha\": \"a78e82d215e88c19f30a52a57fa6a049b4dbd5b9\"\n  },\n  \"verdict\": \"INCOMPLETE\",\n  \"cause\": \"retries\",\n  \"reason\": \"3 attempts did not finish (2 transient retries allowed); last: interrupted; review INCOMPLETE\",\n  \"budgetStartedAt\": \"2026-11-23T12:09:29.033Z\",\n  \"deadlineAt\": \"2026-11-23T12:29:29.033Z\",\n  \"attempts\": [\n    {\n      \"attemptId\": \"review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a1\",\n      \"attempt\": 1,\n      \"startedAt\": \"2026-11-23T12:09:31.595Z\",\n      \"outcome\": \"interrupted\",\n      \"cause\": null,\n      \"sessions\": [],\n      \"snapshot\": {\n        \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-retries\",\n        \"headSha\": \"ff3a92274f4a2575d59e46c36ba2887f9bef476d\",\n        \"baseSha\": \"a78e82d215e88c19f30a52a57fa6a049b4dbd5b9\"\n      }\n    },\n    {\n      \"attemptId\": \"review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a2\",\n      \"attempt\": 2,\n      \"startedAt\": \"2026-11-23T12:09:32.269Z\",\n      \"outcome\": \"interrupted\",\n      \"cause\": null,\n      \"sessions\": [],\n      \"snapshot\": {\n        \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-retries\",\n        \"headSha\": \"ff3a92274f4a2575d59e46c36ba2887f9bef476d\",\n        \"baseSha\": \"a78e82d215e88c19f30a52a57fa6a049b4dbd5b9\"\n      }\n    },\n    {\n      \"attemptId\": \"review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a3\",\n      \"attempt\": 3,\n      \"startedAt\": \"2026-11-23T12:09:33.014Z\",\n      \"outcome\": \"interrupted\",\n      \"cause\": null,\n      \"sessions\": [],\n      \"snapshot\": {\n        \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-retries\",\n        \"headSha\": \"ff3a92274f4a2575d59e46c36ba2887f9bef476d\",\n        \"baseSha\": \"a78e82d215e88c19f30a52a57fa6a049b4dbd5b9\"\n      }\n    }\n  ],\n  \"feedCursor\": \"c1.CEaRAWJ3OHYsZw.XBFGoVJ-\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_6",
+            "id": "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_6",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:10.616Z",
-            "text": "Review task settled as failed under claim epoch 2; reopening or unblocking it starts a new execution budget.\n\n```review-settled\n{\n  \"outcome\": \"failed\",\n  \"attemptId\": \"review-msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1-e1-a3\",\n  \"claimEpoch\": 2\n}\n```",
+            "createdAt": "2026-11-23T12:10:20.535Z",
+            "text": "Review task settled as failed under claim epoch 2; reopening or unblocking it starts a new execution budget.\n\n```review-settled\n{\n  \"outcome\": \"failed\",\n  \"attemptId\": \"review-msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1-e1-a3\",\n  \"claimEpoch\": 2\n}\n```",
             "attachments": []
           }
         ]
       },
       {
         "scenario": "deadline passed",
-        "task": "msg_e7a47623-70e4-40b5-98d1-518303a8745b_1",
+        "task": "msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1",
         "state": "failed",
         "reason": "review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE",
         "result": null,
         "thread": [
           {
-            "id": "msg_e7a47623-70e4-40b5-98d1-518303a8745b_2",
+            "id": "msg_08998ba3-b048-4849-8d9e-bac66d0c0789_2",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:45:22.694Z",
-            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_e7a47623-70e4-40b5-98d1-518303a8745b_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_e7a47623-70e4-40b5-98d1-518303a8745b_1\",\n  \"attemptId\": \"review-msg_e7a47623-70e4-40b5-98d1-518303a8745b_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-deadline\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643404,\n    \"headSha\": \"a5b251bd56f2d265a2378a1ea2c6040253cf2a58\",\n    \"baseSha\": \"017fd0cb2fb7bdb770dfcc22efcdb7254cd47564\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:45:22.196Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:20:16.602Z\",\n  \"claimEpoch\": 1\n}\n```",
+            "createdAt": "2026-11-23T12:09:35.588Z",
+            "text": "board-verify: stand-in for a reviewer process that crashed during attempt review-msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1\",\n  \"attemptId\": \"review-msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-deadline\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683344,\n    \"headSha\": \"ca6df857527f343a808d7234b4b0157461e17456\",\n    \"baseSha\": \"f14b2c7c4b6173b62ade0aceb462514335785db2\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:09:34.776Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:44:29.033Z\",\n  \"claimEpoch\": 1\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_e7a47623-70e4-40b5-98d1-518303a8745b_3",
+            "id": "msg_08998ba3-b048-4849-8d9e-bac66d0c0789_3",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:14.545Z",
-            "text": "Review of access-guild/board-acceptance#11643404 at a5b251bd56f2d265a2378a1ea2c6040253cf2a58 could not finish: review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE\n\nVerdict: INCOMPLETE. The change was not reviewed to a conclusion and no report is accepted.\n\nAttempts:\n- review-msg_e7a47623-70e4-40b5-98d1-518303a8745b_1-e1-a1: interrupted\n\n```review-incomplete\n{\n  \"taskId\": \"msg_e7a47623-70e4-40b5-98d1-518303a8745b_1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-deadline\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643404,\n    \"headSha\": \"a5b251bd56f2d265a2378a1ea2c6040253cf2a58\",\n    \"baseSha\": \"017fd0cb2fb7bdb770dfcc22efcdb7254cd47564\"\n  },\n  \"verdict\": \"INCOMPLETE\",\n  \"cause\": \"deadline\",\n  \"reason\": \"review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE\",\n  \"budgetStartedAt\": \"2026-11-23T11:20:16.602Z\",\n  \"deadlineAt\": \"2026-11-23T11:40:16.602Z\",\n  \"attempts\": [\n    {\n      \"attemptId\": \"review-msg_e7a47623-70e4-40b5-98d1-518303a8745b_1-e1-a1\",\n      \"attempt\": 1,\n      \"startedAt\": \"2026-11-23T11:45:22.196Z\",\n      \"outcome\": \"interrupted\",\n      \"cause\": null,\n      \"sessions\": [],\n      \"snapshot\": {\n        \"requestId\": \"board-verify:20261123114314-bb41ef:ownership-deadline\",\n        \"headSha\": \"a5b251bd56f2d265a2378a1ea2c6040253cf2a58\",\n        \"baseSha\": \"017fd0cb2fb7bdb770dfcc22efcdb7254cd47564\"\n      }\n    }\n  ]\n}\n```",
+            "createdAt": "2026-11-23T12:11:06.830Z",
+            "text": "Review of access-guild/board-acceptance#15683344 at ca6df857527f343a808d7234b4b0157461e17456 could not finish: review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE\n\nVerdict: INCOMPLETE. The change was not reviewed to a conclusion and no report is accepted.\n\nAttempts:\n- review-msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1-e1-a1: interrupted\n\n```review-incomplete\n{\n  \"taskId\": \"msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-deadline\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683344,\n    \"headSha\": \"ca6df857527f343a808d7234b4b0157461e17456\",\n    \"baseSha\": \"f14b2c7c4b6173b62ade0aceb462514335785db2\"\n  },\n  \"verdict\": \"INCOMPLETE\",\n  \"cause\": \"deadline\",\n  \"reason\": \"review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE\",\n  \"budgetStartedAt\": \"2026-11-23T11:44:29.033Z\",\n  \"deadlineAt\": \"2026-11-23T12:04:29.033Z\",\n  \"attempts\": [\n    {\n      \"attemptId\": \"review-msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1-e1-a1\",\n      \"attempt\": 1,\n      \"startedAt\": \"2026-11-23T12:09:34.776Z\",\n      \"outcome\": \"interrupted\",\n      \"cause\": null,\n      \"sessions\": [],\n      \"snapshot\": {\n        \"requestId\": \"board-verify:20261123120725-cd2aed:ownership-deadline\",\n        \"headSha\": \"ca6df857527f343a808d7234b4b0157461e17456\",\n        \"baseSha\": \"f14b2c7c4b6173b62ade0aceb462514335785db2\"\n      }\n    }\n  ],\n  \"feedCursor\": \"c1.CEaUAWJ3OHYvZw.XBFGoVJ-\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_e7a47623-70e4-40b5-98d1-518303a8745b_4",
+            "id": "msg_08998ba3-b048-4849-8d9e-bac66d0c0789_4",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:15.948Z",
-            "text": "Review task settled as failed under claim epoch 2; reopening or unblocking it starts a new execution budget.\n\n```review-settled\n{\n  \"outcome\": \"failed\",\n  \"attemptId\": \"review-msg_e7a47623-70e4-40b5-98d1-518303a8745b_1-e1-a1\",\n  \"claimEpoch\": 2\n}\n```",
+            "createdAt": "2026-11-23T12:11:08.021Z",
+            "text": "Review task settled as failed under claim epoch 2; reopening or unblocking it starts a new execution budget.\n\n```review-settled\n{\n  \"outcome\": \"failed\",\n  \"attemptId\": \"review-msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1-e1-a1\",\n  \"claimEpoch\": 2\n}\n```",
             "attachments": []
           }
         ]
@@ -200,403 +200,464 @@
     "tasks": [
       {
         "scenario": "stored report, never completed",
-        "task": "msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1",
+        "task": "msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1",
         "state": "completed",
         "epoch": 2,
-        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_3\",\"attachment\":\"att_ec60712d-4c5e-4389-80ed-3f37a830758f\",\"sha256\":\"e4bba85a4ed3199f5a9ae2d561439ef38a88cf112dd1878c097a396ec303b246\"}}",
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_3\",\"attachment\":\"att_1f16e3de-d86d-4bf9-97ec-c9965b07aef3\",\"sha256\":\"11aba4be29204ebf5e25c06c0cb72087f7da804b0c7a70dae543c01b7ffbda1c\"}}",
         "sessions": [],
         "thread": [
           {
-            "id": "msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_2",
+            "id": "msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_2",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:23.966Z",
-            "text": "board-verify: stand-in for a reviewer process that crashes during attempt review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1\",\n  \"attemptId\": \"review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:recovery-stored-report,-never\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643405,\n    \"headSha\": \"6e602d34cc73307ad1188279d3d2c39dc1a2f686\",\n    \"baseSha\": \"8ad97c486e4673bc5d6b7a285ec0cf620e5a6503\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:46:23.392Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:46:23.392Z\",\n  \"deadlineAt\": \"2026-11-23T12:06:23.392Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:46:53.140Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:11:21.435Z",
+            "text": "board-verify: stand-in for a reviewer process that crashes during attempt review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1\",\n  \"attemptId\": \"review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-stored-report,-never\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683345,\n    \"headSha\": \"3680f9d62f7ccbc80d50d6a26db8036b951c2cf4\",\n    \"baseSha\": \"1fa00b35058ee230ef91b1e6ba5bf7eea7c492a6\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:11:20.865Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:11:20.865Z\",\n  \"deadlineAt\": \"2026-11-23T12:31:20.865Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:11:50.678Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_3",
+            "id": "msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_3",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:27.169Z",
-            "text": "board-verify: stand-in report of attempt review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1, stored but never completed.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1\",\n  \"sha256\": \"e4bba85a4ed3199f5a9ae2d561439ef38a88cf112dd1878c097a396ec303b246\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:47:24.362Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:11:24.515Z",
+            "text": "board-verify: stand-in report of attempt review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1, stored but never completed.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1\",\n  \"sha256\": \"11aba4be29204ebf5e25c06c0cb72087f7da804b0c7a70dae543c01b7ffbda1c\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:12:21.923Z\"\n}\n```",
             "attachments": [
-              "att_ec60712d-4c5e-4389-80ed-3f37a830758f"
+              "att_1f16e3de-d86d-4bf9-97ec-c9965b07aef3"
             ]
           },
           {
-            "id": "msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_4",
+            "id": "msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_4",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:28.390Z",
-            "text": "```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1\",\n  \"message\": \"msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_3\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:47:27.683Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:11:25.563Z",
+            "text": "```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1\",\n  \"message\": \"msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_3\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:12:24.900Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_5",
+            "id": "msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_5",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:18.659Z",
-            "text": "Accepting review report msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_3 of attempt review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1 on recovery: it was stored under claim epoch 1 before that lease ended, but the task was never completed. Validated against this task and snapshot under claim epoch 2; the review is not repeated.\n\n```review-reconciled\n{\n  \"attemptId\": \"review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1\",\n  \"report\": {\n    \"message\": \"msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_3\",\n    \"attachment\": \"att_ec60712d-4c5e-4389-80ed-3f37a830758f\",\n    \"sha256\": \"e4bba85a4ed3199f5a9ae2d561439ef38a88cf112dd1878c097a396ec303b246\"\n  },\n  \"storedAt\": \"2026-11-23T11:46:27.169Z\",\n  \"storedUnderEpoch\": 1,\n  \"storedLeaseUntil\": \"2026-11-23T11:47:24.362Z\",\n  \"claimEpoch\": 2\n}\n```",
+            "createdAt": "2026-11-23T12:13:29.141Z",
+            "text": "Accepting review report msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_3 of attempt review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1 on recovery: it was stored under claim epoch 1 before that lease ended, but the task was never completed. Validated against this task and snapshot under claim epoch 2; the review is not repeated.\n\n```review-reconciled\n{\n  \"attemptId\": \"review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1\",\n  \"report\": {\n    \"message\": \"msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_3\",\n    \"attachment\": \"att_1f16e3de-d86d-4bf9-97ec-c9965b07aef3\",\n    \"sha256\": \"11aba4be29204ebf5e25c06c0cb72087f7da804b0c7a70dae543c01b7ffbda1c\"\n  },\n  \"storedAt\": \"2026-11-23T12:11:24.515Z\",\n  \"storedUnderEpoch\": 1,\n  \"storedLeaseUntil\": \"2026-11-23T12:12:21.923Z\",\n  \"claimEpoch\": 2\n}\n```",
             "attachments": []
           }
         ]
       },
       {
         "scenario": "stored report of another snapshot",
-        "task": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1",
+        "task": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1",
         "state": "completed",
         "epoch": 2,
-        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_8\",\"attachment\":\"att_72a15ba2-a18c-44d8-811f-e21842dea0d9\",\"sha256\":\"f6802a4a6c6c5e56914b57d32d1d5f0349cec50a153d86f018fd21b545d1518a\"}}",
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_8\",\"attachment\":\"att_792cfaf3-2589-4c0e-846f-d3ca5741798b\",\"sha256\":\"225462fef4a079a2a74ee2f8757753c9c1ba270810d72f4f5ad1b561192cad00\"}}",
         "sessions": [
           {
-            "sessionId": "wrun_01M843RRKBBJXFFX1NV14S66G7",
-            "attempt": "review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2",
+            "sessionId": "wrun_01M8456VS7G8P0ED3SG403RA3N",
+            "attempt": "review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2",
             "outcome": "completed",
             "modelRuns": 1
           }
         ],
         "thread": [
           {
-            "id": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_2",
+            "id": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_2",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:29.894Z",
-            "text": "board-verify: stand-in for a reviewer process that crashes during attempt review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1\",\n  \"attemptId\": \"review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:recovery-stored-report-of\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643406,\n    \"headSha\": \"27e610f2344b95ae2e669c07a5da0f04bcf3ea22\",\n    \"baseSha\": \"ba00237544346611b7fc8856567946b0f1bdc629\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:46:29.447Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:46:29.447Z\",\n  \"deadlineAt\": \"2026-11-23T12:06:29.447Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:46:59.255Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:11:26.976Z",
+            "text": "board-verify: stand-in for a reviewer process that crashes during attempt review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1\",\n  \"attemptId\": \"review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-stored-report-of\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683346,\n    \"headSha\": \"0f62ce2de30e0c7ae05fee0a14b74ad35b34dde3\",\n    \"baseSha\": \"05352f45de318a0756efedf18de17cb7963f5e41\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:11:26.517Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:11:26.517Z\",\n  \"deadlineAt\": \"2026-11-23T12:31:26.517Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:11:56.318Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_3",
+            "id": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_3",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:32.981Z",
-            "text": "board-verify: stand-in report of attempt review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e1-a1, stored but never completed.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e1-a1\",\n  \"sha256\": \"0207b1c775a8fa17b2cd869c9fffb3cfa11dc56078488b60da63f6c003f4196f\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:47:30.317Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:11:29.926Z",
+            "text": "board-verify: stand-in report of attempt review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e1-a1, stored but never completed.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e1-a1\",\n  \"sha256\": \"be4b1732ba27ca59fd26415ac386809859d52fba60954a8c1fb2e0d5f28a2238\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:12:27.393Z\"\n}\n```",
             "attachments": [
-              "att_7951b6bf-002e-45b0-90c5-8d7156a3fdf4"
+              "att_677c8ff1-d28f-462c-a2b8-1a4980bd9d63"
             ]
           },
           {
-            "id": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_4",
+            "id": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_4",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:34.104Z",
-            "text": "```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e1-a1\",\n  \"message\": \"msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_3\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:47:33.431Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:11:31.022Z",
+            "text": "```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e1-a1\",\n  \"message\": \"msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_3\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:12:30.321Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_5",
+            "id": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_5",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:23.860Z",
-            "text": "Review report msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_3 of attempt review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e1-a1 is not accepted: it is bound to another task, attempt or PR snapshot. It stays in the thread as history only.\n\n```review-report-rejected\n{\n  \"attemptId\": \"review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e1-a1\",\n  \"message\": \"msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_3\",\n  \"reason\": \"it is bound to another task, attempt or PR snapshot\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:34.144Z",
+            "text": "Review report msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_3 of attempt review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e1-a1 is not accepted: it is bound to another task, attempt or PR snapshot. It stays in the thread as history only.\n\n```review-report-rejected\n{\n  \"attemptId\": \"review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e1-a1\",\n  \"message\": \"msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_3\",\n  \"reason\": \"it is bound to another task, attempt or PR snapshot\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_6",
+            "id": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_6",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:24.614Z",
-            "text": "Review attempt review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2 (retry 1 of 2) started for access-guild/board-acceptance#11643406 at 27e610f2344b95ae2e669c07a5da0f04bcf3ea22 (claim epoch 2, lease until 2026-11-23T11:53:20.520Z). Execution budget until 2026-11-23T12:06:29.447Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:recovery-stored-report-of\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643406,\n    \"headSha\": \"27e610f2344b95ae2e669c07a5da0f04bcf3ea22\",\n    \"baseSha\": \"ba00237544346611b7fc8856567946b0f1bdc629\"\n  },\n  \"attemptId\": \"review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2\",\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T11:48:24.072Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:46:29.447Z\",\n  \"deadlineAt\": \"2026-11-23T12:06:29.447Z\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:53:20.520Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:34.939Z",
+            "text": "Review attempt review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2 (retry 1 of 2) started for access-guild/board-acceptance#15683346 at 0f62ce2de30e0c7ae05fee0a14b74ad35b34dde3 (claim epoch 2, lease until 2026-11-23T12:18:30.918Z). Execution budget until 2026-11-23T12:31:26.517Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-stored-report-of\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683346,\n    \"headSha\": \"0f62ce2de30e0c7ae05fee0a14b74ad35b34dde3\",\n    \"baseSha\": \"05352f45de318a0756efedf18de17cb7963f5e41\"\n  },\n  \"attemptId\": \"review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2\",\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T12:13:34.414Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:11:26.517Z\",\n  \"deadlineAt\": \"2026-11-23T12:31:26.517Z\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:18:30.918Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_7",
+            "id": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_7",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:25.326Z",
-            "text": "Review attempt review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2 started Eve session wrun_01M843RRKBBJXFFX1NV14S66G7.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2\",\n  \"sessionId\": \"wrun_01M843RRKBBJXFFX1NV14S66G7\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:35.876Z",
+            "text": "Review attempt review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2 started Eve session wrun_01M8456VS7G8P0ED3SG403RA3N.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2\",\n  \"sessionId\": \"wrun_01M8456VS7G8P0ED3SG403RA3N\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_8",
+            "id": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_8",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:30.712Z",
-            "text": "Review report for access-guild/board-acceptance#11643406 at 27e610f2344b95ae2e669c07a5da0f04bcf3ea22 (review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#11643406 at 27e610f2344b95ae2e669c07a5da0f04bcf3ea22: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M843RRKBBJXFFX1NV14S66G7\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2\",\n  \"sha256\": \"f6802a4a6c6c5e56914b57d32d1d5f0349cec50a153d86f018fd21b545d1518a\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:53:28.135Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:41.922Z",
+            "text": "Review report for access-guild/board-acceptance#15683346 at 0f62ce2de30e0c7ae05fee0a14b74ad35b34dde3 (review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#15683346 at 0f62ce2de30e0c7ae05fee0a14b74ad35b34dde3: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M8456VS7G8P0ED3SG403RA3N\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2\",\n  \"sha256\": \"225462fef4a079a2a74ee2f8757753c9c1ba270810d72f4f5ad1b561192cad00\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:18:39.110Z\"\n}\n```",
             "attachments": [
-              "att_72a15ba2-a18c-44d8-811f-e21842dea0d9"
+              "att_792cfaf3-2589-4c0e-846f-d3ca5741798b"
             ]
           },
           {
-            "id": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_9",
+            "id": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_9",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:31.913Z",
-            "text": "Review report msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_8 of attempt review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T11:53:31.103Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2\",\n  \"message\": \"msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_8\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:53:31.103Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:43.087Z",
+            "text": "Review report msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_8 of attempt review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T12:18:42.383Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2\",\n  \"message\": \"msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_8\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:18:42.383Z\"\n}\n```",
             "attachments": []
           }
         ]
       },
       {
         "scenario": "report stored after its lease ended",
-        "task": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_1",
+        "task": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1",
         "state": "completed",
         "epoch": 2,
-        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_88230182-a052-41e7-ba1e-fc042defe3c8_7\",\"attachment\":\"att_393fcf20-3502-43b7-9505-04075d502f9d\",\"sha256\":\"63e6518a3d883ce3433f54f97ee125d348921556ad895c0c3b54c5db34aa9604\"}}",
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_7\",\"attachment\":\"att_c94b0a00-5ce1-40ae-8057-8c574047ee72\",\"sha256\":\"4604a18b6566935462c6fa59918c42c837a022560c0710075dfb5af5e95cfce5\"}}",
         "sessions": [
           {
-            "sessionId": "wrun_01M843S4874KA0N9AF1NDXVGT0",
-            "attempt": "review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2",
+            "sessionId": "wrun_01M84577YM4HM77HY3JDYHKPRT",
+            "attempt": "review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2",
             "outcome": "completed",
             "modelRuns": 1
           }
         ],
         "thread": [
           {
-            "id": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_2",
+            "id": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_2",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:46:35.633Z",
-            "text": "board-verify: stand-in for a reviewer process that crashes during attempt review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_88230182-a052-41e7-ba1e-fc042defe3c8_1\",\n  \"attemptId\": \"review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:recovery-report-stored-after\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643407,\n    \"headSha\": \"a482d935c26cb6bf6c40b0838859483b7c35bca4\",\n    \"baseSha\": \"a0a1cdc453e0962b58cf256891241051bdac7fe5\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:46:35.126Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:46:35.126Z\",\n  \"deadlineAt\": \"2026-11-23T12:06:35.126Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:47:04.996Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:11:32.565Z",
+            "text": "board-verify: stand-in for a reviewer process that crashes during attempt review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1\",\n  \"attemptId\": \"review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-report-stored-after\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683347,\n    \"headSha\": \"dff37ef15861cca0f942a5df881e6dcfbfb96196\",\n    \"baseSha\": \"6bf27cbe187b527536b7c8c224de7dc35db739fe\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:11:32.005Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:11:32.005Z\",\n  \"deadlineAt\": \"2026-11-23T12:31:32.005Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:12:01.871Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_3",
+            "id": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_3",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:47:41.686Z",
-            "text": "board-verify: stand-in report of attempt review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e1-a1, stored but never completed.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e1-a1\",\n  \"sha256\": \"0dbabccc0531ea7c388441eac2d008bcbf88e5aa07c416247e0817191f33ef24\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:47:35.989Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:12:38.937Z",
+            "text": "board-verify: stand-in report of attempt review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e1-a1, stored but never completed.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e1-a1\",\n  \"sha256\": \"464f1647ffd544652bc249af85a7fa2d857cdd335ac6fb89d9462fb8d6e91d53\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:12:33.008Z\"\n}\n```",
             "attachments": [
-              "att_55ef9a61-eeee-4194-8b6d-f186ee9fe9d2"
+              "att_f5658b4c-8faf-438c-bb0b-e7bb233a40df"
             ]
           },
           {
-            "id": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_4",
+            "id": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_4",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:35.719Z",
-            "text": "Review report msg_88230182-a052-41e7-ba1e-fc042defe3c8_3 of attempt review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e1-a1 is not accepted: it was stored after its claim's lease ended, by a stale owner. It stays in the thread as history only.\n\n```review-report-rejected\n{\n  \"attemptId\": \"review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e1-a1\",\n  \"message\": \"msg_88230182-a052-41e7-ba1e-fc042defe3c8_3\",\n  \"reason\": \"it was stored after its claim's lease ended, by a stale owner\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:46.786Z",
+            "text": "Review report msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_3 of attempt review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e1-a1 is not accepted: it was stored after its claim's lease ended, by a stale owner. It stays in the thread as history only.\n\n```review-report-rejected\n{\n  \"attemptId\": \"review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e1-a1\",\n  \"message\": \"msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_3\",\n  \"reason\": \"it was stored after its claim's lease ended, by a stale owner\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_5",
+            "id": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_5",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:36.518Z",
-            "text": "Review attempt review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2 (retry 1 of 2) started for access-guild/board-acceptance#11643407 at a482d935c26cb6bf6c40b0838859483b7c35bca4 (claim epoch 2, lease until 2026-11-23T11:53:33.656Z). Execution budget until 2026-11-23T12:06:35.126Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_88230182-a052-41e7-ba1e-fc042defe3c8_1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:recovery-report-stored-after\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643407,\n    \"headSha\": \"a482d935c26cb6bf6c40b0838859483b7c35bca4\",\n    \"baseSha\": \"a0a1cdc453e0962b58cf256891241051bdac7fe5\"\n  },\n  \"attemptId\": \"review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2\",\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T11:48:35.994Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:46:35.126Z\",\n  \"deadlineAt\": \"2026-11-23T12:06:35.126Z\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:53:33.656Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:47.645Z",
+            "text": "Review attempt review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2 (retry 1 of 2) started for access-guild/board-acceptance#15683347 at dff37ef15861cca0f942a5df881e6dcfbfb96196 (claim epoch 2, lease until 2026-11-23T12:18:44.993Z). Execution budget until 2026-11-23T12:31:32.005Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-report-stored-after\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683347,\n    \"headSha\": \"dff37ef15861cca0f942a5df881e6dcfbfb96196\",\n    \"baseSha\": \"6bf27cbe187b527536b7c8c224de7dc35db739fe\"\n  },\n  \"attemptId\": \"review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2\",\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T12:13:47.028Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:11:32.005Z\",\n  \"deadlineAt\": \"2026-11-23T12:31:32.005Z\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:18:44.993Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_6",
+            "id": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_6",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:37.273Z",
-            "text": "Review attempt review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2 started Eve session wrun_01M843S4874KA0N9AF1NDXVGT0.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2\",\n  \"sessionId\": \"wrun_01M843S4874KA0N9AF1NDXVGT0\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:48.761Z",
+            "text": "Review attempt review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2 started Eve session wrun_01M84577YM4HM77HY3JDYHKPRT.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2\",\n  \"sessionId\": \"wrun_01M84577YM4HM77HY3JDYHKPRT\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_7",
+            "id": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_7",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:42.693Z",
-            "text": "Review report for access-guild/board-acceptance#11643407 at a482d935c26cb6bf6c40b0838859483b7c35bca4 (review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#11643407 at a482d935c26cb6bf6c40b0838859483b7c35bca4: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M843S4874KA0N9AF1NDXVGT0\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2\",\n  \"sha256\": \"63e6518a3d883ce3433f54f97ee125d348921556ad895c0c3b54c5db34aa9604\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:53:39.991Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:53.555Z",
+            "text": "Review report for access-guild/board-acceptance#15683347 at dff37ef15861cca0f942a5df881e6dcfbfb96196 (review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#15683347 at dff37ef15861cca0f942a5df881e6dcfbfb96196: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M84577YM4HM77HY3JDYHKPRT\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2\",\n  \"sha256\": \"4604a18b6566935462c6fa59918c42c837a022560c0710075dfb5af5e95cfce5\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:18:50.879Z\"\n}\n```",
             "attachments": [
-              "att_393fcf20-3502-43b7-9505-04075d502f9d"
+              "att_c94b0a00-5ce1-40ae-8057-8c574047ee72"
             ]
           },
           {
-            "id": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_8",
+            "id": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_8",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:43.797Z",
-            "text": "Review report msg_88230182-a052-41e7-ba1e-fc042defe3c8_7 of attempt review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T11:53:43.100Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2\",\n  \"message\": \"msg_88230182-a052-41e7-ba1e-fc042defe3c8_7\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:53:43.100Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:55.007Z",
+            "text": "Review report msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_7 of attempt review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T12:18:54.285Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2\",\n  \"message\": \"msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_7\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:18:54.285Z\"\n}\n```",
             "attachments": []
           }
         ]
       },
       {
         "scenario": "recorded Eve session unavailable",
-        "task": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1",
+        "task": "msg_8c643487-2310-469c-80a9-5c5535269b4c_1",
         "state": "completed",
         "epoch": 2,
-        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_8\",\"attachment\":\"att_41158e44-dc8a-4906-87b5-2f9332dd157b\",\"sha256\":\"7d50faf8e5690f0bfe654f96a4350baf1ac563620034c1cf81459d25ffb9a1a0\"}}",
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_8c643487-2310-469c-80a9-5c5535269b4c_8\",\"attachment\":\"att_58673c66-14ed-45fd-bf10-5d9d265592f4\",\"sha256\":\"81c7591ac26f4d795192bd792494bb69e335b43e268d0b83d0a0873b14aad400\"}}",
         "sessions": [
           {
-            "sessionId": "wrun_01M843T05PZM2N83GB3X1SBH57",
-            "attempt": "review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2",
+            "sessionId": "wrun_01M8457MCYT46YFNCAX72BDWP8",
+            "attempt": "review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2",
             "outcome": "completed",
             "modelRuns": 1
           }
         ],
         "thread": [
           {
-            "id": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_2",
+            "id": "msg_8c643487-2310-469c-80a9-5c5535269b4c_2",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:47:43.139Z",
-            "text": "board-verify: stand-in for a reviewer process that crashes during attempt review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1\",\n  \"attemptId\": \"review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:recovery-recorded-Eve-session\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643408,\n    \"headSha\": \"18ef9a923dae753905a6eea4bf82aa8b6a590d0a\",\n    \"baseSha\": \"bb0391cb41462d365a068822d47af65a8c1d77b5\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:47:42.697Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:47:42.697Z\",\n  \"deadlineAt\": \"2026-11-23T12:07:42.697Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:48:12.489Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:12:40.352Z",
+            "text": "board-verify: stand-in for a reviewer process that crashes during attempt review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_8c643487-2310-469c-80a9-5c5535269b4c_1\",\n  \"attemptId\": \"review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-recorded-Eve-session\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683348,\n    \"headSha\": \"cafb62858a740b527d0ee1d6c0ba262a5f197c4d\",\n    \"baseSha\": \"b476f1215b87cfbd356032360bc0a545b86aee67\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:12:39.889Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:12:39.889Z\",\n  \"deadlineAt\": \"2026-11-23T12:32:39.889Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:13:09.700Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_3",
+            "id": "msg_8c643487-2310-469c-80a9-5c5535269b4c_3",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:47:43.798Z",
-            "text": "```review-session\n{\n  \"attemptId\": \"review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1\",\n  \"sessionId\": \"wrun_boardverify_missing_6793d6046fb4\"\n}\n```",
+            "createdAt": "2026-11-23T12:12:41.085Z",
+            "text": "```review-session\n{\n  \"attemptId\": \"review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1\",\n  \"sessionId\": \"wrun_boardverify_missing_91f3db4b5656\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_4",
+            "id": "msg_8c643487-2310-469c-80a9-5c5535269b4c_4",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:49:03.395Z",
-            "text": "Review attempt review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1 resumed for access-guild/board-acceptance#11643408 at 18ef9a923dae753905a6eea4bf82aa8b6a590d0a under claim epoch 2 (lease until 2026-11-23T11:54:01.775Z), continuing Eve session(s) wrun_boardverify_missing_6793d6046fb4.\n\n```review-attempt-resumed\n{\n  \"attemptId\": \"review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1\",\n  \"sessions\": [\n    \"wrun_boardverify_missing_6793d6046fb4\"\n  ],\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:54:01.775Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:58.510Z",
+            "text": "Review attempt review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1 resumed for access-guild/board-acceptance#15683348 at cafb62858a740b527d0ee1d6c0ba262a5f197c4d under claim epoch 2 (lease until 2026-11-23T12:18:56.730Z), continuing Eve session(s) wrun_boardverify_missing_91f3db4b5656.\n\n```review-attempt-resumed\n{\n  \"attemptId\": \"review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1\",\n  \"sessions\": [\n    \"wrun_boardverify_missing_91f3db4b5656\"\n  ],\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:18:56.730Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_5",
+            "id": "msg_8c643487-2310-469c-80a9-5c5535269b4c_5",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:49:04.396Z",
-            "text": "Review attempt review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1 ended (unresumable): could not resume: Eve session wrun_boardverify_missing_6793d6046fb4 cannot be resumed (HTTP 404). Retrying in a fresh attempt.\n\n```review-attempt-ended\n{\n  \"attemptId\": \"review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1\",\n  \"outcome\": \"unresumable\",\n  \"cause\": \"could not resume: Eve session wrun_boardverify_missing_6793d6046fb4 cannot be resumed (HTTP 404)\",\n  \"sessions\": [\n    \"wrun_boardverify_missing_6793d6046fb4\"\n  ]\n}\n```",
+            "createdAt": "2026-11-23T12:13:59.583Z",
+            "text": "Review attempt review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1 ended (unresumable): could not resume: Eve session wrun_boardverify_missing_91f3db4b5656 cannot be resumed (HTTP 404). Retrying in a fresh attempt.\n\n```review-attempt-ended\n{\n  \"attemptId\": \"review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1\",\n  \"outcome\": \"unresumable\",\n  \"cause\": \"could not resume: Eve session wrun_boardverify_missing_91f3db4b5656 cannot be resumed (HTTP 404)\",\n  \"sessions\": [\n    \"wrun_boardverify_missing_91f3db4b5656\"\n  ]\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_6",
+            "id": "msg_8c643487-2310-469c-80a9-5c5535269b4c_6",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:49:05.049Z",
-            "text": "Review attempt review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2 (retry 1 of 2) started for access-guild/board-acceptance#11643408 at 18ef9a923dae753905a6eea4bf82aa8b6a590d0a (claim epoch 2, lease until 2026-11-23T11:54:01.775Z). Execution budget until 2026-11-23T12:07:42.697Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:recovery-recorded-Eve-session\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643408,\n    \"headSha\": \"18ef9a923dae753905a6eea4bf82aa8b6a590d0a\",\n    \"baseSha\": \"bb0391cb41462d365a068822d47af65a8c1d77b5\"\n  },\n  \"attemptId\": \"review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2\",\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T11:49:04.567Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:47:42.697Z\",\n  \"deadlineAt\": \"2026-11-23T12:07:42.697Z\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:54:01.775Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:14:00.307Z",
+            "text": "Review attempt review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2 (retry 1 of 2) started for access-guild/board-acceptance#15683348 at cafb62858a740b527d0ee1d6c0ba262a5f197c4d (claim epoch 2, lease until 2026-11-23T12:18:56.730Z). Execution budget until 2026-11-23T12:32:39.889Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_8c643487-2310-469c-80a9-5c5535269b4c_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-recorded-Eve-session\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683348,\n    \"headSha\": \"cafb62858a740b527d0ee1d6c0ba262a5f197c4d\",\n    \"baseSha\": \"b476f1215b87cfbd356032360bc0a545b86aee67\"\n  },\n  \"attemptId\": \"review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2\",\n  \"attempt\": 2,\n  \"startedAt\": \"2026-11-23T12:13:59.764Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:12:39.889Z\",\n  \"deadlineAt\": \"2026-11-23T12:32:39.889Z\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:18:56.730Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_7",
+            "id": "msg_8c643487-2310-469c-80a9-5c5535269b4c_7",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:49:05.985Z",
-            "text": "Review attempt review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2 started Eve session wrun_01M843T05PZM2N83GB3X1SBH57.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2\",\n  \"sessionId\": \"wrun_01M843T05PZM2N83GB3X1SBH57\"\n}\n```",
+            "createdAt": "2026-11-23T12:14:01.251Z",
+            "text": "Review attempt review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2 started Eve session wrun_01M8457MCYT46YFNCAX72BDWP8.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2\",\n  \"sessionId\": \"wrun_01M8457MCYT46YFNCAX72BDWP8\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_8",
+            "id": "msg_8c643487-2310-469c-80a9-5c5535269b4c_8",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:49:11.806Z",
-            "text": "Review report for access-guild/board-acceptance#11643408 at 18ef9a923dae753905a6eea4bf82aa8b6a590d0a (review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#11643408 at 18ef9a923dae753905a6eea4bf82aa8b6a590d0a: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M843T05PZM2N83GB3X1SBH57\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2\",\n  \"sha256\": \"7d50faf8e5690f0bfe654f96a4350baf1ac563620034c1cf81459d25ffb9a1a0\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:54:09.145Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:14:06.628Z",
+            "text": "Review report for access-guild/board-acceptance#15683348 at cafb62858a740b527d0ee1d6c0ba262a5f197c4d (review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#15683348 at cafb62858a740b527d0ee1d6c0ba262a5f197c4d: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M8457MCYT46YFNCAX72BDWP8\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2\",\n  \"sha256\": \"81c7591ac26f4d795192bd792494bb69e335b43e268d0b83d0a0873b14aad400\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:19:03.978Z\"\n}\n```",
             "attachments": [
-              "att_41158e44-dc8a-4906-87b5-2f9332dd157b"
+              "att_58673c66-14ed-45fd-bf10-5d9d265592f4"
             ]
           },
           {
-            "id": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_9",
+            "id": "msg_8c643487-2310-469c-80a9-5c5535269b4c_9",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:49:12.944Z",
-            "text": "Review report msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_8 of attempt review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T11:54:12.281Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2\",\n  \"message\": \"msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_8\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:54:12.281Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:14:07.892Z",
+            "text": "Review report msg_8c643487-2310-469c-80a9-5c5535269b4c_8 of attempt review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T12:19:07.136Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2\",\n  \"message\": \"msg_8c643487-2310-469c-80a9-5c5535269b4c_8\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:19:07.136Z\"\n}\n```",
+            "attachments": []
+          }
+        ]
+      },
+      {
+        "scenario": "failed without its settlement record, then reopened",
+        "task": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1",
+        "state": "completed",
+        "epoch": 2,
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_6\",\"attachment\":\"att_5b28bbdf-23a6-46e5-9680-e7a8f1279ad1\",\"sha256\":\"1ee8e2b5c088398c66d8fb558a5d60f85b8a6e2e45dfef847f28bae62ffb4e01\"}}",
+        "sessions": [
+          {
+            "sessionId": "wrun_01M8455DQQM79MBDPFCTZ8XZNP",
+            "attempt": "review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1",
+            "outcome": "completed",
+            "modelRuns": 1
+          }
+        ],
+        "thread": [
+          {
+            "id": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_2",
+            "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
+            "createdAt": "2026-11-23T12:12:42.495Z",
+            "text": "board-verify: stand-in for a reviewer process that crashes during attempt review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e1-a1.\n\n```review-attempt\n{\n  \"taskId\": \"msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1\",\n  \"attemptId\": \"review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e1-a1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-failed-without-its\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683349,\n    \"headSha\": \"bb58bf0707b5eb90b38240c7cc96c71fb91a2ab9\",\n    \"baseSha\": \"3765c1ad2ebc0e6249bbe502264639a0aa997081\"\n  },\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:42:42.055Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:42:42.055Z\",\n  \"deadlineAt\": \"2026-11-23T12:02:42.055Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:13:11.859Z\"\n}\n```",
+            "attachments": []
+          },
+          {
+            "id": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_3",
+            "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
+            "createdAt": "2026-11-23T12:12:43.777Z",
+            "text": "board-verify: stand-in INCOMPLETE evidence of review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e1-a1; the task is failed next, and the record ending its budget never lands.\n\n```review-incomplete\n{\n  \"taskId\": \"msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-failed-without-its\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683349,\n    \"headSha\": \"bb58bf0707b5eb90b38240c7cc96c71fb91a2ab9\",\n    \"baseSha\": \"3765c1ad2ebc0e6249bbe502264639a0aa997081\"\n  },\n  \"verdict\": \"INCOMPLETE\",\n  \"cause\": \"deadline\",\n  \"reason\": \"review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE\",\n  \"budgetStartedAt\": \"2026-11-23T11:42:42.055Z\",\n  \"deadlineAt\": \"2026-11-23T12:02:42.055Z\",\n  \"attempts\": [\n    {\n      \"attemptId\": \"review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e1-a1\",\n      \"attempt\": 1,\n      \"outcome\": \"interrupted\",\n      \"sessions\": []\n    }\n  ],\n  \"feedCursor\": \"c1.CEqcAWh3QHYybA.XBFGoVJ-\"\n}\n```",
+            "attachments": []
+          },
+          {
+            "id": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_4",
+            "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
+            "createdAt": "2026-11-23T12:12:47.976Z",
+            "text": "Review attempt review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1 started for access-guild/board-acceptance#15683349 at bb58bf0707b5eb90b38240c7cc96c71fb91a2ab9 (claim epoch 2, lease until 2026-11-23T12:17:46.116Z). Execution budget until 2026-11-23T12:32:47.487Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-failed-without-its\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683349,\n    \"headSha\": \"bb58bf0707b5eb90b38240c7cc96c71fb91a2ab9\",\n    \"baseSha\": \"3765c1ad2ebc0e6249bbe502264639a0aa997081\"\n  },\n  \"attemptId\": \"review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1\",\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:12:47.487Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:12:47.487Z\",\n  \"deadlineAt\": \"2026-11-23T12:32:47.487Z\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:17:46.116Z\"\n}\n```",
+            "attachments": []
+          },
+          {
+            "id": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_5",
+            "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
+            "createdAt": "2026-11-23T12:12:48.751Z",
+            "text": "Review attempt review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1 started Eve session wrun_01M8455DQQM79MBDPFCTZ8XZNP.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1\",\n  \"sessionId\": \"wrun_01M8455DQQM79MBDPFCTZ8XZNP\"\n}\n```",
+            "attachments": []
+          },
+          {
+            "id": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_6",
+            "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
+            "createdAt": "2026-11-23T12:12:54.651Z",
+            "text": "Review report for access-guild/board-acceptance#15683349 at bb58bf0707b5eb90b38240c7cc96c71fb91a2ab9 (review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#15683349 at bb58bf0707b5eb90b38240c7cc96c71fb91a2ab9: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M8455DQQM79MBDPFCTZ8XZNP\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1\",\n  \"sha256\": \"1ee8e2b5c088398c66d8fb558a5d60f85b8a6e2e45dfef847f28bae62ffb4e01\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:17:51.673Z\"\n}\n```",
+            "attachments": [
+              "att_5b28bbdf-23a6-46e5-9680-e7a8f1279ad1"
+            ]
+          },
+          {
+            "id": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_7",
+            "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
+            "createdAt": "2026-11-23T12:12:55.811Z",
+            "text": "Review report msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_6 of attempt review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T12:17:55.032Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1\",\n  \"message\": \"msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_6\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:17:55.032Z\"\n}\n```",
             "attachments": []
           }
         ]
       },
       {
         "scenario": "killed mid-attempt",
-        "task": "msg_280de570-dfac-41bb-8245-94aa95aca596_1",
+        "task": "msg_0ed78632-2396-487c-b401-68f754b5263e_1",
         "state": "completed",
         "epoch": 2,
-        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_280de570-dfac-41bb-8245-94aa95aca596_5\",\"attachment\":\"att_2b2a26b2-24b7-49fe-9bd8-dd1e2912499f\",\"sha256\":\"6d5aec1e6f4162cf2e0cc4f5bc673c9c981d57cc76c7ab9e5d95926a9e651ade\"}}",
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_0ed78632-2396-487c-b401-68f754b5263e_5\",\"attachment\":\"att_0fc5b151-a4b1-40e1-a7b3-85c3c42c8d1f\",\"sha256\":\"014507691a817300f35181e33c2bb2138b6237ba0d8bf1ec2dfcc44bb5924bd3\"}}",
         "sessions": [
           {
-            "sessionId": "wrun_01M843QN3CRNX9CA1XXKQGTYE8",
-            "attempt": "review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1",
+            "sessionId": "wrun_01M8455RGWAMDR1C3X3KGWBTD5",
+            "attempt": "review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1",
             "outcome": "completed",
             "modelRuns": 2
           }
         ],
         "thread": [
           {
-            "id": "msg_280de570-dfac-41bb-8245-94aa95aca596_2",
+            "id": "msg_0ed78632-2396-487c-b401-68f754b5263e_2",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:47:48.262Z",
-            "text": "Review attempt review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1 started for access-guild/board-acceptance#11643409 at ab1e4f2f1b49929703dd4ff767eda7e137f95423 (claim epoch 1, lease until 2026-11-23T11:52:46.416Z). Execution budget until 2026-11-23T12:07:47.766Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_280de570-dfac-41bb-8245-94aa95aca596_1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:recovery-killed\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643409,\n    \"headSha\": \"ab1e4f2f1b49929703dd4ff767eda7e137f95423\",\n    \"baseSha\": \"146df46be9bd3335a11dfa62732287cbd14f9285\"\n  },\n  \"attemptId\": \"review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1\",\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:47:47.767Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:47:47.766Z\",\n  \"deadlineAt\": \"2026-11-23T12:07:47.766Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:52:46.416Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:12:59.000Z",
+            "text": "Review attempt review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1 started for access-guild/board-acceptance#15683350 at 65ac6db6e760e559e4052767cf30f16b0d0fde82 (claim epoch 1, lease until 2026-11-23T12:17:57.212Z). Execution budget until 2026-11-23T12:32:58.489Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_0ed78632-2396-487c-b401-68f754b5263e_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-killed\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683350,\n    \"headSha\": \"65ac6db6e760e559e4052767cf30f16b0d0fde82\",\n    \"baseSha\": \"0ab87ecd34b5b74373e8f086426e7368017567eb\"\n  },\n  \"attemptId\": \"review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1\",\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:12:58.489Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:12:58.489Z\",\n  \"deadlineAt\": \"2026-11-23T12:32:58.489Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:17:57.212Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_280de570-dfac-41bb-8245-94aa95aca596_3",
+            "id": "msg_0ed78632-2396-487c-b401-68f754b5263e_3",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:47:48.975Z",
-            "text": "Review attempt review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1 started Eve session wrun_01M843QN3CRNX9CA1XXKQGTYE8.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1\",\n  \"sessionId\": \"wrun_01M843QN3CRNX9CA1XXKQGTYE8\"\n}\n```",
+            "createdAt": "2026-11-23T12:12:59.800Z",
+            "text": "Review attempt review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1 started Eve session wrun_01M8455RGWAMDR1C3X3KGWBTD5.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1\",\n  \"sessionId\": \"wrun_01M8455RGWAMDR1C3X3KGWBTD5\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_280de570-dfac-41bb-8245-94aa95aca596_4",
+            "id": "msg_0ed78632-2396-487c-b401-68f754b5263e_4",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:53:03.507Z",
-            "text": "Review attempt review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1 resumed for access-guild/board-acceptance#11643409 at ab1e4f2f1b49929703dd4ff767eda7e137f95423 under claim epoch 2 (lease until 2026-11-23T11:58:01.651Z), continuing Eve session(s) wrun_01M843QN3CRNX9CA1XXKQGTYE8.\n\n```review-attempt-resumed\n{\n  \"attemptId\": \"review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1\",\n  \"sessions\": [\n    \"wrun_01M843QN3CRNX9CA1XXKQGTYE8\"\n  ],\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:58:01.651Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:18:16.117Z",
+            "text": "Review attempt review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1 resumed for access-guild/board-acceptance#15683350 at 65ac6db6e760e559e4052767cf30f16b0d0fde82 under claim epoch 2 (lease until 2026-11-23T12:23:13.965Z), continuing Eve session(s) wrun_01M8455RGWAMDR1C3X3KGWBTD5.\n\n```review-attempt-resumed\n{\n  \"attemptId\": \"review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1\",\n  \"sessions\": [\n    \"wrun_01M8455RGWAMDR1C3X3KGWBTD5\"\n  ],\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:23:13.965Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_280de570-dfac-41bb-8245-94aa95aca596_5",
+            "id": "msg_0ed78632-2396-487c-b401-68f754b5263e_5",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:53:06.297Z",
-            "text": "Review report for access-guild/board-acceptance#11643409 at ab1e4f2f1b49929703dd4ff767eda7e137f95423 (review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#11643409 at ab1e4f2f1b49929703dd4ff767eda7e137f95423: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M843QN3CRNX9CA1XXKQGTYE8\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1\",\n  \"sha256\": \"6d5aec1e6f4162cf2e0cc4f5bc673c9c981d57cc76c7ab9e5d95926a9e651ade\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:58:03.897Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:18:19.245Z",
+            "text": "Review report for access-guild/board-acceptance#15683350 at 65ac6db6e760e559e4052767cf30f16b0d0fde82 (review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#15683350 at 65ac6db6e760e559e4052767cf30f16b0d0fde82: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M8455RGWAMDR1C3X3KGWBTD5\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1\",\n  \"sha256\": \"014507691a817300f35181e33c2bb2138b6237ba0d8bf1ec2dfcc44bb5924bd3\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:23:16.603Z\"\n}\n```",
             "attachments": [
-              "att_2b2a26b2-24b7-49fe-9bd8-dd1e2912499f"
+              "att_0fc5b151-a4b1-40e1-a7b3-85c3c42c8d1f"
             ]
           },
           {
-            "id": "msg_280de570-dfac-41bb-8245-94aa95aca596_6",
+            "id": "msg_0ed78632-2396-487c-b401-68f754b5263e_6",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:53:07.693Z",
-            "text": "Review report msg_280de570-dfac-41bb-8245-94aa95aca596_5 of attempt review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T11:58:06.686Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1\",\n  \"message\": \"msg_280de570-dfac-41bb-8245-94aa95aca596_5\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T11:58:06.686Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:18:20.380Z",
+            "text": "Review report msg_0ed78632-2396-487c-b401-68f754b5263e_5 of attempt review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1 was stored under claim epoch 2, which still held the task afterwards (lease until 2026-11-23T12:23:19.625Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1\",\n  \"message\": \"msg_0ed78632-2396-487c-b401-68f754b5263e_5\",\n  \"claimEpoch\": 2,\n  \"leaseUntil\": \"2026-11-23T12:23:19.625Z\"\n}\n```",
             "attachments": []
           }
         ]
       },
       {
         "scenario": "admitted while down",
-        "task": "msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1",
+        "task": "msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1",
         "state": "completed",
         "epoch": 1,
-        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_4\",\"attachment\":\"att_7e8f3b47-88a8-4ecf-bdd4-f0b6a76964df\",\"sha256\":\"c8ba9fdbd4bceffc61427adbb68bcbda4b6a0d30f0185b4ab2b3b7be50ca8472\"}}",
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_4\",\"attachment\":\"att_568d299e-27b4-4b08-a497-9478e805b992\",\"sha256\":\"5452786b7cdeead62fb29654e3291592d4e8c5142584746408085c0afed67be6\"}}",
         "sessions": [
           {
-            "sessionId": "wrun_01M843R43F02D3DDNY5XAJBAFG",
-            "attempt": "review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1",
+            "sessionId": "wrun_01M84568E3BEBA1ZSQ431MW12K",
+            "attempt": "review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1",
             "outcome": "completed",
             "modelRuns": 1
           }
         ],
         "thread": [
           {
-            "id": "msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_2",
+            "id": "msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_2",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:03.596Z",
-            "text": "Review attempt review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1 started for access-guild/board-acceptance#11643410 at 940ad4afc62a6787f749c0293ecc25d02545cd8a (claim epoch 1, lease until 2026-11-23T11:53:01.487Z). Execution budget until 2026-11-23T12:08:03.078Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1\",\n  \"requestId\": \"board-verify:20261123114314-bb41ef:recovery-offline\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 11643410,\n    \"headSha\": \"940ad4afc62a6787f749c0293ecc25d02545cd8a\",\n    \"baseSha\": \"78ce41eef8d66642fe095991a0c32d7aac495b7e\"\n  },\n  \"attemptId\": \"review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1\",\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T11:48:03.078Z\",\n  \"budgetStartedAt\": \"2026-11-23T11:48:03.078Z\",\n  \"deadlineAt\": \"2026-11-23T12:08:03.078Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:53:01.487Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:15.434Z",
+            "text": "Review attempt review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1 started for access-guild/board-acceptance#15683351 at dda4c243af1380667ae99756e4f0f10cb0322112 (claim epoch 1, lease until 2026-11-23T12:18:13.709Z). Execution budget until 2026-11-23T12:33:14.907Z.\n\n```review-attempt\n{\n  \"taskId\": \"msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1\",\n  \"requestId\": \"board-verify:20261123120725-cd2aed:recovery-offline\",\n  \"repository\": {\n    \"id\": 1,\n    \"fullName\": \"access-guild/board-acceptance\"\n  },\n  \"pullRequest\": {\n    \"number\": 15683351,\n    \"headSha\": \"dda4c243af1380667ae99756e4f0f10cb0322112\",\n    \"baseSha\": \"24d6e93027dae5c1c9613efac18c25b116395707\"\n  },\n  \"attemptId\": \"review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1\",\n  \"attempt\": 1,\n  \"startedAt\": \"2026-11-23T12:13:14.907Z\",\n  \"budgetStartedAt\": \"2026-11-23T12:13:14.907Z\",\n  \"deadlineAt\": \"2026-11-23T12:33:14.907Z\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:18:13.709Z\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_3",
+            "id": "msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_3",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:04.331Z",
-            "text": "Review attempt review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1 started Eve session wrun_01M843R43F02D3DDNY5XAJBAFG.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1\",\n  \"sessionId\": \"wrun_01M843R43F02D3DDNY5XAJBAFG\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:16.158Z",
+            "text": "Review attempt review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1 started Eve session wrun_01M84568E3BEBA1ZSQ431MW12K.\n\n```review-session\n{\n  \"attemptId\": \"review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1\",\n  \"sessionId\": \"wrun_01M84568E3BEBA1ZSQ431MW12K\"\n}\n```",
             "attachments": []
           },
           {
-            "id": "msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_4",
+            "id": "msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_4",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:10.240Z",
-            "text": "Review report for access-guild/board-acceptance#11643410 at 940ad4afc62a6787f749c0293ecc25d02545cd8a (review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#11643410 at 940ad4afc62a6787f749c0293ecc25d02545cd8a: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M843R43F02D3DDNY5XAJBAFG\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1\",\n  \"sha256\": \"c8ba9fdbd4bceffc61427adbb68bcbda4b6a0d30f0185b4ab2b3b7be50ca8472\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:53:07.561Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:21.297Z",
+            "text": "Review report for access-guild/board-acceptance#15683351 at dda4c243af1380667ae99756e4f0f10cb0322112 (review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1).\n\nVerdict: INCOMPLETE. Confidence 1/5: No code was inspected, so there is no basis for confidence in the change.\nCoverage: standards not-performed, spec not-performed. Findings: 0 (0 blocking).\n\nPlaceholder review attempt for access-guild/board-acceptance#15683351 at dda4c243af1380667ae99756e4f0f10cb0322112: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.\n\nLimitations:\n- Code was not inspected: review analysis is a placeholder until the general review is delivered.\n\nEve sessions: wrun_01M84568E3BEBA1ZSQ431MW12K\n\nThe full structured report is attached as review-report.json.\n\n```review-report-stored\n{\n  \"attemptId\": \"review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1\",\n  \"sha256\": \"5452786b7cdeead62fb29654e3291592d4e8c5142584746408085c0afed67be6\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:18:18.479Z\"\n}\n```",
             "attachments": [
-              "att_7e8f3b47-88a8-4ecf-bdd4-f0b6a76964df"
+              "att_568d299e-27b4-4b08-a497-9478e805b992"
             ]
           },
           {
-            "id": "msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_5",
+            "id": "msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_5",
             "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer",
-            "createdAt": "2026-11-23T11:48:11.312Z",
-            "text": "Review report msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_4 of attempt review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1 was stored under claim epoch 1, which still held the task afterwards (lease until 2026-11-23T11:53:10.610Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1\",\n  \"message\": \"msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_4\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T11:53:10.610Z\"\n}\n```",
+            "createdAt": "2026-11-23T12:13:22.312Z",
+            "text": "Review report msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_4 of attempt review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1 was stored under claim epoch 1, which still held the task afterwards (lease until 2026-11-23T12:18:21.671Z).\n\n```review-report-confirmed\n{\n  \"attemptId\": \"review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1\",\n  \"message\": \"msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_4\",\n  \"claimEpoch\": 1,\n  \"leaseUntil\": \"2026-11-23T12:18:21.671Z\"\n}\n```",
             "attachments": []
           }
         ]
       }
     ],
     "restart": {
-      "killedAt": "2026-11-23T11:47:50.385Z",
-      "startedAt": "2026-11-23T11:48:01.244Z",
+      "killedAt": "2026-11-23T12:13:02.257Z",
+      "startedAt": "2026-11-23T12:13:13.601Z",
       "logAfterRestart": [
         "Board identity vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer; working channel review-acceptance for vercel:user:ilXZblH2RAHJO2pfO3Uysh75+acceptance-bridge",
-        "event feed resuming after cursor c1.CDZ3YWw4Ryhn.XBFGoVJ-",
-        "task msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1 claimed (epoch 1, lease until 2026-11-23T11:53:01.487Z)",
-        "task msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1 review-msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1-e1-a1 started (attempt 1 of 3)",
-        "task msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1 lease renewed before storing the report (until 2026-11-23T11:53:07.561Z)",
-        "task msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1 completed with report msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_4 (INCOMPLETE)",
-        "task msg_126c1de1-e0b7-4db2-884b-69d7ca2c2035_1 denied: producer vercel:user:ilXZblH2RAHJO2pfO3Uysh75 is not the trusted producer",
-        "task msg_575b3fea-f0dd-44fa-b172-527135076c2b_1 denied: producer vercel:user:ilXZblH2RAHJO2pfO3Uysh75+github-bridge is not the trusted producer",
-        "task msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1 claimed (epoch 2, lease until 2026-11-23T11:53:14.617Z)",
-        "task msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1 completed with report msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_3 (INCOMPLETE)",
-        "task msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1 reconciled: accepted report msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_3 of review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1",
-        "task msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1 claimed (epoch 2, lease until 2026-11-23T11:53:20.520Z)",
-        "task msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1 stored report msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_3 not accepted: it is bound to another task, attempt or PR snapshot",
-        "task msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1 review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2 started (attempt 2 of 3)",
-        "task msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1 lease renewed before storing the report (until 2026-11-23T11:53:28.135Z)",
-        "task msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1 completed with report msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_8 (INCOMPLETE)",
-        "task msg_88230182-a052-41e7-ba1e-fc042defe3c8_1 claimed (epoch 2, lease until 2026-11-23T11:53:33.656Z)",
-        "task msg_88230182-a052-41e7-ba1e-fc042defe3c8_1 stored report msg_88230182-a052-41e7-ba1e-fc042defe3c8_3 not accepted: it was stored after its claim's lease ended, by a stale owner",
-        "task msg_88230182-a052-41e7-ba1e-fc042defe3c8_1 review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2 started (attempt 2 of 3)",
-        "task msg_88230182-a052-41e7-ba1e-fc042defe3c8_1 lease renewed before storing the report (until 2026-11-23T11:53:39.991Z)",
-        "task msg_88230182-a052-41e7-ba1e-fc042defe3c8_1 completed with report msg_88230182-a052-41e7-ba1e-fc042defe3c8_7 (INCOMPLETE)",
-        "task msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1 claimed (epoch 2, lease until 2026-11-23T11:54:01.775Z)",
-        "task msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1 review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1 resumed (attempt 1 of 3, sessions wrun_boardverify_missing_6793d6046fb4)",
-        "task msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1 review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1 ended: could not resume: Eve session wrun_boardverify_missing_6793d6046fb4 cannot be resumed (HTTP 404)",
-        "task msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1 review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2 started (attempt 2 of 3)",
-        "task msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1 lease renewed before storing the report (until 2026-11-23T11:54:09.145Z)",
-        "task msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1 completed with report msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_8 (INCOMPLETE)",
-        "task msg_280de570-dfac-41bb-8245-94aa95aca596_1 claimed (epoch 2, lease until 2026-11-23T11:58:01.651Z)",
-        "task msg_280de570-dfac-41bb-8245-94aa95aca596_1 review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1 resumed (attempt 1 of 3, sessions wrun_01M843QN3CRNX9CA1XXKQGTYE8)",
-        "task msg_280de570-dfac-41bb-8245-94aa95aca596_1 lease renewed before storing the report (until 2026-11-23T11:58:03.897Z)",
-        "task msg_280de570-dfac-41bb-8245-94aa95aca596_1 completed with report msg_280de570-dfac-41bb-8245-94aa95aca596_5 (INCOMPLETE)"
+        "event feed resuming after cursor c1.CFWcAWh3QHY1bA.XBFGoVJ-",
+        "task msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1 claimed (epoch 1, lease until 2026-11-23T12:18:13.709Z)",
+        "task msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1 review-msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1-e1-a1 started (attempt 1 of 3)",
+        "task msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1 lease renewed before storing the report (until 2026-11-23T12:18:18.479Z)",
+        "task msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1 completed with report msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_4 (INCOMPLETE)",
+        "task msg_722d318c-f484-4282-adc8-16a2f69ecd54_1 denied: producer vercel:user:ilXZblH2RAHJO2pfO3Uysh75 is not the trusted producer",
+        "task msg_b58113be-4df1-41ee-b5ad-7e6136937c26_1 denied: producer vercel:user:ilXZblH2RAHJO2pfO3Uysh75+github-bridge is not the trusted producer",
+        "task msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1 claimed (epoch 2, lease until 2026-11-23T12:18:25.469Z)",
+        "task msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1 completed with report msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_3 (INCOMPLETE)",
+        "task msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1 reconciled: accepted report msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_3 of review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1",
+        "task msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1 claimed (epoch 2, lease until 2026-11-23T12:18:30.918Z)",
+        "task msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1 stored report msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_3 not accepted: it is bound to another task, attempt or PR snapshot",
+        "task msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1 review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2 started (attempt 2 of 3)",
+        "task msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1 lease renewed before storing the report (until 2026-11-23T12:18:39.110Z)",
+        "task msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1 completed with report msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_8 (INCOMPLETE)",
+        "task msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1 claimed (epoch 2, lease until 2026-11-23T12:18:44.993Z)",
+        "task msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1 stored report msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_3 not accepted: it was stored after its claim's lease ended, by a stale owner",
+        "task msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1 review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2 started (attempt 2 of 3)",
+        "task msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1 lease renewed before storing the report (until 2026-11-23T12:18:50.879Z)",
+        "task msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1 completed with report msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_7 (INCOMPLETE)",
+        "task msg_8c643487-2310-469c-80a9-5c5535269b4c_1 claimed (epoch 2, lease until 2026-11-23T12:18:56.730Z)",
+        "task msg_8c643487-2310-469c-80a9-5c5535269b4c_1 review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1 resumed (attempt 1 of 3, sessions wrun_boardverify_missing_91f3db4b5656)",
+        "task msg_8c643487-2310-469c-80a9-5c5535269b4c_1 review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1 ended: could not resume: Eve session wrun_boardverify_missing_91f3db4b5656 cannot be resumed (HTTP 404)",
+        "task msg_8c643487-2310-469c-80a9-5c5535269b4c_1 review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2 started (attempt 2 of 3)",
+        "task msg_8c643487-2310-469c-80a9-5c5535269b4c_1 lease renewed before storing the report (until 2026-11-23T12:19:03.978Z)",
+        "task msg_8c643487-2310-469c-80a9-5c5535269b4c_1 completed with report msg_8c643487-2310-469c-80a9-5c5535269b4c_8 (INCOMPLETE)",
+        "task msg_0ed78632-2396-487c-b401-68f754b5263e_1 claimed (epoch 2, lease until 2026-11-23T12:23:13.965Z)",
+        "task msg_0ed78632-2396-487c-b401-68f754b5263e_1 review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1 resumed (attempt 1 of 3, sessions wrun_01M8455RGWAMDR1C3X3KGWBTD5)",
+        "task msg_0ed78632-2396-487c-b401-68f754b5263e_1 lease renewed before storing the report (until 2026-11-23T12:23:16.603Z)",
+        "task msg_0ed78632-2396-487c-b401-68f754b5263e_1 completed with report msg_0ed78632-2396-487c-b401-68f754b5263e_5 (INCOMPLETE)"
       ]
     }
   },
@@ -612,7 +673,7 @@
       "name": "reviewer leaves another actor (your principal without the trusted profile) unclaimed and unanswered",
       "status": "PASS",
       "detail": {
-        "task": "msg_126c1de1-e0b7-4db2-884b-69d7ca2c2035_1",
+        "task": "msg_722d318c-f484-4282-adc8-16a2f69ecd54_1",
         "state": "ready",
         "epoch": 0,
         "touched": false
@@ -622,7 +683,7 @@
       "name": "reviewer leaves misleading profile name github-bridge unclaimed and unanswered",
       "status": "PASS",
       "detail": {
-        "task": "msg_575b3fea-f0dd-44fa-b172-527135076c2b_1",
+        "task": "msg_b58113be-4df1-41ee-b5ad-7e6136937c26_1",
         "state": "ready",
         "epoch": 0,
         "touched": false
@@ -632,7 +693,7 @@
       "name": "reviewer leaves trusted producer outside the review channel unclaimed and unanswered",
       "status": "PASS",
       "detail": {
-        "task": "msg_68403be8-2e07-4c3f-8a59-3b164848da67_1",
+        "task": "msg_9b67ff51-b907-4821-9e0a-c510aaec663d_1",
         "state": "ready",
         "epoch": 0,
         "touched": false
@@ -651,8 +712,8 @@
       "status": "PASS",
       "detail": {
         "denied": [
-          "msg_126c1de1-e0b7-4db2-884b-69d7ca2c2035_1",
-          "msg_575b3fea-f0dd-44fa-b172-527135076c2b_1"
+          "msg_722d318c-f484-4282-adc8-16a2f69ecd54_1",
+          "msg_b58113be-4df1-41ee-b5ad-7e6136937c26_1"
         ]
       }
     },
@@ -660,7 +721,7 @@
       "name": "trusted task completed",
       "status": "PASS",
       "detail": {
-        "task": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1",
+        "task": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1",
         "state": "completed",
         "reason": null
       }
@@ -669,31 +730,31 @@
       "name": "completion result names an accepted report",
       "status": "PASS",
       "detail": {
-        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_4\",\"attachment\":\"att_b0ad9c39-9c8a-409c-8446-08a0ab34ee46\",\"sha256\":\"b8575b327747c70a9fb86249def1f82411f038da6e2604818e8aa6c1b645c1ee\"}}"
+        "result": "{\"schema\":\"access-guild.review-result/v1\",\"attemptId\":\"review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1\",\"verdict\":\"INCOMPLETE\",\"report\":{\"message\":\"msg_9b91c930-810d-4eda-bf75-c0037fd6f787_4\",\"attachment\":\"att_c9a7124f-4878-4e20-9a4a-4ba52c8324a8\",\"sha256\":\"7cca6b087c5da1ba4f5e93cf7a2eb8b99655108b80483c3dd6a89dc53e369e26\"}}"
       }
     },
     {
       "name": "attempt recorded on the task by the reviewer before its report",
       "status": "PASS",
       "detail": {
-        "attempt": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_2",
-        "report": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_4",
-        "attemptId": "review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1"
+        "attempt": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_2",
+        "report": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_4",
+        "attemptId": "review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1"
       }
     },
     {
       "name": "granted lease within the hosted five-minute cap",
       "status": "PASS",
       "detail": {
-        "leaseUntil": "2026-11-23T11:49:52.396Z",
-        "grantedMs": 298061
+        "leaseUntil": "2026-11-23T12:14:04.793Z",
+        "grantedMs": 298064
       }
     },
     {
       "name": "report stored by the reviewer with a readable summary and the report attachment",
       "status": "PASS",
       "detail": {
-        "reply": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_4",
+        "reply": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_4",
         "by": "vercel:user:ilXZblH2RAHJO2pfO3Uysh75+reviewer"
       }
     },
@@ -704,17 +765,17 @@
         "digestMatches": true,
         "verdict": "INCOMPLETE",
         "binding": {
-          "taskId": "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1",
-          "attemptId": "review-msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1-e1-a1",
-          "requestId": "board-verify:20261123114314-bb41ef:trusted",
+          "taskId": "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1",
+          "attemptId": "review-msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1-e1-a1",
+          "requestId": "board-verify:20261123120725-cd2aed:trusted",
           "repository": {
             "id": 1,
             "fullName": "access-guild/board-acceptance"
           },
           "pullRequest": {
-            "number": 11643400,
-            "headSha": "c35536904137ebd761f77c568a0c0c4e77cb53b3",
-            "baseSha": "121ff33160d8b67393917bfc72579bedacc01c6c"
+            "number": 15683340,
+            "headSha": "09531a7fa4d087aa8d851bf2b997e26402bc1924",
+            "baseSha": "b71ad9aaa086f9c9164b18d4c4bec8673e879c68"
           }
         }
       }
@@ -725,8 +786,8 @@
       "detail": {
         "sessions": [
           {
-            "sessionId": "wrun_01M843JB8QXN1DVHRS454H29YC",
-            "startedAt": "2026-11-23T11:44:54.577Z",
+            "sessionId": "wrun_01M844YNMF2BYKTR1VTNBH9QER",
+            "startedAt": "2026-11-23T12:09:06.982Z",
             "outcome": "completed",
             "models": [
               "local-proxy/gpt-6.1-sol"
@@ -757,13 +818,13 @@
       "name": "claim lost during the attempt: the stale owner stored no report and did not complete the task",
       "status": "PASS",
       "detail": {
-        "task": "msg_69ddfff5-b135-419c-9963-6a67ac403715_1",
+        "task": "msg_21715c9e-85b5-40cb-ad43-86dc84e49a65_1",
         "canceledDuringAttempt": true,
         "state": "canceled",
         "reviewerLog": [
-          "task msg_69ddfff5-b135-419c-9963-6a67ac403715_1 claimed (epoch 1, lease until 2026-11-23T11:50:08.018Z)",
-          "task msg_69ddfff5-b135-419c-9963-6a67ac403715_1 review-msg_69ddfff5-b135-419c-9963-6a67ac403715_1-e1-a1 started (attempt 1 of 3)",
-          "task msg_69ddfff5-b135-419c-9963-6a67ac403715_1 review-msg_69ddfff5-b135-419c-9963-6a67ac403715_1-e1-a1 stopped (claim lost: this claim on msg_69ddfff5-b135-419c-9963-6a67ac403715_1 is over (not_claimed): claim it again); nothing accepted"
+          "task msg_21715c9e-85b5-40cb-ad43-86dc84e49a65_1 claimed (epoch 1, lease until 2026-11-23T12:14:21.054Z)",
+          "task msg_21715c9e-85b5-40cb-ad43-86dc84e49a65_1 review-msg_21715c9e-85b5-40cb-ad43-86dc84e49a65_1-e1-a1 started (attempt 1 of 3)",
+          "task msg_21715c9e-85b5-40cb-ad43-86dc84e49a65_1 review-msg_21715c9e-85b5-40cb-ad43-86dc84e49a65_1-e1-a1 stopped (claim lost: this claim on msg_21715c9e-85b5-40cb-ad43-86dc84e49a65_1 is over (not_claimed): claim it again); nothing accepted"
         ]
       }
     },
@@ -774,26 +835,26 @@
         "owners": [
           {
             "scenario": "takeover",
-            "task": "msg_61586f21-d49d-4c74-8ea6-07202949cc72_1",
+            "task": "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1",
             "competingClaim": {
               "epoch": 1,
-              "until": "2026-11-23T11:45:47.495Z"
+              "until": "2026-11-23T12:09:59.911Z"
             }
           },
           {
             "scenario": "retries spent",
-            "task": "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1",
+            "task": "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1",
             "competingClaim": {
               "epoch": 1,
-              "until": "2026-11-23T11:45:49.082Z"
+              "until": "2026-11-23T12:10:01.357Z"
             }
           },
           {
             "scenario": "deadline passed",
-            "task": "msg_e7a47623-70e4-40b5-98d1-518303a8745b_1",
+            "task": "msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1",
             "competingClaim": {
               "epoch": 1,
-              "until": "2026-11-23T11:45:51.988Z"
+              "until": "2026-11-23T12:10:04.509Z"
             }
           }
         ]
@@ -805,17 +866,17 @@
       "detail": {
         "states": [
           [
-            "msg_61586f21-d49d-4c74-8ea6-07202949cc72_1",
+            "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1",
             "claimed",
             1
           ],
           [
-            "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1",
+            "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1",
             "claimed",
             1
           ],
           [
-            "msg_e7a47623-70e4-40b5-98d1-518303a8745b_1",
+            "msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1",
             "claimed",
             1
           ]
@@ -826,16 +887,16 @@
       "name": "after the competing lease ran out, the reviewer took the task over and continued its execution budget (attempt 2, same start)",
       "status": "PASS",
       "detail": {
-        "task": "msg_61586f21-d49d-4c74-8ea6-07202949cc72_1",
+        "task": "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1",
         "state": "completed",
         "epoch": 2,
         "attempt": 2,
-        "attemptId": "review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2",
-        "budgetStartedAt": "2026-11-23T11:45:16.602Z",
-        "recordedBudgetStart": "2026-11-23T11:45:16.602Z",
-        "resultAttempt": "review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2",
+        "attemptId": "review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2",
+        "budgetStartedAt": "2026-11-23T12:09:29.033Z",
+        "recordedBudgetStart": "2026-11-23T12:09:29.033Z",
+        "resultAttempt": "review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2",
         "sessions": [
-          "wrun_01M843M9BG4RZACPQPPXRR4698"
+          "wrun_01M8450FQDF1BXJ7Y090FZGZQH"
         ]
       }
     },
@@ -843,7 +904,7 @@
       "name": "takeover: the stale claim cannot complete or fail the task, and its result stays",
       "status": "PASS",
       "detail": {
-        "task": "msg_61586f21-d49d-4c74-8ea6-07202949cc72_1",
+        "task": "msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1",
         "complete": "claim_lost",
         "fail": "claim_lost",
         "state": "completed"
@@ -853,7 +914,7 @@
       "name": "retries spent on recovery: the reviewer failed the task with INCOMPLETE evidence and no model session",
       "status": "PASS",
       "detail": {
-        "task": "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1",
+        "task": "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1",
         "state": "failed",
         "reason": "3 attempts did not finish (2 transient retries allowed); last: interrupted; review INCOMPLETE",
         "evidenceCause": "retries",
@@ -866,7 +927,7 @@
       "name": "retries spent: the stale claim cannot complete or fail the task, and its result stays",
       "status": "PASS",
       "detail": {
-        "task": "msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1",
+        "task": "msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1",
         "complete": "claim_lost",
         "fail": "claim_lost",
         "state": "failed"
@@ -876,7 +937,7 @@
       "name": "deadline passed on recovery: the reviewer failed the task with INCOMPLETE evidence and no model session",
       "status": "PASS",
       "detail": {
-        "task": "msg_e7a47623-70e4-40b5-98d1-518303a8745b_1",
+        "task": "msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1",
         "state": "failed",
         "reason": "review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE",
         "evidenceCause": "deadline",
@@ -889,7 +950,7 @@
       "name": "deadline passed: the stale claim cannot complete or fail the task, and its result stays",
       "status": "PASS",
       "detail": {
-        "task": "msg_e7a47623-70e4-40b5-98d1-518303a8745b_1",
+        "task": "msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1",
         "complete": "claim_lost",
         "fail": "claim_lost",
         "state": "failed"
@@ -900,14 +961,14 @@
       "status": "PASS",
       "detail": {
         "log": [
-          "task msg_61586f21-d49d-4c74-8ea6-07202949cc72_1 claimed (epoch 2, lease until 2026-11-23T11:50:56.025Z)",
-          "task msg_61586f21-d49d-4c74-8ea6-07202949cc72_1 review-msg_61586f21-d49d-4c74-8ea6-07202949cc72_1-e2-a2 started (attempt 2 of 3)",
-          "task msg_61586f21-d49d-4c74-8ea6-07202949cc72_1 lease renewed before storing the report (until 2026-11-23T11:51:01.207Z)",
-          "task msg_61586f21-d49d-4c74-8ea6-07202949cc72_1 completed with report msg_61586f21-d49d-4c74-8ea6-07202949cc72_5 (INCOMPLETE)",
-          "task msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1 claimed (epoch 2, lease until 2026-11-23T11:51:07.078Z)",
-          "task msg_3aab2f33-4e26-48ce-8ab1-1c296b27ffb3_1 failed: 3 attempts did not finish (2 transient retries allowed); last: interrupted; review INCOMPLETE",
-          "task msg_e7a47623-70e4-40b5-98d1-518303a8745b_1 claimed (epoch 2, lease until 2026-11-23T11:51:12.109Z)",
-          "task msg_e7a47623-70e4-40b5-98d1-518303a8745b_1 failed: review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE"
+          "task msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1 claimed (epoch 2, lease until 2026-11-23T12:15:04.319Z)",
+          "task msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1 review-msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1-e2-a2 started (attempt 2 of 3)",
+          "task msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1 lease renewed before storing the report (until 2026-11-23T12:15:10.060Z)",
+          "task msg_792b2fbb-7581-43d7-8728-a90284ebcf12_1 completed with report msg_792b2fbb-7581-43d7-8728-a90284ebcf12_5 (INCOMPLETE)",
+          "task msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1 claimed (epoch 2, lease until 2026-11-23T12:15:16.182Z)",
+          "task msg_22289a16-9572-4561-aca7-ff3c0febc5a2_1 failed: 3 attempts did not finish (2 transient retries allowed); last: interrupted; review INCOMPLETE",
+          "task msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1 claimed (epoch 2, lease until 2026-11-23T12:16:04.037Z)",
+          "task msg_08998ba3-b048-4849-8d9e-bac66d0c0789_1 failed: review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE"
         ]
       }
     },
@@ -918,22 +979,27 @@
         "standIns": [
           {
             "scenario": "stored report, never completed",
-            "task": "msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1",
+            "task": "msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1",
             "raced": null
           },
           {
             "scenario": "stored report of another snapshot",
-            "task": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1",
+            "task": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1",
             "raced": null
           },
           {
             "scenario": "report stored after its lease ended",
-            "task": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_1",
+            "task": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1",
             "raced": null
           },
           {
             "scenario": "recorded Eve session unavailable",
-            "task": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1",
+            "task": "msg_8c643487-2310-469c-80a9-5c5535269b4c_1",
+            "raced": null
+          },
+          {
+            "scenario": "failed without its settlement record, then reopened",
+            "task": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1",
             "raced": null
           }
         ]
@@ -943,16 +1009,16 @@
       "name": "reviewer killed mid-attempt after recording its Eve session on the task",
       "status": "PASS",
       "detail": {
-        "task": "msg_280de570-dfac-41bb-8245-94aa95aca596_1",
-        "attemptId": "review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1",
-        "sessionId": "wrun_01M843QN3CRNX9CA1XXKQGTYE8"
+        "task": "msg_0ed78632-2396-487c-b401-68f754b5263e_1",
+        "attemptId": "review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1",
+        "sessionId": "wrun_01M8455RGWAMDR1C3X3KGWBTD5"
       }
     },
     {
       "name": "work admitted while the reviewer was down stayed ready",
       "status": "PASS",
       "detail": {
-        "task": "msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1",
+        "task": "msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1",
         "state": "ready"
       }
     },
@@ -960,21 +1026,21 @@
       "name": "stored-report/completion gap: a new owner accepted the stored report with provenance and no model session",
       "status": "PASS",
       "detail": {
-        "task": "msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1",
+        "task": "msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1",
         "state": "completed",
         "epoch": 2,
-        "resultAttempt": "review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1",
+        "resultAttempt": "review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1",
         "reconciled": [
           {
-            "attemptId": "review-msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1-e1-a1",
+            "attemptId": "review-msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1-e1-a1",
             "report": {
-              "message": "msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_3",
-              "attachment": "att_ec60712d-4c5e-4389-80ed-3f37a830758f",
-              "sha256": "e4bba85a4ed3199f5a9ae2d561439ef38a88cf112dd1878c097a396ec303b246"
+              "message": "msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_3",
+              "attachment": "att_1f16e3de-d86d-4bf9-97ec-c9965b07aef3",
+              "sha256": "11aba4be29204ebf5e25c06c0cb72087f7da804b0c7a70dae543c01b7ffbda1c"
             },
-            "storedAt": "2026-11-23T11:46:27.169Z",
+            "storedAt": "2026-11-23T12:11:24.515Z",
             "storedUnderEpoch": 1,
-            "storedLeaseUntil": "2026-11-23T11:47:24.362Z",
+            "storedLeaseUntil": "2026-11-23T12:12:21.923Z",
             "claimEpoch": 2
           }
         ],
@@ -986,7 +1052,7 @@
       "name": "stored-report/completion gap: the crashed claim cannot complete the task afterwards",
       "status": "PASS",
       "detail": {
-        "task": "msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1",
+        "task": "msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1",
         "complete": "claim_lost"
       }
     },
@@ -994,20 +1060,20 @@
       "name": "stored report of another snapshot: rejected as the task's result; a fresh attempt reviewed the task's own snapshot",
       "status": "PASS",
       "detail": {
-        "task": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1",
+        "task": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1",
         "state": "completed",
         "rejected": [
           {
-            "attemptId": "review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e1-a1",
-            "message": "msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_3",
+            "attemptId": "review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e1-a1",
+            "message": "msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_3",
             "reason": "it is bound to another task, attempt or PR snapshot"
           }
         ],
-        "resultAttempt": "review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2",
+        "resultAttempt": "review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2",
         "sessions": [
           {
-            "sessionId": "wrun_01M843RRKBBJXFFX1NV14S66G7",
-            "attempt": "review-msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1-e2-a2",
+            "sessionId": "wrun_01M8456VS7G8P0ED3SG403RA3N",
+            "attempt": "review-msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1-e2-a2",
             "outcome": "completed",
             "modelRuns": 1
           }
@@ -1018,20 +1084,20 @@
       "name": "report stored after its lease ended: rejected as the task's result; a fresh attempt reviewed the task's own snapshot",
       "status": "PASS",
       "detail": {
-        "task": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_1",
+        "task": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1",
         "state": "completed",
         "rejected": [
           {
-            "attemptId": "review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e1-a1",
-            "message": "msg_88230182-a052-41e7-ba1e-fc042defe3c8_3",
+            "attemptId": "review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e1-a1",
+            "message": "msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_3",
             "reason": "it was stored after its claim's lease ended, by a stale owner"
           }
         ],
-        "resultAttempt": "review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2",
+        "resultAttempt": "review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2",
         "sessions": [
           {
-            "sessionId": "wrun_01M843S4874KA0N9AF1NDXVGT0",
-            "attempt": "review-msg_88230182-a052-41e7-ba1e-fc042defe3c8_1-e2-a2",
+            "sessionId": "wrun_01M84577YM4HM77HY3JDYHKPRT",
+            "attempt": "review-msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1-e2-a2",
             "outcome": "completed",
             "modelRuns": 1
           }
@@ -1042,22 +1108,60 @@
       "name": "unavailable Eve session: recovery tried to resume, then reviewed in a fresh attempt with a fresh session",
       "status": "PASS",
       "detail": {
-        "task": "msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1",
+        "task": "msg_8c643487-2310-469c-80a9-5c5535269b4c_1",
         "state": "completed",
         "ended": {
-          "attemptId": "review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e1-a1",
+          "attemptId": "review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e1-a1",
           "outcome": "unresumable",
-          "cause": "could not resume: Eve session wrun_boardverify_missing_6793d6046fb4 cannot be resumed (HTTP 404)",
+          "cause": "could not resume: Eve session wrun_boardverify_missing_91f3db4b5656 cannot be resumed (HTTP 404)",
           "sessions": [
-            "wrun_boardverify_missing_6793d6046fb4"
+            "wrun_boardverify_missing_91f3db4b5656"
           ]
         },
-        "freshAttempt": "review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2",
-        "resultAttempt": "review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2",
+        "freshAttempt": "review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2",
+        "resultAttempt": "review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2",
         "sessions": [
           {
-            "sessionId": "wrun_01M843T05PZM2N83GB3X1SBH57",
-            "attempt": "review-msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1-e2-a2",
+            "sessionId": "wrun_01M8457MCYT46YFNCAX72BDWP8",
+            "attempt": "review-msg_8c643487-2310-469c-80a9-5c5535269b4c_1-e2-a2",
+            "outcome": "completed",
+            "modelRuns": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "settlement record missing: after a person reopened the failed task, the reviewer reviewed it in a new execution budget",
+      "status": "PASS",
+      "detail": {
+        "task": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1",
+        "state": "completed",
+        "epoch": 2,
+        "freshAttempt": {
+          "taskId": "msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1",
+          "requestId": "board-verify:20261123120725-cd2aed:recovery-failed-without-its",
+          "repository": {
+            "id": 1,
+            "fullName": "access-guild/board-acceptance"
+          },
+          "pullRequest": {
+            "number": 15683349,
+            "headSha": "bb58bf0707b5eb90b38240c7cc96c71fb91a2ab9",
+            "baseSha": "3765c1ad2ebc0e6249bbe502264639a0aa997081"
+          },
+          "attemptId": "review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1",
+          "attempt": 1,
+          "startedAt": "2026-11-23T12:12:47.487Z",
+          "budgetStartedAt": "2026-11-23T12:12:47.487Z",
+          "deadlineAt": "2026-11-23T12:32:47.487Z",
+          "claimEpoch": 2,
+          "leaseUntil": "2026-11-23T12:17:46.116Z"
+        },
+        "resultAttempt": "review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1",
+        "sessions": [
+          {
+            "sessionId": "wrun_01M8455DQQM79MBDPFCTZ8XZNP",
+            "attempt": "review-msg_9c233bb6-1b47-4902-93dc-1b942e2d3946_1-e2-a1",
             "outcome": "completed",
             "modelRuns": 1
           }
@@ -1068,7 +1172,7 @@
       "name": "work admitted while the reviewer was down was claimed and completed after restart",
       "status": "PASS",
       "detail": {
-        "task": "msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1",
+        "task": "msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1",
         "state": "completed",
         "epoch": 1
       }
@@ -1081,24 +1185,24 @@
       "name": "killed attempt: after its lease ran out, the restarted reviewer resumed the same attempt's recorded Eve session under a new claim, starting no new session",
       "status": "PASS",
       "detail": {
-        "task": "msg_280de570-dfac-41bb-8245-94aa95aca596_1",
+        "task": "msg_0ed78632-2396-487c-b401-68f754b5263e_1",
         "state": "completed",
         "epoch": 2,
         "resumed": [
           {
-            "attemptId": "review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1",
+            "attemptId": "review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1",
             "sessions": [
-              "wrun_01M843QN3CRNX9CA1XXKQGTYE8"
+              "wrun_01M8455RGWAMDR1C3X3KGWBTD5"
             ],
             "claimEpoch": 2,
-            "leaseUntil": "2026-11-23T11:58:01.651Z"
+            "leaseUntil": "2026-11-23T12:23:13.965Z"
           }
         ],
-        "resultAttempt": "review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1",
+        "resultAttempt": "review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1",
         "sessions": [
           {
-            "sessionId": "wrun_01M843QN3CRNX9CA1XXKQGTYE8",
-            "attempt": "review-msg_280de570-dfac-41bb-8245-94aa95aca596_1-e1-a1",
+            "sessionId": "wrun_01M8455RGWAMDR1C3X3KGWBTD5",
+            "attempt": "review-msg_0ed78632-2396-487c-b401-68f754b5263e_1-e1-a1",
             "outcome": "completed",
             "modelRuns": 2
           }
@@ -1110,18 +1214,18 @@
       "status": "PASS",
       "detail": {
         "order": [
-          "task msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1 claimed (epoch 1, lease until 2026-11-23T11:53:01.487Z)",
-          "task msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_1 completed with report msg_7a33c58a-0cf7-443f-ba13-3ce0d97e3809_4 (INCOMPLETE)",
-          "task msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1 claimed (epoch 2, lease until 2026-11-23T11:53:14.617Z)",
-          "task msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_1 completed with report msg_e40d8f33-eccb-47d9-b4ff-5e8146882205_3 (INCOMPLETE)",
-          "task msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1 claimed (epoch 2, lease until 2026-11-23T11:53:20.520Z)",
-          "task msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_1 completed with report msg_d468d7bd-8cc5-464e-8aaf-d82b1fdde55b_8 (INCOMPLETE)",
-          "task msg_88230182-a052-41e7-ba1e-fc042defe3c8_1 claimed (epoch 2, lease until 2026-11-23T11:53:33.656Z)",
-          "task msg_88230182-a052-41e7-ba1e-fc042defe3c8_1 completed with report msg_88230182-a052-41e7-ba1e-fc042defe3c8_7 (INCOMPLETE)",
-          "task msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1 claimed (epoch 2, lease until 2026-11-23T11:54:01.775Z)",
-          "task msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_1 completed with report msg_43d182a1-a940-41d3-87ca-2f2eba5c3317_8 (INCOMPLETE)",
-          "task msg_280de570-dfac-41bb-8245-94aa95aca596_1 claimed (epoch 2, lease until 2026-11-23T11:58:01.651Z)",
-          "task msg_280de570-dfac-41bb-8245-94aa95aca596_1 completed with report msg_280de570-dfac-41bb-8245-94aa95aca596_5 (INCOMPLETE)"
+          "task msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1 claimed (epoch 1, lease until 2026-11-23T12:18:13.709Z)",
+          "task msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_1 completed with report msg_d6d6bbd7-c6f7-40f8-b295-290e97d30062_4 (INCOMPLETE)",
+          "task msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1 claimed (epoch 2, lease until 2026-11-23T12:18:25.469Z)",
+          "task msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_1 completed with report msg_8fb4255c-8848-4d9e-8ab8-d68f3af1840f_3 (INCOMPLETE)",
+          "task msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1 claimed (epoch 2, lease until 2026-11-23T12:18:30.918Z)",
+          "task msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_1 completed with report msg_531ceee0-3f7f-4544-a332-afe8c8db55fb_8 (INCOMPLETE)",
+          "task msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1 claimed (epoch 2, lease until 2026-11-23T12:18:44.993Z)",
+          "task msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_1 completed with report msg_a031ce5a-5a77-4d3c-88a9-b13fbd0ceb52_7 (INCOMPLETE)",
+          "task msg_8c643487-2310-469c-80a9-5c5535269b4c_1 claimed (epoch 2, lease until 2026-11-23T12:18:56.730Z)",
+          "task msg_8c643487-2310-469c-80a9-5c5535269b4c_1 completed with report msg_8c643487-2310-469c-80a9-5c5535269b4c_8 (INCOMPLETE)",
+          "task msg_0ed78632-2396-487c-b401-68f754b5263e_1 claimed (epoch 2, lease until 2026-11-23T12:23:13.965Z)",
+          "task msg_0ed78632-2396-487c-b401-68f754b5263e_1 completed with report msg_0ed78632-2396-487c-b401-68f754b5263e_5 (INCOMPLETE)"
         ]
       }
     },
@@ -1130,7 +1234,7 @@
       "status": "PASS",
       "detail": {
         "completedEarlier": [
-          "msg_e99f26fc-8d51-44dc-b9b0-78b6595584bb_1"
+          "msg_9b91c930-810d-4eda-bf75-c0037fd6f787_1"
         ],
         "touched": []
       }
