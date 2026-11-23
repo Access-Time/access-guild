@@ -48,17 +48,32 @@ Retention (`DIAGNOSTIC_RETENTION_DAYS`, default 30, set by bootstrap) runs in th
 `apps/github` is one Vercel Node.js function at `POST /api/github/webhook` (`src/webhook.ts`), the GitHub App's webhook URL. Per delivery, within an 8 s budget below GitHub's 10 s deadline:
 
 1. Reads the body as bytes and checks `X-Hub-Signature-256` (HMAC-SHA256 of those exact bytes, constant-time) before parsing anything. Missing, malformed or mismatched signatures answer 401.
-2. Handles `pull_request` `opened` only (ping answers 200; other events and actions are ignored with 200). Reopened, ready-for-review and new-commit admission, supersession, manual `@reviewer review` and scheduled reconciliation are later intake slices.
-3. Requires the repository in `GITHUB_ALLOWED_REPOSITORIES` (403 otherwise, before any GitHub call), then mints an installation token scoped to that one repository id with `pull_requests: read`; GitHub refusing it (not selected, uninstalled) answers 403. Fork PRs need no access to the contributor fork: the PR is read through the base repository and checked out later via `refs/pull/<n>/head`.
+2. Handles `pull_request` `opened` and `issue_comment` `created` carrying a [manual review command](#manual-re-review) (ping answers 200; other events, such as published reviews and review comments, and other actions are ignored with 200). Reopened, ready-for-review and new-commit admission, supersession and scheduled reconciliation are later intake slices.
+3. Requires the repository in `GITHUB_ALLOWED_REPOSITORIES` (403 otherwise, before any GitHub call), then mints an installation token scoped to that one repository id with `pull_requests: read` (plus `metadata: read` for a manual command); GitHub refusing it (not selected, uninstalled) answers 403. Fork PRs need no access to the contributor fork: the PR is read through the base repository and checked out later via `refs/pull/<n>/head`.
 4. Reads current PR state rather than trusting the delivery: closed PRs are ignored and drafts deferred (200, no task); the head SHA pinned is the one GitHub reports now.
-5. Creates a Board review task in `BOARD_REVIEW_CHANNEL` with labels `kind=review`, `repository`, `pr`, `head`, `trigger=automatic`, kept off sync (`noSync`). Its text is a one-line summary plus the review request (`packages/contracts`) in a fenced `review-request` block. No PR title, body or credential is copied into it.
+5. Creates a Board review task in `BOARD_REVIEW_CHANNEL` with labels `kind=review`, `repository`, `pr`, `head`, `trigger` (`automatic` or `manual`), kept off sync (`noSync`). Its text is a one-line summary plus the review request (`packages/contracts`) in a fenced `review-request` block. No PR title, body or credential is copied into it.
 6. Answers 202 with the task id only after Board confirmed creation. Board failing or not answering within the budget answers 503, so GitHub records a failed delivery; there is no local queue. GitHub does not redeliver on its own: an operator redelivery (and later scheduled reconciliation) retries.
 
 ### Review request and idempotency
 
 The request (`access-guild.review-request/v1`) holds `requestId`, `trigger`, `source` (event, action, delivery id, installation id, received time), `repository` (id, full name, URL), `pullRequest` (number, URL, head SHA/ref/repository, base SHA/ref, `fromFork`, `checkoutRef`) and `requirements` (issues the PR closes by GitHub's keywords and links it labels as specifications; at most 10, never fetched here). Reviewers validate it with `parseReviewTaskText`.
 
-`requestId` is the Board idempotency key: `github:<repository id>:pr:<number>:head:<sha>:automatic`. It is semantic, not per delivery, so redeliveries and an unacknowledged creation retried later return the existing task. Later slices keep this shape: other automatic events for the same head reuse it, and a manual re-review adds a distinct suffix per command event so it is never suppressed by automatic deduplication.
+`requestId` is the Board idempotency key. It is semantic, not per delivery, so redeliveries and an unacknowledged creation retried later return the existing task.
+
+- Automatic: `github:<repository id>:pr:<number>:head:<sha>:automatic`. Later slices keep this shape: other automatic events for the same head reuse it.
+- Manual: `github:<repository id>:pr:<number>:manual:<comment id>`, one per command comment. A replayed or redelivered command returns its task, even after the head moved (the task stays pinned to the head current when the command was admitted). A new command is a new request with a fresh task, even at an unchanged head, and automatic deduplication never suppresses it because the keys differ.
+
+`trigger` is `{ kind: "automatic" }` or `{ kind: "manual", commentId, commentUrl, requestedBy: { login, id }, authorization }`, where `authorization` is `{ kind: "repository-permission", role }` (the role GitHub reported, e.g. `write`, `maintain`, `admin` or a custom role based on them) or `{ kind: "automation-allowlist" }`. The comment's text is never copied into the request. `source.event` is `pull_request` or `issue_comment`.
+
+### Manual re-review
+
+A maintainer requests a fresh review, for example after a specification or repository rules changed without a new commit, by commenting on the PR conversation. The command grammar: a line of a newly created comment that starts with `@reviewer review` (case-insensitive), optionally followed by a note on that line or others. A mention inside a sentence, a quoted reply (`> @reviewer review`), a line in fenced code and `@reviewer reviewed` are not commands. Edited and deleted comments never request a review (post a new comment instead), nor do comments on plain issues, published reviews or review comments (those are separate events the bridge ignores).
+
+Authority never comes from text in the delivery. After the signature and repository checks, the bridge asks GitHub for the comment author's role with `GET /repos/{owner}/{repo}/collaborators/{login}/permission` (installation token, Metadata read). The legacy base `permission` must be `write` or `admin`; `maintain` maps to write and custom roles to their base, so `triage`, `read`, `none` and unknown accounts (404) are refused with 403 and no task. An account in `GITHUB_REVIEW_AUTOMATION_ALLOWLIST` (logins, set only in the bridge's Vercel environment) is authorized without a role lookup; allowlist App bot accounts (`<app slug>[bot]`), which ordinary accounts cannot register. The author checked is the comment's author as GitHub signed it into the delivery, never a login named in the comment or the PR's author. GitHub failing or rate-limiting the lookup answers 503 for retry.
+
+Loop prevention: a comment posted through the bridge's own App (`performed_via_github_app` matching `GITHUB_APP_ID` by App ID or client ID) is ignored before any GitHub call, even if its bot login is allowlisted, so later bridge status comments or published reviews quoting the command cannot trigger reviews. Reviewer agents in Docker hold no GitHub credentials and cannot comment. Other factory agents are not excluded for being bots: an allowlisted automation account's command is admitted.
+
+The manual task reads current PR state like any admission: closed PRs are ignored and drafts deferred, the head pinned is GitHub's current one and requirement references come from the current PR description. Changed specifications and target-branch rules are therefore reconsidered by the fresh attempt without a code change. References stay references: the command grants no access to sources the reviewer could not already read.
 
 ### Identity and credentials
 
@@ -78,6 +93,7 @@ Not yet run. Automated tests cover the webhook route at its HTTP boundary agains
 - Vercel detecting the Build Output API tree from the build command, Node.js 24 runtime, and the deployment's OIDC token authenticating the Board handle inside a Build Output API function;
 - the task's owner on the hosted Board being exactly the bridge's production principal, with the narrowed grants, and the task claimable with `from` that principal;
 - installation-token scoping on the real App (selected repositories, `pull_requests: read`), including a fork PR and a draft PR;
+- a real `@reviewer review` comment delivered as `issue_comment` (Issues read permission), the collaborator-permission lookup with a `metadata: read` installation token, and a read-only caller refused (`bridge-verify --manual`);
 - admission completing within GitHub's 10 s deadline while the Docker reviewer is stopped.
 
 ## Not yet present

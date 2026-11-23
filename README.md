@@ -104,22 +104,23 @@ Local diagnostic retention defaults to 30 days. Change it with `pnpm factory boo
 
 ## Deploy the GitHub bridge
 
-The bridge (`apps/github`) is its own Vercel project and never part of Compose. It admits eligible newly opened, non-draft PRs of enabled repositories as review tasks on Board ([how](docs/architecture.md#github-bridge)). Setting it up is an explicit operator step: nothing in `pnpm validate` or tests touches GitHub, Vercel or the hosted Board.
+The bridge (`apps/github`) is its own Vercel project and never part of Compose. It admits eligible newly opened, non-draft PRs of enabled repositories as review tasks on Board ([how](docs/architecture.md#github-bridge)), and a fresh review when a collaborator with write access or allowlisted automation comments `@reviewer review` on its own line in the PR conversation ([manual re-review](docs/architecture.md#manual-re-review)). Setting it up is an explicit operator step: nothing in `pnpm validate` or tests touches GitHub, Vercel or the hosted Board.
 
-1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permission **Pull requests: Read-only** (Metadata read-only is implied), event subscription **Pull request**. Install it on **selected repositories** only. Note the App ID and generate a private key.
+1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permissions **Pull requests: Read-only**, **Issues: Read-only** (GitHub requires it to subscribe to comment events, which include PR conversation comments) and **Metadata: Read-only** (always granted; the bridge uses it to read a commenter's repository role), event subscriptions **Pull request** and **Issue comment**. Install it on **selected repositories** only. An App that was already installed asks each installation owner to approve the added permission; until they do, commands are not delivered. Note the App ID and generate a private key.
 2. **Vercel project**: from `apps/github`, `vercel link` a new project with Root Directory `apps/github` and Framework Preset "Other"; keep "Include files outside the root directory" on (the bridge uses the workspace's `packages/contracts`). `vercel.json` sets install and build; the build writes a Build Output API function with Node.js 24.
 3. **Production environment variables** (mark secrets sensitive):
 
-   | Variable                      | Value                                                                 |
-   | ----------------------------- | --------------------------------------------------------------------- |
-   | `GITHUB_APP_ID`               | App ID (or client ID)                                                 |
-   | `GITHUB_APP_PRIVATE_KEY`      | secret: the App's PEM private key; `\n`-escaped newlines are accepted |
-   | `GITHUB_WEBHOOK_SECRET`       | secret: the App's webhook secret                                      |
-   | `GITHUB_ALLOWED_REPOSITORIES` | enabled repositories, `owner/name`, comma separated                   |
-   | `BOARD_REVIEW_CHANNEL`        | review channel, e.g. `review`                                         |
-   | `BOARD_NAME`                  | optional: a named team board instead of the default one (must exist)  |
-   | `BOARD_PRODUCER_PROFILE`      | optional: producer profile, default `github-bridge`                   |
-   | `GITHUB_API_URL`              | optional: GitHub API base, default `https://api.github.com`           |
+   | Variable                             | Value                                                                         |
+   | ------------------------------------ | ----------------------------------------------------------------------------- |
+   | `GITHUB_APP_ID`                      | App ID (or client ID)                                                         |
+   | `GITHUB_APP_PRIVATE_KEY`             | secret: the App's PEM private key; `\n`-escaped newlines are accepted         |
+   | `GITHUB_WEBHOOK_SECRET`              | secret: the App's webhook secret                                              |
+   | `GITHUB_ALLOWED_REPOSITORIES`        | enabled repositories, `owner/name`, comma separated                           |
+   | `BOARD_REVIEW_CHANNEL`               | review channel, e.g. `review`                                                 |
+   | `BOARD_NAME`                         | optional: a named team board instead of the default one (must exist)          |
+   | `BOARD_PRODUCER_PROFILE`             | optional: producer profile, default `github-bridge`                           |
+   | `GITHUB_API_URL`                     | optional: GitHub API base, default `https://api.github.com`                   |
+   | `GITHUB_REVIEW_AUTOMATION_ALLOWLIST` | optional: automation logins (prefer `<slug>[bot]`) allowed `@reviewer review` |
 
 4. **Board access**: the production deployment authenticates to Board with its own OIDC token as `vercel:project:<project id>:production` (the project id is in `apps/github/.vercel/project.json`); no Board token is stored. Board's default grant g2 already lets team projects post and label, but it also lets every other project, previews included, do so. Narrow it so only the bridge writes the review channel, for example `npx @vercel/board@0.54.0 grants create --project <bridge project> --environment production --can 'review=read,post,label'` plus closing `review` to other projects (`npx @vercel/board@0.54.0 grants explain review` shows what decides it; `vercel board` works too on a CLI release that carries it). Reviewers trust the principal, not the `github-bridge` display profile.
 5. **Deployment Protection**: GitHub cannot log in. Use Standard Protection (production domains stay public) and point the webhook at the production domain, never a generated per-deployment URL, which Standard Protection protects.
@@ -137,10 +138,13 @@ pnpm factory bridge-verify \
   --producer vercel:project:<project id>:production \
   --team <team slug> [--board-name <name>] [--channel review] \
   [--draft-pr <draft PR>] [--fork-pr <fork PR>] [--disallowed-repo <owner>/<other>] \
+  [--manual [--read-only-caller <login with read access>]] \
   [--evidence docs/evidence/github-review-intake]
 ```
 
 It waits for the task GitHub's own signed delivery created, checks the task owner is exactly the bridge principal and its review request is valid and secret-free, sends an unsigned delivery (which must be refused by the bridge itself, not by Deployment Protection), a tampered one and a signed replay (same task, no second one), checks the optional draft, fork and disallowed-repository cases, then claims the task from the trusted producer and releases it. The webhook secret is never printed or written to evidence.
+
+With `--manual`, first comment `@reviewer review` on the PR from an account with write access. The run then checks that GitHub's own comment delivery admitted a manual task from the bridge principal next to the automatic one, that a signed replay of the command returns the same task, and that a synthetic unrelated comment and (with `--read-only-caller`, an existing account with at most read access to the repository) a synthetic command from that account admit nothing. The manual task stays on Board like any review request.
 
 ## Contributing
 

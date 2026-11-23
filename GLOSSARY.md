@@ -44,7 +44,14 @@ The GitHub bridge turning an authenticated, eligible PR event into a review task
 _Avoid_: Enqueue
 
 **Review request**:
-The validated, versioned record a review task carries: repository, PR, pinned head and base, source event and requirement references. Its request id is the task's idempotency key, so the same automatic request always maps to the same task.
+The validated, versioned record a review task carries: repository, PR, pinned head and base, trigger, source event and requirement references. Its request id is the task's idempotency key, so the same automatic request always maps to the same task, and the same manual command always maps to the same task.
+
+**Manual re-review**:
+A review requested by an authorized caller with the `@reviewer review` command in a PR conversation comment. Each command is a fresh review request, even at an unchanged head; replaying the same command does not create another.
+_Avoid_: Rerun mention, retrigger
+
+**Automation allowlist**:
+GitHub accounts, named only in the bridge's trusted configuration, that may request a manual re-review without a repository role. A comment's text, author label or bot status never puts an account on it.
 
 **Bridge producer**:
 The Board principal of the GitHub bridge's production deployment, the only producer reviewers accept review tasks from. Its `github-bridge` profile attributes tasks but does not authenticate them.
