@@ -153,6 +153,7 @@ const DEFAULT_DEADLINE_MS = 20 * 60_000;
 const DEFAULT_TRANSIENT_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 10_000;
 const LISTENER_RETRY_MS = 5_000;
+const DISCOVERY_PAGE = 50;
 /** Board keeps a task's failure, cancel or hold reason up to 1,000 characters. */
 const REASON_MAX = 1_000;
 
@@ -728,10 +729,20 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
 
   async function discover(): Promise<void> {
     if (stopping.signal.aborted || halted) return;
-    let found: MessageView[];
+    // Every page: denied tasks stay ready, and must not hide trusted work behind them.
+    const found: MessageView[] = [];
     try {
-      const page = await board.tasks.list({ channel, state: "ready", limit: 50 });
-      found = page.tasks.map((summary) => summary.message);
+      for (let after: string | undefined; ; ) {
+        const page = await board.tasks.list({
+          channel,
+          state: "ready",
+          limit: DISCOVERY_PAGE,
+          ...(after ? { after } : {}),
+        });
+        found.push(...page.tasks.map((summary) => summary.message));
+        if (page.tasks.length < DISCOVERY_PAGE || !page.cursor || page.cursor === after) break;
+        after = page.cursor;
+      }
     } catch (error) {
       log(`ready-task discovery failed: ${error instanceof Error ? error.message : error}`);
       return;

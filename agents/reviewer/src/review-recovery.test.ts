@@ -451,4 +451,17 @@ describe("finding work after downtime or missed notifications", () => {
     const { id } = await admitReviewTask(board.bridge);
     await settled(id, "completed");
   });
+
+  it("finds trusted work behind more than a page of untrusted ready tasks", async () => {
+    board.intercept(({ path }) =>
+      path === "/events" ? new Response("feed unavailable", { status: 503 }) : undefined,
+    );
+    // Denied tasks stay ready forever, oldest first: they fill every early page of the listing.
+    for (let i = 0; i < 120; i++) await admitReviewTask(board.impostor);
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis } = recordingAnalysis(board.bridge);
+    start(analysis, { scanIntervalMs: 3_600_000 });
+
+    await settled(id, "completed");
+  }, 30_000);
 });
