@@ -25,6 +25,13 @@ export interface BridgeAcceptanceOptions {
   draftPr?: number;
   forkPr?: number;
   disallowedRepository?: string;
+  /**
+   * Check manual re-review: before the run, an account with write access commented
+   * `@reviewer review` on the PR, so GitHub's own `issue_comment` delivery admitted a task.
+   */
+  manual?: boolean;
+  /** An existing account with at most read access, whose (synthetic) command must be refused. */
+  readOnlyCaller?: string;
   evidenceDir?: string;
 }
 
@@ -69,10 +76,15 @@ export async function bridgeAcceptance(
         label: { kind: "review", repository, pr: String(pr) },
       })
     ).tasks;
-  const deliver = async (body: string, signature: string | null, deliveryId = randomUUID()) => {
+  const deliver = async (
+    body: string,
+    signature: string | null,
+    deliveryId = randomUUID(),
+    event = "pull_request",
+  ) => {
     const headers: Record<string, string> = {
       "content-type": "application/json",
-      "x-github-event": "pull_request",
+      "x-github-event": event,
       "x-github-delivery": `acceptance-${deliveryId}`,
     };
     if (signature !== null) headers["x-hub-signature-256"] = signature;
@@ -95,7 +107,9 @@ export async function bridgeAcceptance(
   let found: ThreadSummaryView | undefined;
   for (let waited = 0; ; waited += 5) {
     found = (await tasksFor(options.repository, options.pr)).find(
-      (task) => !task.message.text.includes('"deliveryId": "acceptance-'),
+      (task) =>
+        task.message.labels?.trigger === "automatic" &&
+        !task.message.text.includes('"deliveryId": "acceptance-'),
     );
     if (found || waited >= options.waitSeconds) break;
     await sleep(5_000);
@@ -176,7 +190,9 @@ export async function bridgeAcceptance(
   record(
     "redelivery created no second task",
     (await tasksFor(options.repository, options.pr)).filter(
-      (t) => t.message.labels?.head === request.pullRequest.head.sha,
+      (t) =>
+        t.message.labels?.trigger === "automatic" &&
+        t.message.labels?.head === request.pullRequest.head.sha,
     ).length === 1,
   );
 
@@ -190,6 +206,7 @@ export async function bridgeAcceptance(
         repository: options.repository,
         pr: String(options.pr),
         head: request.pullRequest.head.sha,
+        trigger: "automatic",
       },
     });
     record("task is claimable from the trusted producer", claim?.task.id === task.id, {
@@ -238,7 +255,99 @@ export async function bridgeAcceptance(
       status: refused.status,
     });
   }
+  if (options.manual) await manualChecks(request);
   return finish();
+
+  /** Manual re-review: GitHub's own command delivery, its replay, and commands that must not admit. */
+  async function manualChecks(automatic: ReviewRequest): Promise<void> {
+    const manualTasks = async () =>
+      (await tasksFor(options.repository, options.pr)).filter(
+        (task) => task.message.labels?.trigger === "manual",
+      );
+    const own = (await manualTasks()).find(
+      (task) => !task.message.text.includes('"deliveryId": "acceptance-'),
+    );
+    let manual: ReviewRequest | undefined;
+    try {
+      manual = own ? parseReviewTaskText(own.message.text) : undefined;
+    } catch {}
+    const trigger = manual?.trigger.kind === "manual" ? manual.trigger : undefined;
+    if (
+      !record(
+        "GitHub's signed `@reviewer review` delivery admitted a manual review task",
+        own !== undefined && trigger !== undefined && own.message.task?.owner === options.producer,
+        {
+          taskId: own?.message.id ?? null,
+          requestId: manual?.requestId,
+          requestedBy: trigger?.requestedBy.login,
+          authorization: trigger?.authorization,
+          hint: own
+            ? undefined
+            : "Comment `@reviewer review` on the PR from an account with write access first.",
+        },
+      ) ||
+      !own ||
+      !trigger
+    ) {
+      return;
+    }
+    record(
+      "manual review is a fresh request next to the automatic one",
+      manual?.requestId !== automatic.requestId && own.message.id !== task.id,
+    );
+
+    const comment = (commentId: number, body: string, author: { login: string; id: number }) =>
+      JSON.stringify({
+        action: "created",
+        issue: { number: options.pr, pull_request: { url: automatic.pullRequest.url } },
+        comment: {
+          id: commentId,
+          html_url: `${automatic.pullRequest.url}#issuecomment-${commentId}`,
+          body,
+          user: author,
+          performed_via_github_app: null,
+        },
+        repository: {
+          id: automatic.repository.id,
+          full_name: automatic.repository.fullName,
+          html_url: automatic.repository.url,
+        },
+        installation: { id: automatic.source.installationId },
+      });
+    const send = (body: string) => deliver(body, sign(body), randomUUID(), "issue_comment");
+
+    const replay = await send(comment(trigger.commentId, "@reviewer review", trigger.requestedBy));
+    record(
+      "signed replay of the command admits the same task",
+      replay.status === 202 && replay.json?.taskId === own.message.id,
+      { status: replay.status, taskId: replay.json?.taskId },
+    );
+    const before = (await manualTasks()).length;
+    // Synthetic comment ids far above real ones, so they never name an existing comment.
+    const unrelated = await send(
+      comment(9_000_000_000 + (Date.now() % 1_000_000), "Thanks, looks good.", trigger.requestedBy),
+    );
+    record("unrelated comment is ignored", unrelated.status === 200, {
+      status: unrelated.status,
+      reason: unrelated.json?.reason,
+    });
+    if (options.readOnlyCaller !== undefined) {
+      const denied = await send(
+        comment(9_100_000_000 + (Date.now() % 1_000_000), "@reviewer review", {
+          login: options.readOnlyCaller,
+          id: 1,
+        }),
+      );
+      record("read-only caller's command is refused", denied.status === 403, {
+        status: denied.status,
+        reason: denied.json?.reason,
+      });
+    }
+    record(
+      "refused and unrelated comments created no task",
+      (await manualTasks()).length === before,
+    );
+  }
 
   async function finish(): Promise<boolean> {
     const passed = checks.length > 0 && checks.every((check) => check.status === "PASS");

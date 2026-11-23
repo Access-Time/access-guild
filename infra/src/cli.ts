@@ -56,11 +56,13 @@ const USAGE = `Usage: pnpm factory <command> [options]
   bridge-verify --url URL --repo OWNER/NAME --pr N --webhook-secret-file PATH
                 --producer PRINCIPAL [--channel NAME] [--board-name NAME] [--team SLUG]
                 [--wait SECONDS] [--draft-pr N] [--fork-pr N] [--disallowed-repo OWNER/NAME]
-                [--evidence DIR]
+                [--manual [--read-only-caller LOGIN]] [--evidence DIR]
                  Hosted acceptance of the deployed GitHub bridge: finds the task GitHub's own
                  delivery admitted, checks its producer and contract, sends unsigned, tampered
-                 and replayed deliveries, and claims then releases the task. Uses your Vercel
-                 login for Board; never prints the webhook secret.`;
+                 and replayed deliveries, and claims then releases the task. --manual also
+                 checks the task a write-access \`@reviewer review\` comment on the PR admitted,
+                 its replay, an unrelated comment and a read-only caller's refused command.
+                 Uses your Vercel login for Board; never prints the webhook secret.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -139,6 +141,8 @@ async function main(argv: string[]): Promise<number> {
       "draft-pr": { type: "string" },
       "fork-pr": { type: "string" },
       "disallowed-repo": { type: "string" },
+      manual: { type: "boolean", default: false },
+      "read-only-caller": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -319,6 +323,8 @@ async function main(argv: string[]): Promise<number> {
           ...(values["draft-pr"] ? { draftPr: number(values["draft-pr"], "draft-pr") } : {}),
           ...(values["fork-pr"] ? { forkPr: number(values["fork-pr"], "fork-pr") } : {}),
           ...(values["disallowed-repo"] ? { disallowedRepository: values["disallowed-repo"] } : {}),
+          manual: values.manual,
+          ...(values["read-only-caller"] ? { readOnlyCaller: values["read-only-caller"] } : {}),
           ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
         },
         { board: team, reviewerRunning: () => reviewerRunning() },
