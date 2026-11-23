@@ -7,7 +7,7 @@ export type Binding = ReviewReport["binding"];
 /**
  * How an attempt ended. `interrupted`: no end was recorded (its process stopped, crashed or lost
  * the claim). `transient`: analysis failed in a way a fresh attempt may not repeat. `deadline`:
- * the job's time budget ran out during it. `auth`/`config`: the operator must act. `needs-input`:
+ * the execution budget ran out during it. `auth`/`config`: the operator must act. `needs-input`:
  * a person must decide. `completed`: its report was accepted.
  */
 export type AttemptOutcome =
@@ -21,7 +21,7 @@ export type AttemptOutcome =
 
 export interface AttemptRun {
   attemptId: string;
-  /** 1 for the job's first attempt; each later one is a retry. */
+  /** 1 for the budget's first attempt; each later one is a retry. */
   attempt: number;
   startedAt: string;
   outcome: AttemptOutcome;
@@ -31,13 +31,13 @@ export interface AttemptRun {
 }
 
 /**
- * A review task's job: its attempts since the last time the reviewer settled it as unfinished
- * (failed or held for a person). Its budget runs from the first attempt's start, so a restarted
- * or replacement process continues the same budget and retry count instead of resetting them. A
- * person reopening or unblocking the task starts a new job.
+ * A review task's attempts within its current execution budget: those since the reviewer last
+ * settled it unfinished (failed or held for a person). The budget runs from the first one's
+ * start, so a restarted or replacement process continues the same budget and retry count instead
+ * of resetting them. A person reopening or unblocking the task starts a new execution budget.
  */
-export interface ReviewJob {
-  /** Epoch milliseconds of the job's first attempt, or null before any. */
+export interface AttemptHistory {
+  /** Epoch milliseconds of the budget's first attempt, or null before any. */
   startedAt: number | null;
   attempts: AttemptRun[];
 }
@@ -63,11 +63,15 @@ function blocks(text: string): { kind: string; data: Record<string, unknown> }[]
 const text = (value: unknown) => (typeof value === "string" ? value : null);
 
 /**
- * Reads the task's current job from the records `actor` wrote in its thread. Only the claiming
+ * Reads the task's current attempt history from the records `actor` wrote in its thread. Only the claiming
  * actor's own replies count: anyone may reply in the thread, and a forged record must not move a
  * budget or retry count.
  */
-export async function readJob(board: Board, taskId: string, actor: string): Promise<ReviewJob> {
+export async function readAttemptHistory(
+  board: Board,
+  taskId: string,
+  actor: string,
+): Promise<AttemptHistory> {
   const replies: MessageView[] = [];
   for (let after: string | undefined; ; ) {
     const page = await board.thread(taskId, { limit: PAGE, ...(after ? { after } : {}) });
@@ -75,27 +79,27 @@ export async function readJob(board: Board, taskId: string, actor: string): Prom
     if (page.replies.length < PAGE) break;
     after = page.cursor;
   }
-  let job: ReviewJob = { startedAt: null, attempts: [] };
+  let history: AttemptHistory = { startedAt: null, attempts: [] };
   for (const reply of replies) {
     if (reply.by.actor !== actor) continue;
     for (const { kind, data } of blocks(reply.text)) {
       if (kind === "review-incomplete" || kind === "review-blocked") {
-        job = { startedAt: null, attempts: [] };
+        history = { startedAt: null, attempts: [] };
       } else if (kind === "review-attempt") {
         const attemptId = text(data.attemptId);
         const startedAt = text(data.startedAt);
         if (!attemptId || !startedAt) continue;
-        job.startedAt ??= Date.parse(text(data.jobStartedAt) ?? startedAt);
-        job.attempts.push({
+        history.startedAt ??= Date.parse(text(data.budgetStartedAt) ?? startedAt);
+        history.attempts.push({
           attemptId,
-          attempt: job.attempts.length + 1,
+          attempt: history.attempts.length + 1,
           startedAt,
           outcome: "interrupted",
           cause: null,
           sessions: [],
         });
       } else {
-        const run = job.attempts.find((attempt) => attempt.attemptId === data.attemptId);
+        const run = history.attempts.find((attempt) => attempt.attemptId === data.attemptId);
         if (!run) continue;
         run.outcome = (text(data.outcome) as AttemptOutcome | null) ?? run.outcome;
         run.cause = text(data.cause);
@@ -103,7 +107,7 @@ export async function readJob(board: Board, taskId: string, actor: string): Prom
       }
     }
   }
-  return job;
+  return history;
 }
 
 const fenced = (kind: string, data: unknown) =>
@@ -117,7 +121,7 @@ const bounded = (value: string, max = 9_000) =>
   value.length > max ? `${value.slice(0, max - 20)}\n…(truncated)` : value;
 
 export interface Budget {
-  jobStartedAt: string;
+  budgetStartedAt: string;
   deadlineAt: string;
   maxAttempts: number;
 }
@@ -131,13 +135,13 @@ export function attemptRecord(
 ): string {
   const retry = run.attempt > 1 ? ` (retry ${run.attempt - 1} of ${budget.maxAttempts - 1})` : "";
   return [
-    `Review attempt ${binding.attemptId}${retry} started for ${target(binding)} (claim epoch ${claim.epoch}, lease until ${claim.until}). Job budget until ${budget.deadlineAt}.`,
+    `Review attempt ${binding.attemptId}${retry} started for ${target(binding)} (claim epoch ${claim.epoch}, lease until ${claim.until}). Execution budget until ${budget.deadlineAt}.`,
     "",
     fenced("review-attempt", {
       ...binding,
       attempt: run.attempt,
       startedAt: run.startedAt,
-      jobStartedAt: budget.jobStartedAt,
+      budgetStartedAt: budget.budgetStartedAt,
       deadlineAt: budget.deadlineAt,
       claimEpoch: claim.epoch,
       leaseUntil: claim.until,
@@ -193,7 +197,7 @@ export function incompleteEvidence(
         verdict: "INCOMPLETE",
         cause,
         reason,
-        jobStartedAt: budget.jobStartedAt,
+        budgetStartedAt: budget.budgetStartedAt,
         deadlineAt: budget.deadlineAt,
         attempts,
       }),

@@ -24,19 +24,19 @@ describe("Board settings of the reviewer", () => {
       trustedProducer: "vercel:project:prj_bridge:production",
       profile: "reviewer",
       tokenFile: "/run/secrets/x",
-      jobDeadlineMs: 20 * 60_000,
+      deadlineMs: 20 * 60_000,
     });
   });
 
-  it("takes the active-job deadline in whole minutes from REVIEW_JOB_DEADLINE_MINUTES", () => {
-    const settings = boardSettings({ ...complete, REVIEW_JOB_DEADLINE_MINUTES: "45" });
-    expect(settings?.jobDeadlineMs).toBe(45 * 60_000);
+  it("takes the active-review deadline in whole minutes from REVIEW_DEADLINE_MINUTES", () => {
+    const settings = boardSettings({ ...complete, REVIEW_DEADLINE_MINUTES: "45" });
+    expect(settings?.deadlineMs).toBe(45 * 60_000);
   });
 
-  it("refuses an unusable job deadline rather than running unbounded", () => {
+  it("refuses an unusable review deadline rather than running unbounded", () => {
     for (const value of ["0", "-5", "ten", "1.5"]) {
-      expect(() => boardSettings({ ...complete, REVIEW_JOB_DEADLINE_MINUTES: value })).toThrow(
-        /REVIEW_JOB_DEADLINE_MINUTES/,
+      expect(() => boardSettings({ ...complete, REVIEW_DEADLINE_MINUTES: value })).toThrow(
+        /REVIEW_DEADLINE_MINUTES/,
       );
     }
   });

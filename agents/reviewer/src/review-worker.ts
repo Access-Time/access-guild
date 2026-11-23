@@ -17,8 +17,8 @@ import {
   type Budget,
   blockedEvidence,
   incompleteEvidence,
-  readJob,
-} from "./review-job.ts";
+  readAttemptHistory,
+} from "./review-attempts.ts";
 
 /** What review analysis gets: a verified request, under a claim the runtime holds. */
 export interface ReviewAnalysisInput {
@@ -27,7 +27,7 @@ export interface ReviewAnalysisInput {
   /** This review attempt; tag every Eve session of the attempt with it. */
   attemptId: string;
   /**
-   * Aborted when the claim is lost, the job's deadline passes or the worker stops: stop
+   * Aborted when the claim is lost, the review deadline passes or the worker stops: stop
    * reasoning, nothing will be accepted.
    */
   signal: AbortSignal;
@@ -79,7 +79,7 @@ export interface ReviewWorkerOptions {
   scanIntervalMs?: number;
   /** Renewal period; by default a third of the lease Board actually granted. */
   renewIntervalMs?: number;
-  /** A task's active-job budget across all its attempts, from the first one's start. */
+  /** A task's execution budget across all its attempts, from the first one's start. */
   deadlineMs?: number;
   /** Fresh attempts after the first, within the same budget. */
   transientRetries?: number;
@@ -196,7 +196,7 @@ const pause = (ms: number, signal: AbortSignal) =>
  * review tasks (at start, periodically and when the outbound event feed reports one), verifies
  * channel and producer before claiming, works one task at a time under a renewed lease, runs
  * analysis only after the claim, then accepts a validated report on the task and completes it.
- * Execution is bounded: one job budget per task across its attempts, a fixed number of transient
+ * Execution is bounded: one execution budget per task across its attempts, a fixed number of transient
  * retries, and immediate stops for auth/config failures and questions for a person. A lost
  * claim aborts analysis and nothing is accepted. Idle waiting makes no model calls.
  */
@@ -273,8 +273,8 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   }
 
   /**
-   * Keeps the claim while its job runs: renews a third of the way through each granted lease
-   * (never assuming more than Board granted) and enforces the job's deadline. A lost claim, a
+   * Keeps the claim while the task is worked: renews a third of the way through each granted lease
+   * (never assuming more than Board granted) and enforces the review deadline. A lost claim, a
    * lease that ran out because renewals kept failing, or the deadline aborts the returned signal.
    */
   function keepClaim(claim: ClaimedTask, deadlineAt: number) {
@@ -292,7 +292,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     const tick = async () => {
       if (abort.signal.aborted) return;
       if (Date.now() >= deadlineAt) {
-        return end(new AttemptStopped("deadline", "job deadline passed"));
+        return end(new AttemptStopped("deadline", "review deadline passed"));
       }
       if (Date.now() >= renewAt) {
         try {
@@ -325,7 +325,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     return { abort, stop: () => clearTimeout(timer) };
   }
 
-  /** Runs the task's job under the claim: attempts within its budget, then one settlement. */
+  /** Works the task under the claim: attempts within its budget, then one settlement. */
   async function execute(claim: ClaimedTask, request: ReviewRequest): Promise<Consideration> {
     const taskId = claim.task.id;
     const actor = claim.task.task?.claim?.actor ?? "";
@@ -341,15 +341,15 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     };
     log(`task ${taskId} claimed (epoch ${claim.epoch}, lease until ${claim.until})`);
     // Elapsed time and retries carry over from earlier attempts on Board, by any process.
-    const job = await readJob(board, taskId, actor);
-    const jobStartedAt = job.startedAt ?? Date.now();
-    const deadlineAt = jobStartedAt + deadlineMs;
+    const history = await readAttemptHistory(board, taskId, actor);
+    const budgetStartedAt = history.startedAt ?? Date.now();
+    const deadlineAt = budgetStartedAt + deadlineMs;
     const budget: Budget = {
-      jobStartedAt: new Date(jobStartedAt).toISOString(),
+      budgetStartedAt: new Date(budgetStartedAt).toISOString(),
       deadlineAt: new Date(deadlineAt).toISOString(),
       maxAttempts,
     };
-    const attempts = job.attempts;
+    const attempts = history.attempts;
     const kept = keepClaim(claim, deadlineAt);
     const { signal } = kept.abort;
     active = { abort: kept.abort, claim };
@@ -359,7 +359,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       log(`task ${taskId} ${attemptId} stopped (${reason}); nothing accepted`);
       return { outcome: "claim-lost", attemptId, reason };
     };
-    /** A Board write as the claim's owner; a lost claim aborts the job and answers null. */
+    /** A Board write as the claim's owner; a lost claim aborts the attempt and answers null. */
     const asOwner = async <T>(write: () => Promise<T>): Promise<T | null> => {
       try {
         return await write();
@@ -369,7 +369,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         return null;
       }
     };
-    /** Settles an unfinished job as failed, with INCOMPLETE evidence on the task. */
+    /** Settles an unfinished task as failed, with INCOMPLETE evidence on the task. */
     const exhaust = async (cause: string, reason: string): Promise<Consideration> => {
       const at = attempts.at(-1)?.attemptId ?? `review-${taskId}`;
       // Establish ownership before writing evidence: a stale owner leaves nothing behind.
@@ -392,7 +392,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         if (signal.aborted || Date.now() >= deadlineAt) {
           return exhaust(
             "deadline",
-            `job deadline of ${deadlineMs / 60_000} minutes passed after ${attempts.length} attempt(s); review INCOMPLETE`,
+            `review deadline of ${deadlineMs / 60_000} minutes passed after ${attempts.length} attempt(s); review INCOMPLETE`,
           );
         }
         if (attempts.length >= maxAttempts) {
@@ -455,7 +455,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
           const stop = stopOf(signal);
           if (stop.why !== "deadline") return lost(run.attemptId);
           run.outcome = "deadline";
-          run.cause = "job deadline passed during the attempt";
+          run.cause = "review deadline passed during the attempt";
           continue;
         }
 

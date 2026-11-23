@@ -30,6 +30,10 @@ _Avoid_: Review comment
 **Review attempt**:
 One execution of a review task under a valid claim, linked to its review sessions and evidence. Recovery or an authorized manual re-review can require a fresh attempt even when the PR head has not changed.
 
+**Execution budget**:
+The bounds on performing one review task: the review deadline (20 minutes by default) and two transient retries, each in a fresh attempt. It runs from the first attempt and spans every attempt and reviewer process since the task was last settled unfinished, as recorded on the task, so recovery continues it rather than resetting it. A spent budget fails the task as an incomplete review; a person reopening or unblocking the task starts a new one.
+_Avoid_: Job timeout
+
 **Incomplete review**:
 A review whose code or required context could not be sufficiently inspected to reach a verdict. An unavailable optional specification alone does not make a general review incomplete.
 

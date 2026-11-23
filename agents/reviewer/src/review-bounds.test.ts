@@ -137,7 +137,7 @@ describe("execution that cannot finish", () => {
     expect(task?.reason).toMatch(/invalid report/);
   });
 
-  it("stops the attempt at the job deadline and fails the task as INCOMPLETE without retrying", async () => {
+  it("stops the attempt at the review deadline and fails the task as INCOMPLETE without retrying", async () => {
     const { id } = await admitReviewTask(board.bridge);
     let reason: unknown;
     const { analysis, calls } = recordingAnalysis(
@@ -208,7 +208,7 @@ describe("bounds survive recovery", () => {
     ).toBe(true);
   });
 
-  it("keeps the job's elapsed time across processes: a later process does not restart the budget", async () => {
+  it("keeps the elapsed execution budget across processes: a later process does not restart the budget", async () => {
     vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
     const { id } = await admitReviewTask(board.bridge);
     await interruptedProcess(board.reviewer);
@@ -231,7 +231,7 @@ describe("bounds survive recovery", () => {
         JSON.stringify({
           attemptId: `review-${id}-e1-a${n}`,
           startedAt: "2020-01-01T00:00:00.000Z",
-          jobStartedAt: "2020-01-01T00:00:00.000Z",
+          budgetStartedAt: "2020-01-01T00:00:00.000Z",
         }),
         "```",
       ].join("\n");
@@ -302,7 +302,7 @@ describe("questions for a person", () => {
     expect(texts).toContain("ses_question");
   });
 
-  it("reviews again in a new job once a person answers and unblocks the task", async () => {
+  it("reviews again with a new execution budget once a person answers and unblocks the task", async () => {
     const { id } = await admitReviewTask(board.bridge);
     const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
       if (calls.length === 1) throw new ReviewAnalysisError("needs-input", "Which base branch?");
