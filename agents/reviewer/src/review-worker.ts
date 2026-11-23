@@ -431,6 +431,14 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       return { outcome: "failed", reason };
     };
 
+    /** Ends an attempt the deadline stopped; the loop then settles the task as INCOMPLETE. */
+    const deadlinePassed = async (run: AttemptRun, cause: string) => {
+      run.outcome = "deadline";
+      run.cause = cause;
+      await board.reply(taskId, { text: attemptEnd(run, "No retry left."), noSync: true });
+      log(`task ${taskId} ${run.attemptId} ended: ${cause}`);
+    };
+
     try {
       // A report an earlier claim stored but never completed with: accept it if it is that
       // claim's valid review of this snapshot, rather than review again.
@@ -567,10 +575,8 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         }
         await sessionWrites;
         if (signal.aborted) {
-          const stop = stopOf(signal);
-          if (stop.why !== "deadline") return lost(run.attemptId);
-          run.outcome = "deadline";
-          run.cause = "review deadline passed during the attempt";
+          if (stopOf(signal).why !== "deadline") return lost(run.attemptId);
+          await deadlinePassed(run, "review deadline passed during the attempt");
           continue;
         }
 
@@ -598,7 +604,12 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         }
 
         const accepted = await accept(claim, report, signal, asOwner);
-        if (!accepted) return lost(run.attemptId);
+        if (!accepted) {
+          // Only the deadline settles the task; a lost claim or shutdown leaves it to its owner.
+          if (stopOf(signal).why !== "deadline") return lost(run.attemptId);
+          await deadlinePassed(run, "review deadline passed while accepting the report");
+          continue;
+        }
         run.outcome = "completed";
         return { outcome: "completed", attemptId: run.attemptId };
       }

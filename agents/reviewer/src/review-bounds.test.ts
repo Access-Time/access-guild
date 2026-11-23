@@ -189,6 +189,42 @@ describe("execution that cannot finish", () => {
   });
 });
 
+describe("the deadline while accepting a report", () => {
+  it("settles the task as INCOMPLETE when the deadline passes while the report is being stored", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    board.intercept(async ({ method, path }) => {
+      if (method !== "POST" || path !== "/attachments") return undefined;
+      board.intercept(null);
+      // Storing stalls past the review deadline.
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      return undefined;
+    });
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    const outcome = await start(analysis, {
+      deadlineMs: 400,
+      scanIntervalMs: 3_600_000,
+    }).consider(id);
+
+    expect(outcome.outcome).toBe("failed");
+    const task = await taskOf(id);
+    expect(task?.state).toBe("failed");
+    expect(task?.reason).toMatch(/deadline/);
+    expect(task?.result).toBeNull();
+    expect(calls).toHaveLength(1);
+    const ended = (await reviewerReplies(id))
+      .map((reply) => reply.text.match(/```review-attempt-ended\n([\s\S]*?)\n```/)?.[1])
+      .filter((body) => body !== undefined)
+      .map((body) => JSON.parse(body as string));
+    expect(ended).toEqual([
+      expect.objectContaining({ attemptId: calls[0]?.input.attemptId, outcome: "deadline" }),
+    ]);
+    const evidence = await incompleteEvidence(id);
+    expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "deadline" });
+    expect(evidence.attempts).toEqual([expect.objectContaining({ outcome: "deadline" })]);
+    expect((await reviewerReplies(id)).some((reply) => reply.attachments.length > 0)).toBe(false);
+  });
+});
+
 describe("bounds survive recovery", () => {
   /** A process that claims the task, starts reasoning, then shuts down mid-attempt. */
   async function interruptedProcess(handle: Board) {
