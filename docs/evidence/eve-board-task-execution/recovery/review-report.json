@@ -1,17 +1,17 @@
 {
   "schema": "access-guild.review-report/v1",
   "binding": {
-    "taskId": "msg_7c2a8533-2eb9-4666-96bb-b3d2e9dd1330_1",
-    "attemptId": "review-msg_7c2a8533-2eb9-4666-96bb-b3d2e9dd1330_1-e1-a1",
-    "requestId": "board-verify:20261123105933-cbb0ef:trusted",
+    "taskId": "msg_3d94333f-865e-466e-b7fa-db181b2aa0b7_1",
+    "attemptId": "review-msg_3d94333f-865e-466e-b7fa-db181b2aa0b7_1-e1-a1",
+    "requestId": "board-verify:20261123111924-90aed4:trusted",
     "repository": {
       "id": 1,
       "fullName": "access-guild/board-acceptance"
     },
     "pullRequest": {
-      "number": 15766718,
-      "headSha": "0b052aeab1af2503a884ec42a537b5569a89c1a4",
-      "baseSha": "88b8f64bb1ec56c3cb5206e1b8d04019ecae5515"
+      "number": 14599622,
+      "headSha": "6b03a8ff3dfbce179d76f29c060885fedf25c7dc",
+      "baseSha": "9e90dce450fda17bd8a1dde86e7dbdd0a2f0bee8"
     }
   },
   "verdict": "INCOMPLETE",
@@ -19,7 +19,7 @@
     "score": 1,
     "rationale": "No code was inspected, so there is no basis for confidence in the change."
   },
-  "explanation": "Placeholder review attempt for access-guild/board-acceptance#15766718 at 0b052aeab1af2503a884ec42a537b5569a89c1a4: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.",
+  "explanation": "Placeholder review attempt for access-guild/board-acceptance#14599622 at 6b03a8ff3dfbce179d76f29c060885fedf25c7dc: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.",
   "coverage": {
     "standards": "not-performed",
     "spec": "not-performed"
@@ -29,6 +29,6 @@
     "Code was not inspected: review analysis is a placeholder until the general review is delivered."
   ],
   "sessions": [
-    "wrun_01M8412BH5ZQYZ3E4FKKWEE4RW"
+    "wrun_01M8426PWZ264X147T8TNCBVSS"
   ]
 }
