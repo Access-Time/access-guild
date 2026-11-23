@@ -26,6 +26,7 @@ import {
   type StoredReport,
   sameSnapshot,
   sessionRecord,
+  settledRecord,
   storedReportRecord,
 } from "./review-attempts.ts";
 
@@ -427,16 +428,26 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         noSync: true,
       });
       if (!(await asOwner(() => claim.fail(reason.slice(0, REASON_MAX))))) return lost(at);
+      // Only now is the budget over: a refused fail leaves the evidence but not the reset.
+      await board.reply(taskId, { text: settledRecord("failed", at, claim), noSync: true });
       log(`task ${taskId} failed: ${reason}`);
       return { outcome: "failed", reason };
     };
-
+    /**
+     * Records how an attempt ended, as the claim's owner: a stale owner must not end an attempt
+     * a new owner would resume. False when the claim is lost.
+     */
+    const endAttempt = async (run: AttemptRun, next: string): Promise<boolean> => {
+      if (!(await asOwner(() => claim.renew(leaseSeconds)))) return false;
+      await board.reply(taskId, { text: attemptEnd(run, next), noSync: true });
+      log(`task ${taskId} ${run.attemptId} ended: ${run.cause}`);
+      return true;
+    };
     /** Ends an attempt the deadline stopped; the loop then settles the task as INCOMPLETE. */
-    const deadlinePassed = async (run: AttemptRun, cause: string) => {
+    const deadlinePassed = (run: AttemptRun, cause: string) => {
       run.outcome = "deadline";
       run.cause = cause;
-      await board.reply(taskId, { text: attemptEnd(run, "No retry left."), noSync: true });
-      log(`task ${taskId} ${run.attemptId} ended: ${cause}`);
+      return endAttempt(run, "No retry left.");
     };
 
     try {
@@ -576,7 +587,9 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         await sessionWrites;
         if (signal.aborted) {
           if (stopOf(signal).why !== "deadline") return lost(run.attemptId);
-          await deadlinePassed(run, "review deadline passed during the attempt");
+          if (!(await deadlinePassed(run, "review deadline passed during the attempt"))) {
+            return lost(run.attemptId);
+          }
           continue;
         }
 
@@ -591,11 +604,8 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         }
         if (!report) {
           const retrying = attempts.length < maxAttempts && Date.now() < deadlineAt;
-          await board.reply(taskId, {
-            text: attemptEnd(run, retrying ? "Retrying in a fresh attempt." : "No retry left."),
-            noSync: true,
-          });
-          log(`task ${taskId} ${run.attemptId} ended: ${run.cause}`);
+          const next = retrying ? "Retrying in a fresh attempt." : "No retry left.";
+          if (!(await endAttempt(run, next))) return lost(run.attemptId);
           // Nothing failed transiently when only resuming did: the fresh attempt starts at once.
           if (retrying && retryDelayMs > 0 && run.outcome !== "unresumable") {
             await pause(retryDelayMs, signal);
@@ -607,7 +617,9 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         if (!accepted) {
           // Only the deadline settles the task; a lost claim or shutdown leaves it to its owner.
           if (stopOf(signal).why !== "deadline") return lost(run.attemptId);
-          await deadlinePassed(run, "review deadline passed while accepting the report");
+          if (!(await deadlinePassed(run, "review deadline passed while accepting the report"))) {
+            return lost(run.attemptId);
+          }
           continue;
         }
         run.outcome = "completed";
@@ -752,6 +764,11 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       claim.block(question.slice(0, REASON_MAX), { kind: "needs_input" }),
     );
     if (!held) return lost(binding.attemptId);
+    // Only now is the budget over: a refused hold leaves the evidence but not the reset.
+    await board.reply(taskId, {
+      text: settledRecord("blocked", binding.attemptId, claim),
+      noSync: true,
+    });
     log(`task ${taskId} blocked for a person: ${question}`);
     return { outcome: "blocked", question };
   }

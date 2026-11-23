@@ -52,7 +52,9 @@ export function sameSnapshot(run: AttemptRun, binding: Omit<Binding, "attemptId"
 
 /**
  * A review task's attempts within its current execution budget: those since the reviewer last
- * settled it unfinished (failed or held for a person). The budget runs from the first one's
+ * settled it unfinished (failed or held for a person), as its `review-settled` record says once
+ * Board took the settlement; INCOMPLETE or blocked evidence alone ends nothing, since a claim
+ * that ended before failing or holding the task leaves it behind. The budget runs from the first one's
  * start, so a restarted or replacement process continues the same budget and retry count instead
  * of resetting them. A person reopening or unblocking the task starts a new execution budget.
  */
@@ -91,7 +93,7 @@ export interface StoredReport {
  * anything, fences included, and is never read as a record.
  */
 const RECORD =
-  /(?:^|\n)```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-incomplete|review-blocked)\n((?:(?!```)[^\n]*\n)*?)```$/;
+  /(?:^|\n)```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-settled)\n((?:(?!```)[^\n]*\n)*?)```$/;
 const PAGE = 200;
 
 function blocks(text: string): { kind: string; data: Record<string, unknown> }[] {
@@ -130,7 +132,7 @@ export async function readAttemptHistory(
   for (const reply of replies) {
     if (reply.by.actor !== actor) continue;
     for (const { kind, data } of blocks(reply.text)) {
-      if (kind === "review-incomplete" || kind === "review-blocked") {
+      if (kind === "review-settled") {
         history = { startedAt: null, attempts: [], reports: [] };
       } else if (kind === "review-report-stored") {
         const attemptId = text(data.attemptId);
@@ -439,6 +441,24 @@ export function incompleteEvidence(
       attempts,
     },
   );
+}
+
+/**
+ * The end of an execution budget: written only after Board failed or held the task under this
+ * claim, so a budget never resets on evidence a refused settlement left behind. A process that
+ * dies between settling and writing it leaves the budget spent: the next claim, after a person
+ * reopens or unblocks the task, settles it again at once, and that settlement starts the next one.
+ */
+export function settledRecord(
+  outcome: "failed" | "blocked",
+  attemptId: string,
+  claim: { epoch: number },
+): string {
+  return [
+    `Review task settled as ${outcome} under claim epoch ${claim.epoch}; reopening or unblocking it starts a new execution budget.`,
+    "",
+    fenced("review-settled", { outcome, attemptId, claimEpoch: claim.epoch }),
+  ].join("\n");
 }
 
 /** The question a person must answer before the review can go on, with the attempt's evidence. */

@@ -265,6 +265,55 @@ describe("bounds survive recovery", () => {
     return calls[0]?.input.attemptId;
   }
 
+  it("keeps a spent budget when the claim ends before the task could be failed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    const spent = recordingAnalysis(board.bridge, async () => {
+      throw new Error("provider answered 502");
+    });
+    board.intercept(({ method, path }) => {
+      if (method !== "POST" || path !== `/tasks/${id}/fail`) return undefined;
+      board.intercept(null);
+      // The INCOMPLETE evidence is on the task; the process stalls past its lease before failing.
+      vi.setSystemTime(Date.now() + 6 * 60_000);
+      return undefined;
+    });
+    const worker = start(spent.analysis, { transientRetries: 1, scanIntervalMs: 3_600_000 });
+    expect((await worker.consider(id)).outcome).toBe("claim-lost");
+    expect((await taskOf(id))?.state).not.toBe("failed");
+
+    // The task was never failed, so its budget is still spent, not reset by the evidence: the
+    // next claim fails it without reviewing again.
+    await worker.discover();
+    const task = await settled(id, "failed");
+    expect(task?.epoch).toBe(2);
+    expect(spent.calls).toHaveLength(2);
+    expect(task?.reason).toMatch(/2 attempts/);
+  });
+
+  it("re-establishes ownership before recording an attempt's end", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis } = recordingAnalysis(board.bridge, async () => {
+      // The lease runs out and another process holds the task before this attempt ends.
+      board.intercept(({ method, path }) =>
+        method === "POST" && path === `/tasks/${id}/renew`
+          ? Response.json(
+              { error: { code: "claim_lost", message: "this claim is over" } },
+              { status: 409 },
+            )
+          : undefined,
+      );
+      throw new Error("provider answered 502");
+    });
+    const outcome = await start(analysis, { scanIntervalMs: 3_600_000 }).consider(id);
+
+    expect(outcome.outcome).toBe("claim-lost");
+    const ended = (await reviewerReplies(id)).filter((reply) =>
+      reply.text.includes("```review-attempt-ended"),
+    );
+    expect(ended).toHaveLength(0);
+  });
+
   it("continues the retry count of earlier processes instead of resetting it", async () => {
     const { id } = await admitReviewTask(board.bridge);
     const interrupted = [
