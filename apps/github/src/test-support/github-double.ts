@@ -1,0 +1,170 @@
+import { generateKeyPairSync, randomBytes, verify } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+
+/**
+ * A deterministic stand-in for the GitHub REST API at its HTTP boundary. It checks App JWTs
+ * with the App's public key, mints installation tokens only for repositories an installation
+ * was granted, and serves pull requests only to tokens scoped to their repository.
+ */
+export interface PullRequestFixture {
+  owner: string;
+  repo: string;
+  repositoryId: number;
+  number: number;
+  state?: "open" | "closed";
+  draft?: boolean;
+  headSha: string;
+  headRef?: string;
+  /** Contributor fork; omit for a same-repository branch. */
+  fork?: { fullName: string; id: number };
+  baseSha: string;
+  baseRef?: string;
+  body?: string | null;
+}
+
+export interface RecordedCall {
+  method: string;
+  path: string;
+  body?: unknown;
+}
+
+export interface GitHubDouble {
+  url: string;
+  appId: string;
+  privateKey: string;
+  calls: RecordedCall[];
+  /** Grants an installation access to repositories, as selecting them in the App's settings does. */
+  install(installationId: number, repositoryIds: number[]): void;
+  addPullRequest(pr: PullRequestFixture): void;
+  /** Every request answers this status until cleared, as during a GitHub outage. */
+  outage: number | null;
+  /** Tokens the double minted, so tests can prove none leaked. */
+  mintedTokens: string[];
+  close(): Promise<void>;
+}
+
+export async function startGitHubDouble(): Promise<GitHubDouble> {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const appId = "424242";
+  const installations = new Map<number, Set<number>>();
+  const pulls = new Map<string, PullRequestFixture>();
+  const tokens = new Map<string, { installationId: number; repositoryIds: Set<number> }>();
+  const calls: RecordedCall[] = [];
+  const mintedTokens: string[] = [];
+
+  const double: GitHubDouble = {
+    url: "",
+    appId,
+    privateKey: privateKey.export({ type: "pkcs1", format: "pem" }).toString(),
+    calls,
+    mintedTokens,
+    outage: null,
+    install(installationId, repositoryIds) {
+      installations.set(installationId, new Set(repositoryIds));
+    },
+    addPullRequest(pr) {
+      pulls.set(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase(), pr);
+    },
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+
+  function appJwtValid(authorization: string | undefined): boolean {
+    const token = authorization?.match(/^Bearer (.+)$/)?.[1];
+    const [header, payload, signature] = token?.split(".") ?? [];
+    if (!header || !payload || !signature) return false;
+    const alg = JSON.parse(Buffer.from(header, "base64url").toString()).alg;
+    const signed = verify(
+      "RSA-SHA256",
+      Buffer.from(`${header}.${payload}`),
+      publicKey,
+      Buffer.from(signature, "base64url"),
+    );
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+    const now = Math.floor(Date.now() / 1000);
+    return (
+      alg === "RS256" &&
+      signed &&
+      claims.iss === appId &&
+      claims.iat <= now &&
+      claims.exp > now &&
+      claims.exp - claims.iat <= 600
+    );
+  }
+
+  function send(res: ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const text = Buffer.concat(chunks).toString();
+    const body = text ? JSON.parse(text) : undefined;
+    const path = new URL(req.url ?? "/", "http://github.test").pathname;
+    calls.push({ method: req.method ?? "GET", path, ...(body === undefined ? {} : { body }) });
+    if (double.outage !== null) return send(res, double.outage, { message: "Service unavailable" });
+
+    const tokenRoute = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
+    if (req.method === "POST" && tokenRoute) {
+      if (!appJwtValid(req.headers.authorization)) {
+        return send(res, 401, { message: "A JSON web token could not be decoded" });
+      }
+      const installationId = Number(tokenRoute[1]);
+      const granted = installations.get(installationId);
+      if (!granted) return send(res, 404, { message: "Not Found" });
+      const requested: number[] = body?.repository_ids ?? [...granted];
+      if (requested.some((id) => !granted.has(id))) {
+        return send(res, 422, { message: "There is at least one repository that does not exist" });
+      }
+      const token = `ghs_${randomBytes(18).toString("hex")}`;
+      tokens.set(token, { installationId, repositoryIds: new Set(requested) });
+      mintedTokens.push(token);
+      return send(res, 201, {
+        token,
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        permissions: body?.permissions ?? {},
+        repository_selection: "selected",
+      });
+    }
+
+    const pullRoute = path.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/);
+    if (req.method === "GET" && pullRoute) {
+      const [, owner = "", repo = "", number = ""] = pullRoute;
+      const pr = pulls.get(`${owner}/${repo}#${number}`.toLowerCase());
+      const grant = tokens.get(req.headers.authorization?.replace(/^(token|Bearer) /, "") ?? "");
+      if (!grant) return send(res, 401, { message: "Bad credentials" });
+      if (!pr || !grant.repositoryIds.has(pr.repositoryId)) {
+        return send(res, 404, { message: "Not Found" });
+      }
+      const baseFullName = `${pr.owner}/${pr.repo}`;
+      const headRepo = pr.fork
+        ? { id: pr.fork.id, full_name: pr.fork.fullName, fork: true }
+        : { id: pr.repositoryId, full_name: baseFullName, fork: false };
+      return send(res, 200, {
+        number: pr.number,
+        node_id: `PR_${pr.repositoryId}_${pr.number}`,
+        html_url: `https://github.com/${baseFullName}/pull/${pr.number}`,
+        state: pr.state ?? "open",
+        draft: pr.draft ?? false,
+        merged: false,
+        body: pr.body ?? null,
+        head: { sha: pr.headSha, ref: pr.headRef ?? "feature", repo: headRepo },
+        base: {
+          sha: pr.baseSha,
+          ref: pr.baseRef ?? "main",
+          repo: { id: pr.repositoryId, full_name: baseFullName, fork: false },
+        },
+      });
+    }
+    send(res, 404, { message: "Not Found" });
+  }
+
+  const server: Server = createServer((req, res) => {
+    handle(req, res).catch((error: unknown) => send(res, 500, { message: String(error) }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  double.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return double;
+}

@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import {
+  formatReviewTaskText,
+  parseReviewTaskText,
+  REVIEW_REQUEST_SCHEMA,
+  type ReviewRequest,
+} from "./review-request.ts";
+
+const HEAD = "1".repeat(40);
+const request: ReviewRequest = {
+  schema: REVIEW_REQUEST_SCHEMA,
+  requestId: `github:1:pr:2:head:${HEAD}:automatic`,
+  trigger: { kind: "automatic" },
+  source: {
+    kind: "github-webhook",
+    event: "pull_request",
+    action: "opened",
+    deliveryId: "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+    installationId: 3,
+    receivedAt: "2026-11-23T10:00:00.000Z",
+  },
+  repository: { id: 1, fullName: "acme/web", url: "https://github.com/acme/web" },
+  pullRequest: {
+    number: 2,
+    url: "https://github.com/acme/web/pull/2",
+    head: { sha: HEAD, ref: "feature", repositoryFullName: "contributor/web" },
+    base: { sha: "2".repeat(40), ref: "main" },
+    fromFork: true,
+    checkoutRef: "refs/pull/2/head",
+  },
+  requirements: [{ kind: "link", url: "https://docs.acme.dev/spec.md" }],
+};
+
+describe("review request exchanged through a review task", () => {
+  it("reads back exactly what the bridge wrote", () => {
+    const text = formatReviewTaskText(request);
+
+    expect(text.split("\n")[0]).toBe(
+      "Review acme/web#2 at 111111111111 (automatic, pull_request.opened)",
+    );
+    expect(parseReviewTaskText(text)).toEqual(request);
+  });
+
+  it("refuses a task whose text has no request", () => {
+    expect(() => parseReviewTaskText("Review acme/web#2 please")).toThrow(/no review request/);
+  });
+
+  it.each([
+    ["an extra field such as a token", { ...request, token: "ghs_x" }],
+    [
+      "an abbreviated head SHA",
+      {
+        ...request,
+        pullRequest: {
+          ...request.pullRequest,
+          head: { ...request.pullRequest.head, sha: "abc123" },
+        },
+      },
+    ],
+    [
+      "a non-HTTP requirement link",
+      { ...request, requirements: [{ kind: "link", url: "file:///etc/passwd" }] },
+    ],
+    ["an unknown schema version", { ...request, schema: "access-guild.review-request/v0" }],
+  ])("refuses a request with %s", (_label, invalid) => {
+    const text = `Review\n\n\`\`\`review-request\n${JSON.stringify(invalid)}\n\`\`\``;
+
+    expect(() => parseReviewTaskText(text)).toThrow();
+  });
+});
