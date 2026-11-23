@@ -9,6 +9,16 @@ import {
 } from "@access-guild/contracts/review-report";
 import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
 import { ZodError } from "zod";
+import {
+  type AttemptRun,
+  attemptEnd,
+  attemptRecord,
+  type Binding,
+  type Budget,
+  blockedEvidence,
+  incompleteEvidence,
+  readJob,
+} from "./review-job.ts";
 
 /** What review analysis gets: a verified request, under a claim the runtime holds. */
 export interface ReviewAnalysisInput {
@@ -16,8 +26,13 @@ export interface ReviewAnalysisInput {
   taskId: string;
   /** This review attempt; tag every Eve session of the attempt with it. */
   attemptId: string;
-  /** Aborted when the claim is lost or the worker stops: stop reasoning, nothing will be accepted. */
+  /**
+   * Aborted when the claim is lost, the job's deadline passes or the worker stops: stop
+   * reasoning, nothing will be accepted.
+   */
   signal: AbortSignal;
+  /** Records an Eve session as soon as it starts, so evidence names it however the attempt ends. */
+  recordSession(sessionId: string): void;
 }
 
 /** The report analysis produces; the runtime binds it to the task, attempt and snapshot. */
@@ -25,9 +40,26 @@ export type ReviewAnalysisResult = Omit<ReviewReport, "schema" | "binding">;
 
 /**
  * The analysis seam: review reasoning over one pinned PR snapshot. It never touches Board; the
- * lifecycle around it claims, renews, validates, stores and completes.
+ * lifecycle around it claims, renews, bounds, validates, stores and completes. Anything it throws
+ * is a transient failure that a fresh attempt may retry, except a {@link ReviewAnalysisError}.
  */
 export type ReviewAnalysis = (input: ReviewAnalysisInput) => Promise<ReviewAnalysisResult>;
+
+/**
+ * An analysis outcome no retry can fix. `auth`/`config`: the operator must log in or bootstrap
+ * (the message says which credential or setting, never its value). `needs-input`: a person must
+ * answer the message's question before the review can go on; an unavailable optional
+ * specification is not one, it makes a general review.
+ */
+export class ReviewAnalysisError extends Error {
+  readonly kind: "auth" | "config" | "needs-input";
+
+  constructor(kind: "auth" | "config" | "needs-input", message: string) {
+    super(message);
+    this.name = "ReviewAnalysisError";
+    this.kind = kind;
+  }
+}
 
 export interface ReviewWorkerOptions {
   /** The reviewer's Board handle, acting as its profile. */
@@ -47,12 +79,19 @@ export interface ReviewWorkerOptions {
   scanIntervalMs?: number;
   /** Renewal period; by default a third of the lease Board actually granted. */
   renewIntervalMs?: number;
+  /** A task's active-job budget across all its attempts, from the first one's start. */
+  deadlineMs?: number;
+  /** Fresh attempts after the first, within the same budget. */
+  transientRetries?: number;
+  /** Pause before a retry, inside the budget. */
+  retryDelayMs?: number;
   log?: (line: string) => void;
 }
 
 export type Consideration =
   | { outcome: "completed"; attemptId: string }
   | { outcome: "failed"; reason: string }
+  | { outcome: "blocked"; question: string }
   | { outcome: "denied"; reason: string }
   | { outcome: "skipped"; reason: string }
   | { outcome: "claim-lost"; attemptId: string; reason: string };
@@ -68,7 +107,12 @@ export interface ReviewWorker {
 
 const DEFAULT_LEASE_SECONDS = 300;
 const DEFAULT_SCAN_INTERVAL_MS = 60_000;
+const DEFAULT_DEADLINE_MS = 20 * 60_000;
+const DEFAULT_TRANSIENT_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 10_000;
 const LISTENER_RETRY_MS = 5_000;
+/** Board keeps a task's failure, cancel or hold reason up to 1,000 characters. */
+const REASON_MAX = 1_000;
 
 const errorText = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).slice(0, 300);
@@ -84,20 +128,21 @@ function issues(error: unknown): string {
   return errorText(error);
 }
 
-type Binding = ReviewReport["binding"];
+/** Why the runtime stopped an attempt: enforced by code, whatever the model is doing. */
+class AttemptStopped extends Error {
+  readonly why: "claim-lost" | "deadline" | "stopping";
 
-/** The attempt's record in the task thread: what is being reviewed, under which claim. */
-function attemptRecord(binding: Binding, claim: ClaimedTask): string {
-  const { repository, pullRequest } = binding;
-  const record = { ...binding, claimEpoch: claim.epoch, leaseUntil: claim.until };
-  return [
-    `Review attempt ${binding.attemptId} started for ${repository.fullName}#${pullRequest.number} at ${pullRequest.headSha} (claim epoch ${claim.epoch}, lease until ${claim.until}).`,
-    "",
-    "```review-attempt",
-    JSON.stringify(record, null, 2),
-    "```",
-  ].join("\n");
+  constructor(why: "claim-lost" | "deadline" | "stopping", message: string) {
+    super(message);
+    this.name = "AttemptStopped";
+    this.why = why;
+  }
 }
+
+const stopOf = (signal: AbortSignal) =>
+  signal.reason instanceof AttemptStopped
+    ? signal.reason
+    : new AttemptStopped("stopping", errorText(signal.reason));
 
 /** The readable summary beside the full report attachment. */
 function reportSummary(report: ReviewReport): string {
@@ -134,18 +179,37 @@ function untrusted(task: MessageView, channel: string, trustedProducer: string):
   return null;
 }
 
+/** Waits `ms`, or less when `signal` aborts first. */
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    signal.addEventListener("abort", done, { once: true });
+  });
+
 /**
  * The reviewer's deterministic Board lifecycle, inside the Eve application: it discovers ready
  * review tasks (at start, periodically and when the outbound event feed reports one), verifies
  * channel and producer before claiming, works one task at a time under a renewed lease, runs
  * analysis only after the claim, then accepts a validated report on the task and completes it.
- * A lost claim aborts analysis and nothing is accepted. Idle waiting makes no model calls.
+ * Execution is bounded: one job budget per task across its attempts, a fixed number of transient
+ * retries, and immediate stops for auth/config failures and questions for a person. A lost
+ * claim aborts analysis and nothing is accepted. Idle waiting makes no model calls.
  */
 export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   const { board, channel, trustedProducer, analysis } = options;
   const leaseSeconds = options.leaseSeconds ?? DEFAULT_LEASE_SECONDS;
+  const deadlineMs = options.deadlineMs ?? DEFAULT_DEADLINE_MS;
+  const maxAttempts = 1 + (options.transientRetries ?? DEFAULT_TRANSIENT_RETRIES);
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   const log = options.log ?? ((line: string) => console.log(`[board-worker] ${line}`));
   const stopping = new AbortController();
+  /** Set when an auth/config failure means no further work can succeed until the operator acts. */
+  let halted: string | null = null;
   /** Aborts the active attempt's analysis on shutdown. */
   let active: { abort: AbortController; claim: ClaimedTask } | null = null;
   let queue: Promise<unknown> = Promise.resolve();
@@ -160,6 +224,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   }
 
   async function work(taskId: string): Promise<Consideration> {
+    if (halted) return { outcome: "skipped", reason: `worker halted: ${halted}` };
     if (stopping.signal.aborted) return { outcome: "skipped", reason: "worker stopping" };
     const { message: root } = await board.thread(taskId, { limit: 1 });
     const why = untrusted(root, channel, trustedProducer);
@@ -168,7 +233,10 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       denied.add(taskId);
       return { outcome: "denied", reason: why };
     }
-    if (root.task?.state !== "ready") {
+    // A claim whose lease ran out is over: the task is claimable although its label says claimed.
+    const lapsed =
+      root.task?.state === "claimed" && Date.parse(root.task.claim?.until ?? "") <= Date.now();
+    if (root.task?.state !== "ready" && !lapsed) {
       return { outcome: "skipped", reason: `task is ${root.task?.state}` };
     }
     let request: ReviewRequest | null = null;
@@ -184,6 +252,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       claim = await board.tasks.claim(taskId, { lease: leaseSeconds });
     } catch (error) {
       if (error instanceof BoardError && error.status === 409) {
+        log(`task ${taskId} not claimed: ${error.code}`);
         return { outcome: "skipped", reason: error.code };
       }
       throw error;
@@ -200,70 +269,68 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       log(`task ${taskId} failed: ${reason}`);
       return { outcome: "failed", reason };
     }
-    return attempt(claim, request);
+    return execute(claim, request);
   }
 
   /**
-   * Keeps the claim's lease while the attempt runs, renewing a third of the way through each
-   * granted lease (never assuming more than Board granted). A lost claim, or a lease that ran out
-   * because renewals kept failing, aborts the attempt.
+   * Keeps the claim while its job runs: renews a third of the way through each granted lease
+   * (never assuming more than Board granted) and enforces the job's deadline. A lost claim, a
+   * lease that ran out because renewals kept failing, or the deadline aborts the returned signal.
    */
-  function keepLease(claim: ClaimedTask, abort: AbortController): () => void {
+  function keepClaim(claim: ClaimedTask, deadlineAt: number) {
+    const abort = new AbortController();
     let until = Date.parse(claim.until);
+    const renewEvery = () =>
+      options.renewIntervalMs ?? Math.max(Math.max(until - Date.now(), 0) / 3, 1_000);
+    let renewAt = Date.now() + renewEvery();
     let timer: NodeJS.Timeout | undefined;
-    const lose = (reason: string) => {
-      log(`task ${claim.task.id} claim lost while working: ${reason}; stopping the attempt`);
-      abort.abort(new Error(`claim lost: ${reason}`));
+    const end = (stop: AttemptStopped) => {
+      if (abort.signal.aborted) return;
+      log(`task ${claim.task.id} ${stop.message}; stopping the attempt`);
+      abort.abort(stop);
+    };
+    const tick = async () => {
+      if (abort.signal.aborted) return;
+      if (Date.now() >= deadlineAt) {
+        return end(new AttemptStopped("deadline", "job deadline passed"));
+      }
+      if (Date.now() >= renewAt) {
+        try {
+          // Board answers the lease it granted, which may be shorter than asked.
+          until = Date.parse((await claim.renew(leaseSeconds)).until);
+          log(
+            `task ${claim.task.id} lease renewed while working (until ${new Date(until).toISOString()})`,
+          );
+        } catch (error) {
+          if (error instanceof BoardError && error.code === "claim_lost") {
+            return end(new AttemptStopped("claim-lost", `claim lost: ${error.message}`));
+          }
+          if (Date.now() >= until) {
+            return end(
+              new AttemptStopped("claim-lost", "claim lost: lease expired while renewal failed"),
+            );
+          }
+          log(`task ${claim.task.id} renewal failed, retrying: ${errorText(error)}`);
+        }
+        renewAt = Date.now() + renewEvery();
+      }
+      schedule();
     };
     const schedule = () => {
-      const granted = Math.max(until - Date.now(), 0);
-      timer = setTimeout(renew, options.renewIntervalMs ?? Math.max(granted / 3, 1_000));
-    };
-    const renew = async () => {
       if (abort.signal.aborted) return;
-      try {
-        // Board answers the lease it granted, which may be shorter than asked.
-        until = Date.parse((await claim.renew(leaseSeconds)).until);
-      } catch (error) {
-        if (error instanceof BoardError && error.code === "claim_lost") return lose(error.message);
-        if (Date.now() >= until) return lose("lease expired while renewal failed");
-        log(`task ${claim.task.id} renewal failed, retrying: ${errorText(error)}`);
-      }
-      if (!abort.signal.aborted) schedule();
+      const next = Math.min(renewAt, deadlineAt) - Date.now();
+      timer = setTimeout(tick, Math.max(next, 0));
     };
     schedule();
-    return () => clearTimeout(timer);
+    return { abort, stop: () => clearTimeout(timer) };
   }
 
-  async function attempt(claim: ClaimedTask, request: ReviewRequest): Promise<Consideration> {
+  /** Runs the task's job under the claim: attempts within its budget, then one settlement. */
+  async function execute(claim: ClaimedTask, request: ReviewRequest): Promise<Consideration> {
     const taskId = claim.task.id;
-    const attemptId = `review-${taskId}-e${claim.epoch}`;
-    const abort = new AbortController();
-    active = { abort, claim };
-    const stopRenewing = keepLease(claim, abort);
-    const lost = (): Consideration => {
-      const reason = errorText(abort.signal.reason);
-      log(`task ${taskId} ${attemptId} stopped (${reason}); nothing accepted`);
-      return { outcome: "claim-lost", attemptId, reason };
-    };
-    /** A Board write as the claim's owner; a lost claim aborts the attempt and answers null. */
-    const asOwner = async <T>(write: () => Promise<T>): Promise<T | null> => {
-      try {
-        return await write();
-      } catch (error) {
-        if (!(error instanceof BoardError && error.code === "claim_lost")) throw error;
-        abort.abort(new Error(`claim lost: ${error.message}`));
-        return null;
-      }
-    };
-    const failAttempt = async (reason: string): Promise<Consideration> => {
-      if (!(await asOwner(() => claim.fail(reason.slice(0, 500))))) return lost();
-      log(`task ${taskId} failed: ${reason}`);
-      return { outcome: "failed", reason };
-    };
-    const binding = {
+    const actor = claim.task.task?.claim?.actor ?? "";
+    const task = {
       taskId,
-      attemptId,
       requestId: request.requestId,
       repository: { id: request.repository.id, fullName: request.repository.fullName },
       pullRequest: {
@@ -272,63 +339,220 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         baseSha: request.pullRequest.base.sha,
       },
     };
-    log(`task ${taskId} claimed (epoch ${claim.epoch}, lease until ${claim.until}); ${attemptId}`);
-    try {
-      await board.reply(taskId, { text: attemptRecord(binding, claim), noSync: true });
+    log(`task ${taskId} claimed (epoch ${claim.epoch}, lease until ${claim.until})`);
+    // Elapsed time and retries carry over from earlier attempts on Board, by any process.
+    const job = await readJob(board, taskId, actor);
+    const jobStartedAt = job.startedAt ?? Date.now();
+    const deadlineAt = jobStartedAt + deadlineMs;
+    const budget: Budget = {
+      jobStartedAt: new Date(jobStartedAt).toISOString(),
+      deadlineAt: new Date(deadlineAt).toISOString(),
+      maxAttempts,
+    };
+    const attempts = job.attempts;
+    const kept = keepClaim(claim, deadlineAt);
+    const { signal } = kept.abort;
+    active = { abort: kept.abort, claim };
 
-      let result: ReviewAnalysisResult;
+    const lost = (attemptId: string): Consideration => {
+      const reason = errorText(signal.reason);
+      log(`task ${taskId} ${attemptId} stopped (${reason}); nothing accepted`);
+      return { outcome: "claim-lost", attemptId, reason };
+    };
+    /** A Board write as the claim's owner; a lost claim aborts the job and answers null. */
+    const asOwner = async <T>(write: () => Promise<T>): Promise<T | null> => {
       try {
-        result = await analysis({ request, taskId, attemptId, signal: abort.signal });
+        return await write();
       } catch (error) {
-        if (abort.signal.aborted) return lost();
-        return failAttempt(`review analysis could not finish: ${errorText(error)}`);
+        if (!(error instanceof BoardError && error.code === "claim_lost")) throw error;
+        kept.abort.abort(new AttemptStopped("claim-lost", `claim lost: ${error.message}`));
+        return null;
       }
-      if (abort.signal.aborted) return lost();
-
-      let report: ReviewReport;
-      try {
-        report = parseReviewReport({ schema: REVIEW_REPORT_SCHEMA, binding, ...result });
-      } catch (error) {
-        return failAttempt(`review analysis produced an invalid report: ${issues(error)}`);
-      }
-
-      // Establish ownership again right before storing output: a stale owner stores nothing.
-      const owned = await asOwner(() => claim.renew(leaseSeconds));
-      if (!owned) return lost();
-      log(`task ${taskId} lease renewed before storing the report (until ${owned.until})`);
-      const bytes = new TextEncoder().encode(`${JSON.stringify(report, null, 2)}\n`);
-      const file = await board.upload({
-        data: bytes,
-        name: "review-report.json",
-        type: "application/json",
-      });
-      const reply = await board.reply(taskId, {
-        text: reportSummary(report),
-        attachments: [file],
+    };
+    /** Settles an unfinished job as failed, with INCOMPLETE evidence on the task. */
+    const exhaust = async (cause: string, reason: string): Promise<Consideration> => {
+      const at = attempts.at(-1)?.attemptId ?? `review-${taskId}`;
+      // Establish ownership before writing evidence: a stale owner leaves nothing behind.
+      if (!(await asOwner(() => claim.renew(leaseSeconds)))) return lost(at);
+      await board.reply(taskId, {
+        text: incompleteEvidence(task, reason, cause, budget, attempts),
         noSync: true,
       });
-      // Completion under the claim accepts exactly this report; without it the reply is inert.
-      const completed = await asOwner(() =>
-        claim.complete(
-          formatReviewResult({
-            schema: REVIEW_RESULT_SCHEMA,
-            attemptId,
-            verdict: report.verdict,
-            report: {
-              message: reply.id,
-              attachment: file.id,
-              sha256: createHash("sha256").update(bytes).digest("hex"),
+      if (!(await asOwner(() => claim.fail(reason.slice(0, REASON_MAX))))) return lost(at);
+      log(`task ${taskId} failed: ${reason}`);
+      return { outcome: "failed", reason };
+    };
+
+    try {
+      for (;;) {
+        const previous = attempts.at(-1);
+        if (signal.aborted && stopOf(signal).why !== "deadline") {
+          return lost(previous?.attemptId ?? `review-${taskId}`);
+        }
+        if (signal.aborted || Date.now() >= deadlineAt) {
+          return exhaust(
+            "deadline",
+            `job deadline of ${deadlineMs / 60_000} minutes passed after ${attempts.length} attempt(s); review INCOMPLETE`,
+          );
+        }
+        if (attempts.length >= maxAttempts) {
+          return exhaust(
+            "retries",
+            `${attempts.length} attempts did not finish (${maxAttempts - 1} transient retries allowed); last: ${previous?.cause ?? previous?.outcome}; review INCOMPLETE`,
+          );
+        }
+        const run: AttemptRun = {
+          attemptId: `review-${taskId}-e${claim.epoch}-a${attempts.length + 1}`,
+          attempt: attempts.length + 1,
+          startedAt: new Date().toISOString(),
+          outcome: "interrupted",
+          cause: null,
+          sessions: [],
+        };
+        attempts.push(run);
+        const binding: Binding = { ...task, attemptId: run.attemptId };
+        await board.reply(taskId, {
+          text: attemptRecord(binding, run, budget, claim),
+          noSync: true,
+        });
+        log(`task ${taskId} ${run.attemptId} started (attempt ${run.attempt} of ${maxAttempts})`);
+
+        let result: ReviewAnalysisResult | null = null;
+        try {
+          result = await analysis({
+            request,
+            taskId,
+            attemptId: run.attemptId,
+            signal,
+            recordSession: (sessionId) => {
+              if (!run.sessions.includes(sessionId)) run.sessions.push(sessionId);
             },
-          }),
-        ),
-      );
-      if (!completed) return lost();
-      log(`task ${taskId} completed with report ${reply.id} (${report.verdict})`);
-      return { outcome: "completed", attemptId };
+          });
+        } catch (error) {
+          if (!signal.aborted) {
+            if (error instanceof ReviewAnalysisError && error.kind === "needs-input") {
+              run.outcome = "needs-input";
+              run.cause = error.message.slice(0, 500);
+              return block(claim, binding, run.cause, attempts, asOwner, lost);
+            }
+            if (error instanceof ReviewAnalysisError) {
+              run.outcome = error.kind;
+              run.cause = errorText(error);
+              const settled = await exhaust(error.kind, `${error.kind}: ${run.cause}`);
+              if (settled.outcome === "failed") {
+                halted = `${error.kind} failure: ${run.cause}`;
+                log(
+                  `halted: ${halted}. Fix it (\`pnpm factory login\` or \`bootstrap\`) and restart the reviewer; queued tasks stay ready.`,
+                );
+              }
+              return settled;
+            }
+            run.outcome = "transient";
+            run.cause = `review analysis could not finish: ${errorText(error)}`;
+          }
+        }
+        if (signal.aborted) {
+          const stop = stopOf(signal);
+          if (stop.why !== "deadline") return lost(run.attemptId);
+          run.outcome = "deadline";
+          run.cause = "job deadline passed during the attempt";
+          continue;
+        }
+
+        let report: ReviewReport | null = null;
+        if (result) {
+          try {
+            report = parseReviewReport({ schema: REVIEW_REPORT_SCHEMA, binding, ...result });
+          } catch (error) {
+            run.outcome = "transient";
+            run.cause = `review analysis produced an invalid report: ${issues(error)}`;
+          }
+        }
+        if (!report) {
+          const retrying = attempts.length < maxAttempts && Date.now() < deadlineAt;
+          await board.reply(taskId, {
+            text: attemptEnd(run, retrying ? "Retrying in a fresh attempt." : "No retry left."),
+            noSync: true,
+          });
+          log(`task ${taskId} ${run.attemptId} ended: ${run.cause}`);
+          if (retrying && retryDelayMs > 0) await pause(retryDelayMs, signal);
+          continue;
+        }
+
+        const accepted = await accept(claim, report, asOwner);
+        if (!accepted) return lost(run.attemptId);
+        run.outcome = "completed";
+        return { outcome: "completed", attemptId: run.attemptId };
+      }
     } finally {
-      stopRenewing();
+      kept.stop();
       active = null;
     }
+  }
+
+  /** Stores the report on the task and completes it naming that report, as the claim's owner. */
+  async function accept(
+    claim: ClaimedTask,
+    report: ReviewReport,
+    asOwner: <T>(write: () => Promise<T>) => Promise<T | null>,
+  ): Promise<boolean> {
+    const taskId = claim.task.id;
+    // Establish ownership again right before storing output: a stale owner stores nothing.
+    const owned = await asOwner(() => claim.renew(leaseSeconds));
+    if (!owned) return false;
+    log(`task ${taskId} lease renewed before storing the report (until ${owned.until})`);
+    const bytes = new TextEncoder().encode(`${JSON.stringify(report, null, 2)}\n`);
+    const file = await board.upload({
+      data: bytes,
+      name: "review-report.json",
+      type: "application/json",
+    });
+    const reply = await board.reply(taskId, {
+      text: reportSummary(report),
+      attachments: [file],
+      noSync: true,
+    });
+    // Completion under the claim accepts exactly this report; without it the reply is inert.
+    const completed = await asOwner(() =>
+      claim.complete(
+        formatReviewResult({
+          schema: REVIEW_RESULT_SCHEMA,
+          attemptId: report.binding.attemptId,
+          verdict: report.verdict,
+          report: {
+            message: reply.id,
+            attachment: file.id,
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          },
+        }),
+      ),
+    );
+    if (!completed) return false;
+    log(`task ${taskId} completed with report ${reply.id} (${report.verdict})`);
+    return true;
+  }
+
+  /** Holds the task for a person with the question and the attempts' evidence; nothing is guessed. */
+  async function block(
+    claim: ClaimedTask,
+    binding: Binding,
+    question: string,
+    attempts: AttemptRun[],
+    asOwner: <T>(write: () => Promise<T>) => Promise<T | null>,
+    lost: (attemptId: string) => Consideration,
+  ): Promise<Consideration> {
+    const taskId = claim.task.id;
+    if (!(await asOwner(() => claim.renew(leaseSeconds)))) return lost(binding.attemptId);
+    await board.reply(taskId, {
+      text: blockedEvidence(binding, question, attempts),
+      noSync: true,
+    });
+    const held = await asOwner(() =>
+      claim.block(question.slice(0, REASON_MAX), { kind: "needs_input" }),
+    );
+    if (!held) return lost(binding.attemptId);
+    log(`task ${taskId} blocked for a person: ${question}`);
+    return { outcome: "blocked", question };
   }
 
   function consider(taskId: string): Promise<Consideration> {
@@ -340,7 +564,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   }
 
   async function discover(): Promise<void> {
-    if (stopping.signal.aborted) return;
+    if (stopping.signal.aborted || halted) return;
     let found: MessageView[];
     try {
       const page = await board.tasks.list({ channel, state: "ready", limit: 50 });
@@ -364,6 +588,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
           { channel, label: { "board.task": "ready" } },
           { signal: stopping.signal },
         )) {
+          if (halted) continue;
           const id = event.message?.re ?? event.message?.id;
           if (!id || pending.has(id) || event.message?.task?.state !== "ready") continue;
           pending.add(id);
@@ -393,7 +618,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       clearInterval(scan);
       const held = active;
       if (held) {
-        held.abort.abort(new Error("worker stopping"));
+        held.abort.abort(new AttemptStopped("stopping", "worker stopping"));
         await held.claim.release().catch(() => {});
       }
       await queue;

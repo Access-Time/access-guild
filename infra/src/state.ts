@@ -26,6 +26,8 @@ export interface ComposeSettings {
   BOARD_NAME?: string;
   BOARD_REVIEW_CHANNEL?: string;
   BOARD_TRUSTED_PRODUCER?: string;
+  /** A review task's active-job budget in minutes; the reviewer defaults to 20. */
+  REVIEW_JOB_DEADLINE_MINUTES?: string;
 }
 
 const BOARD_SETTINGS = [

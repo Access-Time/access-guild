@@ -4,11 +4,10 @@ import {
   parseReviewResult,
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
-import type { Board, MessageView } from "@vercel/board";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Board } from "@vercel/board";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type ReviewAnalysis,
-  type ReviewAnalysisInput,
   type ReviewAnalysisResult,
   type ReviewWorker,
   startReviewWorker,
@@ -19,76 +18,39 @@ import {
   REVIEWER_PRINCIPAL,
   startLocalBoard,
 } from "./test-support/local-board.ts";
+import { aborted, failingReview, recordingAnalysis, until } from "./test-support/worker-harness.ts";
 
 const REVIEWER_ACTOR = `${REVIEWER_PRINCIPAL}+reviewer`;
 
-const failingReview: ReviewAnalysisResult = {
-  verdict: "FAIL",
-  confidence: { score: 4, rationale: "The defect is visible in the diff." },
-  explanation: "Adds a refund path without validating the amount.",
-  coverage: { standards: "performed", spec: "unavailable" },
-  findings: [
-    {
-      axis: "standards",
-      severity: "blocking",
-      title: "Zero refund accepted",
-      detail: "A zero amount reaches the payment provider.",
-      location: { path: "src/payments.py", line: 42 },
-    },
-  ],
-  limitations: ["Static inspection only."],
-  sessions: ["ses_review_1"],
-};
-
-/** Records each analysis call and what Board said about the task at that moment. */
-function recordingAnalysis(
-  board: Board,
-  answer: (input: ReviewAnalysisInput) => Promise<ReviewAnalysisResult> = async () => failingReview,
-) {
-  const calls: { input: ReviewAnalysisInput; taskAtStart: MessageView }[] = [];
-  const analysis: ReviewAnalysis = async (input) => {
-    const { message } = await board.thread(input.taskId);
-    calls.push({ input, taskAtStart: message });
-    return answer(input);
-  };
-  return { analysis, calls };
-}
-
-async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, ms = 10_000) {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const value = await read();
-    if (done(value)) return value;
-    if (Date.now() > deadline) throw new Error(`condition not met: ${JSON.stringify(value)}`);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
-
 let board: LocalBoard;
-let worker: ReviewWorker | undefined;
+let workers: ReviewWorker[] = [];
 
 beforeEach(async () => {
   board = await startLocalBoard();
 });
 
 afterEach(async () => {
-  await worker?.stop();
-  worker = undefined;
+  vi.useRealTimers();
+  for (const worker of workers) await worker.stop();
+  workers = [];
   await board.close();
 });
 
+/** A reviewer process; `board` is another process of the same reviewer when given. */
 function start(
   analysis: ReviewAnalysis,
-  options: { scanIntervalMs?: number; renewIntervalMs?: number } = {},
+  options: { scanIntervalMs?: number; renewIntervalMs?: number; board?: Board } = {},
 ) {
-  worker = startReviewWorker({
+  const worker = startReviewWorker({
     board: board.reviewer,
     channel: "review",
     trustedProducer: board.principals.bridge,
     analysis,
-    log: () => {},
+    log: process.env.DEBUG_WORKER ? (line) => console.log(line) : () => {},
+    retryDelayMs: 0,
     ...options,
   });
+  workers.push(worker);
   return worker;
 }
 
@@ -331,6 +293,140 @@ describe("losing the claim", () => {
     await reviewer.discover();
     expect((await taskOf(id))?.state).toBe("canceled");
     expect((await reviewerReplies(id)).some((reply) => reply.attachments.length > 0)).toBe(false);
+  });
+
+  it("stops the attempt when renewals keep failing until the lease runs out, accepting nothing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async ({ signal }) => {
+      await aborted(signal);
+      // A model that keeps going regardless: its output must still not be accepted.
+      return failingReview;
+    });
+    start(analysis, { renewIntervalMs: 50, scanIntervalMs: 100 });
+    await until(
+      async () => calls.length,
+      (count) => count === 1,
+    );
+    let renewals = 0;
+    board.intercept(({ path }) => {
+      if (!path.endsWith("/renew")) return undefined;
+      renewals += 1;
+      return new Response("Board unavailable", { status: 503 });
+    });
+    await until(
+      async () => renewals,
+      (count) => count >= 2,
+    );
+    expect(calls[0]?.input.signal.aborted).toBe(false);
+
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    const reason = await aborted(calls[0]?.input.signal as AbortSignal);
+    board.intercept(null);
+    // Once its attempt stopped, the process may claim the task again only as a new attempt.
+    await until(
+      async () => calls.length,
+      (count) => count === 2,
+    );
+
+    expect(String(reason)).toMatch(/lease/);
+    expect(calls[1]?.input.attemptId).not.toBe(calls[0]?.input.attemptId);
+    const task = await taskOf(id);
+    expect(task?.result).toBeNull();
+    expect((await reviewerReplies(id)).some((reply) => reply.attachments.length > 0)).toBe(false);
+  });
+
+  it("leaves a report stored just before a takeover inert: the new owner's completion names its own", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    const stale = recordingAnalysis(board.bridge);
+    const other = board.reviewerProcess();
+    let takenOver: number | undefined;
+    board.intercept(async ({ path }) => {
+      if (!path.endsWith(`/tasks/${id}/complete`)) return undefined;
+      // Between storing its report and completing, the process stalls past its lease.
+      board.intercept(null);
+      vi.setSystemTime(Date.now() + 6 * 60_000);
+      takenOver = (await other.tasks.claim(id, { lease: 300 })).epoch;
+      return undefined;
+    });
+    const staleWorker = start(stale.analysis, { scanIntervalMs: 3_600_000 });
+    const outcome = await staleWorker.consider(id);
+
+    expect(outcome.outcome).toBe("claim-lost");
+    expect(takenOver).toBe(2);
+    const storedByStale = (await reviewerReplies(id)).filter((r) => r.attachments.length > 0);
+    expect(storedByStale).toHaveLength(1);
+    expect((await taskOf(id))?.result).toBeNull();
+
+    // Both processes end; the new owner's lease runs out, and a fresh attempt completes the task.
+    await staleWorker.stop();
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    const fresh = recordingAnalysis(board.bridge);
+    start(fresh.analysis, { board: board.reviewerProcess() });
+    const task = await until(
+      () => taskOf(id),
+      (state) => state?.state === "completed",
+    );
+    const result = parseReviewResult(task?.result ?? "");
+    expect(result.attemptId).toBe(fresh.calls[0]?.input.attemptId);
+    expect(result.report.message).not.toBe(storedByStale[0]?.id);
+  });
+
+  it("gives racing reviewer processes one owner: one attempt reasons, one report is accepted", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    const racers = [board.reviewer, board.reviewerProcess(), board.reviewerProcess()].map(
+      (handle) => start(analysis, { board: handle, scanIntervalMs: 3_600_000 }),
+    );
+    const outcomes = await Promise.all(racers.map((racer) => racer.consider(id)));
+
+    expect(outcomes.filter((outcome) => outcome.outcome === "completed")).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    const task = await taskOf(id);
+    expect(task?.state).toBe("completed");
+    const result = parseReviewResult(task?.result ?? "");
+    expect(result.attemptId).toBe(calls[0]?.input.attemptId);
+    const stored = (await reviewerReplies(id)).filter((reply) => reply.attachments.length > 0);
+    expect(stored.map((reply) => reply.id)).toEqual([result.report.message]);
+  });
+
+  it("lets another process take over once the lease ran out; the stale one cannot accept or overwrite", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    let finishStale: () => void = () => {};
+    const stale = recordingAnalysis(board.bridge, async () => {
+      // A stalled process: no renewal runs, and its model output only arrives after takeover.
+      await new Promise<void>((resolve) => (finishStale = resolve));
+      return failingReview;
+    });
+    const staleWorker = start(stale.analysis, { renewIntervalMs: 3_600_000 });
+    await until(
+      async () => stale.calls.length,
+      (count) => count === 1,
+    );
+
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    const passing: ReviewAnalysisResult = { ...failingReview, verdict: "PASS", findings: [] };
+    const taker = recordingAnalysis(board.bridge, async () => passing);
+    start(taker.analysis, { board: board.reviewerProcess() });
+    const completed = await until(
+      () => taskOf(id),
+      (state) => state?.state === "completed",
+    );
+    finishStale();
+    await staleWorker.discover();
+
+    const after = await taskOf(id);
+    expect(after?.state).toBe("completed");
+    expect(after?.result).toBe(completed?.result);
+    const result = parseReviewResult(after?.result ?? "");
+    expect(result.attemptId).toBe(taker.calls[0]?.input.attemptId);
+    expect(result.attemptId).not.toBe(stale.calls[0]?.input.attemptId);
+    expect(result.verdict).toBe("PASS");
+    const stored = (await reviewerReplies(id)).filter((reply) => reply.attachments.length > 0);
+    expect(stored.map((reply) => reply.id)).toEqual([result.report.message]);
+    expect(stale.calls[0]?.input.signal.aborted).toBe(true);
   });
 
   it("does not accept a report finished after the claim was lost", async () => {

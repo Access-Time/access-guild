@@ -56,6 +56,8 @@ services:
       BOARD_REVIEW_CHANNEL: ${BOARD_REVIEW_CHANNEL:-}
       BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
       BOARD_TOKEN_FILE: /run/secrets/reviewer_board_token
+      # Active-job budget per review task, across its attempts and transient retries.
+      REVIEW_JOB_DEADLINE_MINUTES: ${REVIEW_JOB_DEADLINE_MINUTES:-20}
     secrets: [reviewer_proxy_key, reviewer_eve_key, reviewer_board_token]
     volumes:
       - reviewer-data:/app/agents/reviewer/.eve/.workflow-data

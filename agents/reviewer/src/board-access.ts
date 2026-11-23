@@ -15,7 +15,11 @@ export interface BoardSettings {
   /** The profile the reviewer writes as: attribution, not a separate credential. */
   profile: string;
   tokenFile: string;
+  /** A review task's active-job budget across its attempts (`REVIEW_JOB_DEADLINE_MINUTES`). */
+  jobDeadlineMs: number;
 }
+
+const DEFAULT_JOB_DEADLINE_MINUTES = 20;
 
 /** A principal or actor ID (`<where>:<who>`, optionally `+<profile>`), never a bare handle. */
 const PRINCIPAL_OR_ACTOR = /^[a-z]+:[^\s+]+(\+[A-Za-z][A-Za-z0-9-]{0,31})?$/;
@@ -45,6 +49,12 @@ export function boardSettings(env: NodeJS.ProcessEnv = process.env): BoardSettin
       `BOARD_TRUSTED_PRODUCER must be a principal or actor ID such as vercel:project:<id>:production, not a handle (got "${trustedProducer}").`,
     );
   }
+  const deadline = value("REVIEW_JOB_DEADLINE_MINUTES") ?? String(DEFAULT_JOB_DEADLINE_MINUTES);
+  if (!/^\d+$/.test(deadline) || Number(deadline) < 1) {
+    throw new Error(
+      `REVIEW_JOB_DEADLINE_MINUTES must be a whole number of minutes, at least 1 (got "${deadline}").`,
+    );
+  }
   const name = value("BOARD_NAME");
   return {
     team,
@@ -53,6 +63,7 @@ export function boardSettings(env: NodeJS.ProcessEnv = process.env): BoardSettin
     trustedProducer,
     profile: value("BOARD_PROFILE") ?? DEFAULT_PROFILE,
     tokenFile: value("BOARD_TOKEN_FILE") ?? DEFAULT_SECRET_FILES.boardToken,
+    jobDeadlineMs: Number(deadline) * 60_000,
   };
 }
 

@@ -22,6 +22,8 @@ const REVIEWER_TOKEN = "reviewer-board-token-for-tests";
 export interface LocalBoard {
   /** The reviewer's handle, acting as its `reviewer` profile. */
   reviewer: Board;
+  /** Another process of the same reviewer: same credential, same profile, its own claims. */
+  reviewerProcess(): Board;
   /** The trusted producer: stands in for the bridge's production principal. */
   bridge: Board;
   /** Another principal that may post and label in the review channel. */
@@ -30,22 +32,39 @@ export interface LocalBoard {
   principals: { bridge: string; impostor: string };
   /** A secret the reviewer holds, to check nothing it writes carries it. */
   reviewerToken: string;
+  /**
+   * Intercepts the reviewer's requests at the HTTP boundary, before Board sees them: a fault
+   * answers a Response of its own (Board unreachable, a 5xx) or runs something first (another
+   * process taking the task over) and answers nothing to let the request through.
+   */
+  intercept(fault: Fault | null): void;
   close(): Promise<void>;
 }
+
+/** What `intercept` sees of a request: its method and its path under the board's API. */
+export type Fault = (request: {
+  method: string;
+  path: string;
+}) => Response | undefined | Promise<Response | undefined>;
 
 export async function startLocalBoard(): Promise<LocalBoard> {
   let team: Board | undefined;
   let origin = "";
+  let fault: Fault | null = null;
   const server: Server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    const response = await (team as Board).fetch(
-      new Request(`${origin}${req.url}`, {
-        method: req.method ?? "GET",
-        headers: req.headers as Record<string, string>,
-        ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
-      }),
-    );
+    const path = (req.url ?? "").replace(/^\/api\/board/, "").replace(/\?.*$/, "");
+    const injected = await fault?.({ method: req.method ?? "GET", path });
+    const response =
+      injected ??
+      (await (team as Board).fetch(
+        new Request(`${origin}${req.url}`, {
+          method: req.method ?? "GET",
+          headers: req.headers as Record<string, string>,
+          ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
+        }),
+      ));
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
   });
@@ -66,10 +85,14 @@ export async function startLocalBoard(): Promise<LocalBoard> {
   process.env.BOARD_TOKEN = REVIEWER_TOKEN;
   return {
     reviewer: board().as("reviewer"),
+    reviewerProcess: () => board().as("reviewer"),
     bridge: team.as("github-bridge"),
     impostor: team.as("impostor"),
     principals: { bridge: "board:client:github-bridge", impostor: "board:client:impostor" },
     reviewerToken: REVIEWER_TOKEN,
+    intercept(next) {
+      fault = next;
+    },
     async close() {
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];

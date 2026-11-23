@@ -1,5 +1,5 @@
-import type { EveSessions } from "./eve-session.ts";
-import type { ReviewAnalysis } from "./review-worker.ts";
+import { EveConfigError, type EveSessions } from "./eve-session.ts";
+import { type ReviewAnalysis, ReviewAnalysisError } from "./review-worker.ts";
 
 /**
  * Placeholder behind the review analysis seam, until the real general review (PR review analysis
@@ -9,7 +9,7 @@ import type { ReviewAnalysis } from "./review-worker.ts";
  * report is honestly INCOMPLETE with no findings; it must never be presented as a review.
  */
 export function placeholderAnalysis(sessions: EveSessions): ReviewAnalysis {
-  return async ({ request, attemptId, signal }) => {
+  return async ({ request, attemptId, signal, recordSession }) => {
     const { repository, pullRequest } = request;
     const target = `${repository.fullName}#${pullRequest.number} at ${pullRequest.head.sha}`;
     const turn = await sessions(
@@ -20,9 +20,21 @@ export function placeholderAnalysis(sessions: EveSessions): ReviewAnalysis {
       ].join("\n"),
       attemptId,
       signal,
-    );
+      recordSession,
+    ).catch((error: unknown) => {
+      if (error instanceof EveConfigError) throw new ReviewAnalysisError("config", error.message);
+      throw error;
+    });
     if (turn.outcome !== "completed") {
-      throw new Error(`Eve session ${turn.sessionId} ${turn.outcome ?? "ended unsettled"}`);
+      // Eve's code and the session lead to the redacted local evidence; its message stays there.
+      const ended = `Eve session ${turn.sessionId} ${turn.outcome ?? "ended unsettled"}`;
+      if (turn.failure?.category === "auth") {
+        throw new ReviewAnalysisError(
+          "auth",
+          `${ended} (${turn.failure.code}): the model provider refused the proxy's login; run \`pnpm factory login codex\``,
+        );
+      }
+      throw new Error(turn.failure ? `${ended} (${turn.failure.code})` : ended);
     }
     return {
       verdict: "INCOMPLETE",

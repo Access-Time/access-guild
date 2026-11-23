@@ -73,6 +73,7 @@ export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRu
       board,
       channel: settings.channel,
       trustedProducer: settings.trustedProducer,
+      deadlineMs: settings.jobDeadlineMs,
       analysis,
       log,
     });

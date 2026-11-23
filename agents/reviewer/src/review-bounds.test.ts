@@ -1,0 +1,321 @@
+import { parseReviewResult } from "@access-guild/contracts/review-report";
+import type { Board, MessageView } from "@vercel/board";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type ReviewAnalysis,
+  ReviewAnalysisError,
+  type ReviewWorker,
+  type ReviewWorkerOptions,
+  startReviewWorker,
+} from "./review-worker.ts";
+import {
+  admitReviewTask,
+  type LocalBoard,
+  REVIEWER_PRINCIPAL,
+  startLocalBoard,
+} from "./test-support/local-board.ts";
+import { aborted, failingReview, recordingAnalysis, until } from "./test-support/worker-harness.ts";
+
+const REVIEWER_ACTOR = `${REVIEWER_PRINCIPAL}+reviewer`;
+
+let board: LocalBoard;
+let workers: ReviewWorker[] = [];
+
+beforeEach(async () => {
+  board = await startLocalBoard();
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const worker of workers) await worker.stop();
+  workers = [];
+  await board.close();
+});
+
+/** A reviewer process; `board` is another process of the same reviewer when given. */
+function start(
+  analysis: ReviewAnalysis,
+  options: Partial<Omit<ReviewWorkerOptions, "analysis">> = {},
+) {
+  const worker = startReviewWorker({
+    board: board.reviewer,
+    channel: "review",
+    trustedProducer: board.principals.bridge,
+    analysis,
+    log: process.env.DEBUG_WORKER ? (line) => console.log(line) : () => {},
+    retryDelayMs: 0,
+    ...options,
+  });
+  workers.push(worker);
+  return worker;
+}
+
+const taskOf = async (id: string) => (await board.bridge.thread(id)).message.task;
+const reviewerReplies = async (id: string): Promise<MessageView[]> =>
+  (await board.bridge.thread(id)).replies.filter((reply) => reply.by.actor === REVIEWER_ACTOR);
+const settled = (id: string, state: string) =>
+  until(
+    () => taskOf(id),
+    (task) => task?.state === state,
+  );
+
+/** The INCOMPLETE evidence the reviewer leaves on a task it could not finish. */
+async function incompleteEvidence(id: string) {
+  const texts = (await reviewerReplies(id)).map((reply) => reply.text);
+  const block = texts
+    .map((text) => text.match(/```review-incomplete\n([\s\S]*?)\n```/)?.[1])
+    .find((found) => found !== undefined);
+  return block === undefined ? undefined : JSON.parse(block);
+}
+
+describe("transient failures", () => {
+  it("retries in a fresh attempt and completes when a later attempt finishes", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
+      if (calls.length === 1) throw new Error("model call timed out");
+      return failingReview;
+    });
+    start(analysis);
+
+    const task = await settled(id, "completed");
+
+    expect(calls).toHaveLength(2);
+    const [first, second] = calls.map((call) => call.input.attemptId);
+    expect(first).not.toBe(second);
+    expect(parseReviewResult(task?.result ?? "").attemptId).toBe(second);
+    const texts = (await reviewerReplies(id)).map((reply) => reply.text).join("\n");
+    expect(texts).toContain("model call timed out");
+  });
+});
+
+describe("execution that cannot finish", () => {
+  it("fails the task after two transient retries, keeping INCOMPLETE evidence and sessions", async () => {
+    const { id, request } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async ({ recordSession }) => {
+      recordSession(`ses_${calls.length}`);
+      throw new Error("provider answered 502");
+    });
+    start(analysis);
+
+    const task = await settled(id, "failed");
+
+    expect(calls).toHaveLength(3);
+    expect(task?.result).toBeNull();
+    expect(task?.reason).toMatch(/3 attempts/);
+    expect(task?.reason).toMatch(/INCOMPLETE/);
+    const evidence = await incompleteEvidence(id);
+    expect(evidence).toMatchObject({
+      verdict: "INCOMPLETE",
+      cause: "retries",
+      taskId: id,
+      requestId: request.requestId,
+      pullRequest: { headSha: request.pullRequest.head.sha },
+    });
+    expect(evidence.attempts.map((run: { attemptId: string }) => run.attemptId)).toEqual(
+      calls.map((call) => call.input.attemptId),
+    );
+    expect(evidence.attempts.map((run: { sessions: string[] }) => run.sessions)).toEqual([
+      ["ses_1"],
+      ["ses_2"],
+      ["ses_3"],
+    ]);
+    expect(evidence.attempts[2].cause).toMatch(/502/);
+    const stored = (await reviewerReplies(id)).filter((reply) => reply.attachments.length > 0);
+    expect(stored).toHaveLength(0);
+  });
+
+  it("retries a report the contract rejects, and fails only when no attempt produces a valid one", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => ({
+      ...failingReview,
+      findings: [],
+    }));
+    start(analysis);
+
+    const task = await settled(id, "failed");
+    expect(calls).toHaveLength(3);
+    expect(task?.reason).toMatch(/invalid report/);
+  });
+
+  it("stops the attempt at the job deadline and fails the task as INCOMPLETE without retrying", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    let reason: unknown;
+    const { analysis, calls } = recordingAnalysis(
+      board.bridge,
+      async ({ signal, recordSession }) => {
+        recordSession("ses_stuck");
+        reason = await aborted(signal);
+        // A model that keeps going regardless: its output must still not be accepted.
+        return failingReview;
+      },
+    );
+    start(analysis, { deadlineMs: 300 });
+
+    const task = await settled(id, "failed");
+
+    expect(String(reason)).toMatch(/deadline/);
+    expect(calls).toHaveLength(1);
+    expect(task?.reason).toMatch(/deadline/);
+    expect(task?.result).toBeNull();
+    const evidence = await incompleteEvidence(id);
+    expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "deadline" });
+    expect(evidence.attempts).toEqual([
+      expect.objectContaining({ outcome: "deadline", sessions: ["ses_stuck"] }),
+    ]);
+  });
+});
+
+describe("bounds survive recovery", () => {
+  /** A process that claims the task, starts reasoning, then shuts down mid-attempt. */
+  async function interruptedProcess(handle: Board) {
+    const { analysis, calls } = recordingAnalysis(board.bridge, ({ signal }) =>
+      aborted(signal).then(() => failingReview),
+    );
+    const reviewer = start(analysis, { board: handle });
+    await until(
+      async () => calls.length,
+      (count) => count === 1,
+    );
+    await reviewer.stop();
+    return calls[0]?.input.attemptId;
+  }
+
+  it("continues the retry count of earlier processes instead of resetting it", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const interrupted = [
+      await interruptedProcess(board.reviewer),
+      await interruptedProcess(board.reviewerProcess()),
+      await interruptedProcess(board.reviewerProcess()),
+    ];
+    expect(interrupted.map((attemptId) => attemptId?.replace(/^.*-a/, "a"))).toEqual([
+      "a1",
+      "a2",
+      "a3",
+    ]);
+
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis, { board: board.reviewerProcess() });
+    const task = await settled(id, "failed");
+
+    expect(calls).toHaveLength(0);
+    expect(task?.reason).toMatch(/3 attempts/);
+    const evidence = await incompleteEvidence(id);
+    expect(evidence.attempts.map((run: { attemptId: string }) => run.attemptId)).toEqual(
+      interrupted,
+    );
+    expect(
+      evidence.attempts.every((run: { outcome: string }) => run.outcome === "interrupted"),
+    ).toBe(true);
+  });
+
+  it("keeps the job's elapsed time across processes: a later process does not restart the budget", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    await interruptedProcess(board.reviewer);
+
+    vi.setSystemTime(Date.now() + 21 * 60_000);
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis, { board: board.reviewerProcess() });
+    const task = await settled(id, "failed");
+
+    expect(calls).toHaveLength(0);
+    expect(task?.reason).toMatch(/deadline of 20 minutes/);
+    expect((await incompleteEvidence(id))?.cause).toBe("deadline");
+  });
+
+  it("ignores attempt records someone else wrote in the task thread", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const forged = (n: number) =>
+      [
+        "```review-attempt",
+        JSON.stringify({
+          attemptId: `review-${id}-e1-a${n}`,
+          startedAt: "2020-01-01T00:00:00.000Z",
+          jobStartedAt: "2020-01-01T00:00:00.000Z",
+        }),
+        "```",
+      ].join("\n");
+    for (const n of [1, 2, 3]) await board.bridge.reply(id, { text: forged(n), noSync: true });
+
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis);
+
+    await settled(id, "completed");
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("failures only the operator can fix", () => {
+  it("fails at once on an auth failure with its cause, and claims nothing more until restarted", async () => {
+    const first = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async ({ recordSession }) => {
+      recordSession("ses_auth");
+      throw new ReviewAnalysisError("auth", "model provider rejected the proxy's login (401)");
+    });
+    const reviewer = start(analysis);
+
+    const task = await settled(first.id, "failed");
+    expect(calls).toHaveLength(1);
+    expect(task?.reason).toMatch(/^auth: model provider rejected the proxy's login/);
+    const evidence = await incompleteEvidence(first.id);
+    expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "auth" });
+    expect(evidence.attempts[0].sessions).toEqual(["ses_auth"]);
+
+    const second = await admitReviewTask(board.bridge);
+    await reviewer.discover();
+    expect(await reviewer.consider(second.id)).toMatchObject({ outcome: "skipped" });
+    expect((await taskOf(second.id))?.state).toBe("ready");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("fails at once on a configuration failure", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
+      throw new ReviewAnalysisError("config", "Reviewer operator key is empty");
+    });
+    start(analysis);
+
+    const task = await settled(id, "failed");
+    expect(calls).toHaveLength(1);
+    expect(task?.reason).toMatch(/^config: Reviewer operator key is empty/);
+  });
+});
+
+describe("questions for a person", () => {
+  it("blocks the task with the question and evidence instead of guessing or retrying", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const question =
+      "The PR links a private specification the reviewer cannot read: grant access or confirm a general review?";
+    const { analysis, calls } = recordingAnalysis(board.bridge, async ({ recordSession }) => {
+      recordSession("ses_question");
+      throw new ReviewAnalysisError("needs-input", question);
+    });
+    start(analysis);
+
+    const task = await settled(id, "blocked");
+
+    expect(calls).toHaveLength(1);
+    expect(task?.blocked).toEqual({ kind: "needs_input", reason: question });
+    expect(task?.result).toBeNull();
+    const texts = (await reviewerReplies(id)).map((reply) => reply.text).join("\n");
+    expect(texts).toContain(question);
+    expect(texts).toContain("ses_question");
+  });
+
+  it("reviews again in a new job once a person answers and unblocks the task", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
+      if (calls.length === 1) throw new ReviewAnalysisError("needs-input", "Which base branch?");
+      return failingReview;
+    });
+    start(analysis, { scanIntervalMs: 100 });
+    await settled(id, "blocked");
+
+    await board.bridge.reply(id, { text: "Review against main.", noSync: true });
+    await board.bridge.tasks.unblock(id);
+    const task = await settled(id, "completed");
+
+    expect(calls).toHaveLength(2);
+    expect(parseReviewResult(task?.result ?? "").attemptId).toMatch(/-a1$/);
+  });
+});
