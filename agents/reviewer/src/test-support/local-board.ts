@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   formatReviewTaskText,
@@ -24,6 +24,16 @@ export interface LocalBoard {
   reviewer: Board;
   /** Another process of the same reviewer: same credential, same profile, its own claims. */
   reviewerProcess(): Board;
+  /**
+   * A reviewer process that can be killed: after `kill()` none of its requests reach Board, as
+   * when its container dies mid-work. It never releases its claim; the lease must run out.
+   * `killOn` kills it as it is about to send a matching request, which then never lands.
+   */
+  killableProcess(killOn?: (request: { method: string; path: string }) => boolean): Promise<{
+    board: Board;
+    kill(): void;
+    killed(): boolean;
+  }>;
   /** The trusted producer: stands in for the bridge's production principal. */
   bridge: Board;
   /** Another principal that may post and label in the review channel. */
@@ -51,7 +61,8 @@ export async function startLocalBoard(): Promise<LocalBoard> {
   let team: Board | undefined;
   let origin = "";
   let fault: Fault | null = null;
-  const server: Server = createServer(async (req, res) => {
+  const fronts: Server[] = [];
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const path = (req.url ?? "").replace(/^\/api\/board/, "").replace(/\?.*$/, "");
@@ -67,7 +78,8 @@ export async function startLocalBoard(): Promise<LocalBoard> {
       ));
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
-  });
+  };
+  const server: Server = createServer(handle);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const url = `${origin}/api/board`;
@@ -86,6 +98,32 @@ export async function startLocalBoard(): Promise<LocalBoard> {
   return {
     reviewer: board().as("reviewer"),
     reviewerProcess: () => board().as("reviewer"),
+    async killableProcess(killOn) {
+      // Its own front to the same board, so its requests can be cut off without the others'.
+      let dead = false;
+      const front = createServer((req, res) => {
+        const path = (req.url ?? "").replace(/^\/api\/board/, "").replace(/\?.*$/, "");
+        if (!dead && killOn?.({ method: req.method ?? "GET", path })) dead = true;
+        if (dead) {
+          req.socket.destroy();
+          return;
+        }
+        handle(req, res);
+      });
+      fronts.push(front);
+      await new Promise<void>((resolve) => front.listen(0, "127.0.0.1", resolve));
+      // The handle takes its board's URL from the environment when it is made.
+      process.env.BOARD_URL = `http://127.0.0.1:${(front.address() as AddressInfo).port}/api/board`;
+      const own = board().as("reviewer");
+      process.env.BOARD_URL = url;
+      return {
+        board: own,
+        kill: () => {
+          dead = true;
+        },
+        killed: () => dead,
+      };
+    },
     bridge: team.as("github-bridge"),
     impostor: team.as("impostor"),
     principals: { bridge: "board:client:github-bridge", impostor: "board:client:impostor" },
@@ -98,8 +136,10 @@ export async function startLocalBoard(): Promise<LocalBoard> {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
-      server.closeAllConnections();
-      await new Promise((resolve) => server.close(resolve));
+      for (const open of [server, ...fronts]) {
+        open.closeAllConnections();
+        await new Promise((resolve) => open.close(resolve));
+      }
     },
   };
 }
@@ -107,12 +147,13 @@ export async function startLocalBoard(): Promise<LocalBoard> {
 let sequence = 0;
 
 /** A valid review request for a synthetic PR snapshot; each call is a new request. */
-export function reviewRequest(overrides: { head?: string } = {}): ReviewRequest {
+export function reviewRequest(overrides: { head?: string; number?: number } = {}): ReviewRequest {
   sequence += 1;
   const head = overrides.head ?? sequence.toString(16).padStart(40, "a");
+  const number = overrides.number ?? sequence;
   return {
     schema: REVIEW_REQUEST_SCHEMA,
-    requestId: `github:1:pr:${sequence}:head:${head}:automatic`,
+    requestId: `github:1:pr:${number}:head:${head}:automatic`,
     trigger: { kind: "automatic" },
     source: {
       kind: "github-webhook",
@@ -124,12 +165,12 @@ export function reviewRequest(overrides: { head?: string } = {}): ReviewRequest 
     },
     repository: { id: 1, fullName: "acme/web", url: "https://github.com/acme/web" },
     pullRequest: {
-      number: sequence,
-      url: `https://github.com/acme/web/pull/${sequence}`,
+      number,
+      url: `https://github.com/acme/web/pull/${number}`,
       head: { sha: head, ref: "feature", repositoryFullName: "acme/web" },
       base: { sha: "b".repeat(40), ref: "main" },
       fromFork: false,
-      checkoutRef: `refs/pull/${sequence}/head`,
+      checkoutRef: `refs/pull/${number}/head`,
     },
     requirements: [],
   };

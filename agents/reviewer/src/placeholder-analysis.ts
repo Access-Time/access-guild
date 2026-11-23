@@ -1,28 +1,57 @@
-import { EveConfigError, type EveSessions } from "./eve-session.ts";
-import { type ReviewAnalysis, ReviewAnalysisError } from "./review-worker.ts";
+import { EveConfigError, type EveSessions, EveSessionUnavailable } from "./eve-session.ts";
+import {
+  AttemptStopped,
+  type ReviewAnalysis,
+  ReviewAnalysisError,
+  ReviewSessionUnavailable,
+} from "./review-worker.ts";
 
 /**
  * Placeholder behind the review analysis seam, until the real general review (PR review analysis
  * spec, ticket 04/01) replaces it with the same {@link ReviewAnalysis} signature. It proves the
  * lifecycle around analysis: one fresh Eve session per attempt, tagged with the attempt, a real
- * model turn only after the claim, and a contract-valid report. It inspects no code, so its
- * report is honestly INCOMPLETE with no findings; it must never be presented as a review.
+ * model turn only after the claim, a recovered attempt reattaching to its own session instead of
+ * reasoning again, obsolete turns cancelled, and a contract-valid report. It inspects no code, so
+ * its report is honestly INCOMPLETE with no findings; it must never be presented as a review.
  */
 export function placeholderAnalysis(sessions: EveSessions): ReviewAnalysis {
-  return async ({ request, attemptId, signal, recordSession }) => {
+  return async ({ request, attemptId, signal, recordSession, resume }) => {
     const { repository, pullRequest } = request;
     const target = `${repository.fullName}#${pullRequest.number} at ${pullRequest.head.sha}`;
-    const turn = await sessions(
-      [
-        `Review attempt ${attemptId} for ${target} (base ${pullRequest.base.sha}).`,
-        "Review analysis is not available in this factory release, so no code is provided or inspected.",
-        "Reply with one sentence naming the repository, pull request and commit this attempt concerns.",
-      ].join("\n"),
-      attemptId,
-      signal,
-      recordSession,
-    ).catch((error: unknown) => {
+    // A claim lost (supersession, takeover) or a spent deadline makes the turn obsolete: stop its
+    // inference. A reviewer that is only shutting down leaves it for recovery to resume.
+    const cancelWhenObsolete = (sessionId: string) => {
+      const obsolete = () => {
+        if (signal.reason instanceof AttemptStopped && signal.reason.why !== "stopping") {
+          sessions.cancel(sessionId).catch(() => {});
+        }
+      };
+      if (signal.aborted) obsolete();
+      else signal.addEventListener("abort", obsolete, { once: true });
+    };
+    const resumed = resume?.sessions.at(-1);
+    const reasoning = () => {
+      if (resumed) {
+        cancelWhenObsolete(resumed);
+        return sessions.resume(resumed, signal);
+      }
+      return sessions.start(
+        [
+          `Review attempt ${attemptId} for ${target} (base ${pullRequest.base.sha}).`,
+          "Review analysis is not available in this factory release, so no code is provided or inspected.",
+          "Reply with one sentence naming the repository, pull request and commit this attempt concerns.",
+        ].join("\n"),
+        attemptId,
+        signal,
+        (sessionId) => {
+          recordSession(sessionId);
+          cancelWhenObsolete(sessionId);
+        },
+      );
+    };
+    const turn = await reasoning().catch((error: unknown) => {
       if (error instanceof EveConfigError) throw new ReviewAnalysisError("config", error.message);
+      if (error instanceof EveSessionUnavailable) throw new ReviewSessionUnavailable(error.message);
       throw error;
     });
     if (turn.outcome !== "completed") {
@@ -34,7 +63,9 @@ export function placeholderAnalysis(sessions: EveSessions): ReviewAnalysis {
           `${ended} (${turn.failure.code}): the model provider refused the proxy's login; run \`pnpm factory login codex\``,
         );
       }
-      throw new Error(turn.failure ? `${ended} (${turn.failure.code})` : ended);
+      const failure = turn.failure ? `${ended} (${turn.failure.code})` : ended;
+      // A resumed turn that did not complete has nothing to continue: a fresh attempt follows.
+      throw resumed ? new ReviewSessionUnavailable(failure) : new Error(failure);
     }
     return {
       verdict: "INCOMPLETE",

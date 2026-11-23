@@ -6,12 +6,14 @@ export type Binding = ReviewReport["binding"];
 
 /**
  * How an attempt ended. `interrupted`: no end was recorded (its process stopped, crashed or lost
- * the claim). `transient`: analysis failed in a way a fresh attempt may not repeat. `deadline`:
- * the execution budget ran out during it. `auth`/`config`: the operator must act. `needs-input`:
- * a person must decide. `completed`: its report was accepted.
+ * the claim). `transient`: analysis failed in a way a fresh attempt may not repeat. `unresumable`:
+ * recovery could not continue its recorded sessions. `deadline`: the execution budget ran out
+ * during it. `auth`/`config`: the operator must act. `needs-input`: a person must decide.
+ * `completed`: its report was accepted.
  */
 export type AttemptOutcome =
   | "interrupted"
+  | "unresumable"
   | "transient"
   | "deadline"
   | "auth"
@@ -28,6 +30,24 @@ export interface AttemptRun {
   cause: string | null;
   /** Eve sessions the attempt started, as far as they were recorded. */
   sessions: string[];
+  /** The PR snapshot the attempt reviews, as its record states; null when unreadable. */
+  snapshot: Snapshot | null;
+}
+
+/** What makes two attempts review the same thing: the request and its pinned commits. */
+export interface Snapshot {
+  requestId: string;
+  headSha: string;
+  baseSha: string;
+}
+
+/** Whether an attempt reviewed exactly `binding`'s request and PR snapshot. */
+export function sameSnapshot(run: AttemptRun, binding: Omit<Binding, "attemptId">): boolean {
+  return (
+    run.snapshot?.requestId === binding.requestId &&
+    run.snapshot.headSha === binding.pullRequest.headSha &&
+    run.snapshot.baseSha === binding.pullRequest.baseSha
+  );
 }
 
 /**
@@ -40,10 +60,30 @@ export interface AttemptHistory {
   /** Epoch milliseconds of the budget's first attempt, or null before any. */
   startedAt: number | null;
   attempts: AttemptRun[];
+  /**
+   * Reports stored on the task within the budget that no completion accepted yet and recovery
+   * has not already turned down, oldest first.
+   */
+  reports: StoredReport[];
+}
+
+/** A report a reviewer process stored on the task, before (or without) completing it. */
+export interface StoredReport {
+  attemptId: string;
+  /** The reply carrying the report attachment and its readable summary. */
+  message: string;
+  attachment: string;
+  /** SHA-256 of the attachment's bytes, as the storing process computed it. */
+  sha256: string;
+  /** Board's time of the reply. */
+  storedAt: string;
+  /** The claim the storing process held: its epoch and the lease it renewed just before storing. */
+  claimEpoch: number;
+  leaseUntil: string;
 }
 
 const BLOCK =
-  /```(review-attempt|review-attempt-ended|review-incomplete|review-blocked)\n([\s\S]*?)\n```/g;
+  /```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-rejected|review-incomplete|review-blocked)\n([\s\S]*?)\n```/g;
 const PAGE = 200;
 
 function blocks(text: string): { kind: string; data: Record<string, unknown> }[] {
@@ -79,17 +119,39 @@ export async function readAttemptHistory(
     if (page.replies.length < PAGE) break;
     after = page.cursor;
   }
-  let history: AttemptHistory = { startedAt: null, attempts: [] };
+  let history: AttemptHistory = { startedAt: null, attempts: [], reports: [] };
   for (const reply of replies) {
     if (reply.by.actor !== actor) continue;
     for (const { kind, data } of blocks(reply.text)) {
       if (kind === "review-incomplete" || kind === "review-blocked") {
-        history = { startedAt: null, attempts: [] };
+        history = { startedAt: null, attempts: [], reports: [] };
+      } else if (kind === "review-report-stored") {
+        const attemptId = text(data.attemptId);
+        const sha256 = text(data.sha256);
+        const leaseUntil = text(data.leaseUntil);
+        const attachment = reply.attachments[0]?.id;
+        const claimEpoch = typeof data.claimEpoch === "number" ? data.claimEpoch : null;
+        if (!attemptId || !sha256 || !leaseUntil || !attachment || claimEpoch === null) continue;
+        history.reports.push({
+          attemptId,
+          message: reply.id,
+          attachment,
+          sha256,
+          storedAt: reply.createdAt,
+          claimEpoch,
+          leaseUntil,
+        });
+      } else if (kind === "review-report-rejected") {
+        history.reports = history.reports.filter((stored) => stored.message !== data.message);
       } else if (kind === "review-attempt") {
         const attemptId = text(data.attemptId);
         const startedAt = text(data.startedAt);
         if (!attemptId || !startedAt) continue;
         history.startedAt ??= Date.parse(text(data.budgetStartedAt) ?? startedAt);
+        const pullRequest = (data.pullRequest ?? {}) as Record<string, unknown>;
+        const requestId = text(data.requestId);
+        const headSha = text(pullRequest.headSha);
+        const baseSha = text(pullRequest.baseSha);
         history.attempts.push({
           attemptId,
           attempt: history.attempts.length + 1,
@@ -97,13 +159,26 @@ export async function readAttemptHistory(
           outcome: "interrupted",
           cause: null,
           sessions: [],
+          snapshot: requestId && headSha && baseSha ? { requestId, headSha, baseSha } : null,
         });
       } else {
         const run = history.attempts.find((attempt) => attempt.attemptId === data.attemptId);
         if (!run) continue;
-        run.outcome = (text(data.outcome) as AttemptOutcome | null) ?? run.outcome;
-        run.cause = text(data.cause);
-        run.sessions = Array.isArray(data.sessions) ? data.sessions.filter((s) => !!text(s)) : [];
+        if (kind === "review-session") {
+          const session = text(data.sessionId);
+          if (session && !run.sessions.includes(session)) run.sessions.push(session);
+        } else if (kind === "review-attempt-resumed") {
+          // Continued under a later claim: open again until an end is recorded.
+          run.outcome = "interrupted";
+          run.cause = null;
+        } else {
+          run.outcome = (text(data.outcome) as AttemptOutcome | null) ?? run.outcome;
+          run.cause = text(data.cause);
+          const ended = Array.isArray(data.sessions) ? data.sessions.filter((s) => !!text(s)) : [];
+          for (const session of ended) {
+            if (!run.sessions.includes(session)) run.sessions.push(session);
+          }
+        }
       }
     }
   }
@@ -145,6 +220,82 @@ export function attemptRecord(
       deadlineAt: budget.deadlineAt,
       claimEpoch: claim.epoch,
       leaseUntil: claim.until,
+    }),
+  ].join("\n");
+}
+
+/** An Eve session of the attempt, recorded as soon as it starts so recovery can find it. */
+export function sessionRecord(attemptId: string, sessionId: string): string {
+  return [
+    `Review attempt ${attemptId} started Eve session ${sessionId}.`,
+    "",
+    fenced("review-session", { attemptId, sessionId }),
+  ].join("\n");
+}
+
+/**
+ * An interrupted attempt continued under a new claim of the same task and snapshot, reattaching
+ * to its recorded sessions rather than reasoning again. Not a new attempt: no retry is spent.
+ */
+export function resumeRecord(binding: Binding, run: AttemptRun, claim: ClaimedTask): string {
+  return [
+    `Review attempt ${binding.attemptId} resumed for ${target(binding)} under claim epoch ${claim.epoch} (lease until ${claim.until}), continuing Eve session(s) ${run.sessions.join(", ")}.`,
+    "",
+    fenced("review-attempt-resumed", {
+      attemptId: binding.attemptId,
+      sessions: run.sessions,
+      claimEpoch: claim.epoch,
+      leaseUntil: claim.until,
+    }),
+  ].join("\n");
+}
+
+/**
+ * The machine-readable part of a stored report's summary: which attempt and claim stored it, under
+ * which lease, and the digest of its bytes. Recovery needs it to tell a report stored by a valid
+ * owner from a stale one's.
+ */
+export function storedReportRecord(
+  attemptId: string,
+  sha256: string,
+  claim: { epoch: number; until: string },
+): string {
+  return fenced("review-report-stored", {
+    attemptId,
+    sha256,
+    claimEpoch: claim.epoch,
+    leaseUntil: claim.until,
+  });
+}
+
+/**
+ * Provenance of a report accepted on recovery: stored by an earlier claim of the task that never
+ * completed it, validated and accepted by this claim without repeating the review.
+ */
+export function reconciledRecord(stored: StoredReport, claim: ClaimedTask): string {
+  return [
+    `Accepting review report ${stored.message} of attempt ${stored.attemptId} on recovery: it was stored under claim epoch ${stored.claimEpoch} before that lease ended, but the task was never completed. Validated against this task and snapshot under claim epoch ${claim.epoch}; the review is not repeated.`,
+    "",
+    fenced("review-reconciled", {
+      attemptId: stored.attemptId,
+      report: { message: stored.message, attachment: stored.attachment, sha256: stored.sha256 },
+      storedAt: stored.storedAt,
+      storedUnderEpoch: stored.claimEpoch,
+      storedLeaseUntil: stored.leaseUntil,
+      claimEpoch: claim.epoch,
+    }),
+  ].join("\n");
+}
+
+/** Why recovery will never accept a stored report; later recoveries skip it. */
+export function rejectedReportRecord(stored: StoredReport, why: string): string {
+  return [
+    `Review report ${stored.message} of attempt ${stored.attemptId} is not accepted: ${why}. It stays in the thread as history only.`,
+    "",
+    fenced("review-report-rejected", {
+      attemptId: stored.attemptId,
+      message: stored.message,
+      reason: why,
     }),
   ].join("\n");
 }

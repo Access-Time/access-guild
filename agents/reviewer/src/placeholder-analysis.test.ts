@@ -7,7 +7,7 @@ import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts
 import { afterEach, describe, expect, it } from "vitest";
 import { eveSessions } from "./eve-session.ts";
 import { placeholderAnalysis } from "./placeholder-analysis.ts";
-import { ReviewAnalysisError } from "./review-worker.ts";
+import { AttemptStopped, ReviewAnalysisError, ReviewSessionUnavailable } from "./review-worker.ts";
 import { reviewRequest } from "./test-support/local-board.ts";
 
 const OPERATOR_KEY = "operator-key-for-tests";
@@ -22,23 +22,48 @@ afterEach(
   () => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())),
 );
 
-/** A stand-in for Eve's HTTP API: one fresh session per POST, a scripted turn on its stream. */
+/**
+ * A stand-in for Eve's HTTP API: one fresh session per POST, a scripted turn on its stream.
+ * `existing` sessions were started before (by an interrupted attempt); any other unknown session
+ * is gone. With `hang`, turns never settle while the stream is read.
+ */
 async function startEve(
   outcome: "completed" | "failed",
   error?: { code: string; message: string },
-): Promise<{ url: string; started: Started[] }> {
+  options: { existing?: string[]; hang?: boolean } = {},
+): Promise<{ url: string; started: Started[]; requests: string[] }> {
   const started: Started[] = [];
+  const requests: string[] = [];
+  const known = new Set(options.existing ?? []);
   server = createServer(async (req, res) => {
     if (req.headers.authorization !== `Bearer ${OPERATOR_KEY}`) {
       res.writeHead(401).end();
       return;
     }
+    requests.push(`${req.method} ${req.url}`);
     if (req.method === "POST" && req.url === "/eve/v1/session") {
       let body = "";
       for await (const chunk of req) body += chunk;
       started.push({ authorization: req.headers.authorization, body: JSON.parse(body) });
+      known.add(`ses_${started.length}`);
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ sessionId: `ses_${started.length}` }));
+      return;
+    }
+    const session = /^\/eve\/v1\/session\/([^/?]+)/.exec(req.url ?? "")?.[1] ?? "";
+    if (req.method === "POST") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (!known.has(session)) {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, code: "session_not_found" }));
+      return;
+    }
+    if (options.hang) {
+      res.setHeader("content-type", "application/x-ndjson");
+      res.write(`${JSON.stringify({ facts: [{ type: "model.started", data: {} }] })}\n`);
       return;
     }
     const facts = [
@@ -50,7 +75,11 @@ async function startEve(
     res.end(`${facts.map((fact) => JSON.stringify({ facts: [fact] })).join("\n")}\n`);
   });
   await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${((server as Server).address() as AddressInfo).port}`, started };
+  return {
+    url: `http://127.0.0.1:${((server as Server).address() as AddressInfo).port}`,
+    started,
+    requests,
+  };
 }
 
 function operatorKeyFile(key = OPERATOR_KEY): string {
@@ -171,5 +200,66 @@ describe("placeholder review analysis (until the real general review replaces it
 
     expect(failure).toBeInstanceOf(ReviewAnalysisError);
     expect(failure).toMatchObject({ kind: "config" });
+  });
+});
+
+describe("placeholder analysis recovering an interrupted attempt", () => {
+  it("reattaches to the attempt's recorded session instead of starting another model turn", async () => {
+    const eve = await startEve("completed", undefined, { existing: ["ses_interrupted"] });
+    const analyze = placeholderAnalysis(
+      eveSessions({ baseUrl: eve.url, keyFile: operatorKeyFile() }),
+    );
+
+    const result = await analyze({
+      ...attempt("817"),
+      resume: { sessions: ["ses_interrupted"] },
+    });
+
+    expect(eve.started).toHaveLength(0);
+    expect(eve.requests).toEqual([
+      expect.stringMatching(/^GET \/eve\/v1\/session\/ses_interrupted\/stream/),
+    ]);
+    expect(result.sessions).toEqual(["ses_interrupted"]);
+    expect(result.verdict).toBe("INCOMPLETE");
+  });
+
+  it("says the session is unavailable, without starting one, when Eve no longer has it", async () => {
+    const eve = await startEve("completed");
+    const analyze = placeholderAnalysis(
+      eveSessions({ baseUrl: eve.url, keyFile: operatorKeyFile() }),
+    );
+
+    const failure = await analyze({ ...attempt("818"), resume: { sessions: ["ses_gone"] } }).catch(
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(ReviewSessionUnavailable);
+    expect(String(failure)).toMatch(/ses_gone/);
+    expect(eve.started).toHaveLength(0);
+  });
+
+  it("cancels the Eve turn when the attempt becomes obsolete, but not when the reviewer only stops", async () => {
+    const eve = await startEve("completed", undefined, { hang: true });
+    const analyze = placeholderAnalysis(
+      eveSessions({ baseUrl: eve.url, keyFile: operatorKeyFile() }),
+    );
+    const run = async (why: "claim-lost" | "stopping", taskId: string) => {
+      const abort = new AbortController();
+      const sessions: string[] = [];
+      const analysis = analyze({ ...attempt(taskId, sessions), signal: abort.signal }).catch(
+        () => {},
+      );
+      while (sessions.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      abort.abort(new AttemptStopped(why, why));
+      await analysis;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return sessions[0];
+    };
+
+    const obsolete = await run("claim-lost", "819");
+    const paused = await run("stopping", "820");
+
+    expect(eve.requests).toContain(`POST /eve/v1/session/${obsolete}/cancel`);
+    expect(eve.requests).not.toContain(`POST /eve/v1/session/${paused}/cancel`);
   });
 });

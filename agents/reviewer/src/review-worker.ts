@@ -6,6 +6,7 @@ import {
   REVIEW_REPORT_SCHEMA,
   REVIEW_RESULT_SCHEMA,
   type ReviewReport,
+  type ReviewResult,
 } from "@access-guild/contracts/review-report";
 import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
 import { ZodError } from "zod";
@@ -18,6 +19,13 @@ import {
   blockedEvidence,
   incompleteEvidence,
   readAttemptHistory,
+  reconciledRecord,
+  rejectedReportRecord,
+  resumeRecord,
+  type StoredReport,
+  sameSnapshot,
+  sessionRecord,
+  storedReportRecord,
 } from "./review-attempts.ts";
 
 /** What review analysis gets: a verified request, under a claim the runtime holds. */
@@ -31,8 +39,17 @@ export interface ReviewAnalysisInput {
    * reasoning, nothing will be accepted.
    */
   signal: AbortSignal;
-  /** Records an Eve session as soon as it starts, so evidence names it however the attempt ends. */
+  /**
+   * Records an Eve session as soon as it starts, on the task as well as in evidence, so recovery
+   * can find it however the attempt ends.
+   */
   recordSession(sessionId: string): void;
+  /**
+   * Present when this attempt was interrupted and continues under a new valid claim of the same
+   * task and PR snapshot: the Eve sessions it recorded. Reattach to them rather than reason again,
+   * or throw {@link ReviewSessionUnavailable} so a fresh attempt starts with fresh context.
+   */
+  resume?: { sessions: string[] };
 }
 
 /** The report analysis produces; the runtime binds it to the task, attempt and snapshot. */
@@ -61,6 +78,24 @@ export class ReviewAnalysisError extends Error {
   }
 }
 
+/**
+ * An interrupted attempt's sessions cannot be continued (gone, ended, stranded by an Eve upgrade
+ * or settled without a reply). Recovery records it and starts a fresh attempt with fresh context.
+ */
+export class ReviewSessionUnavailable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReviewSessionUnavailable";
+  }
+}
+
+/** The last event-feed position the worker processed; a hint for replay, never task authority. */
+export interface EventCursorStore {
+  load(): Promise<string | null>;
+  /** `null` forgets it: the board could not replay from there. */
+  save(cursor: string | null): Promise<void>;
+}
+
 export interface ReviewWorkerOptions {
   /** The reviewer's Board handle, acting as its profile. */
   board: Board;
@@ -83,13 +118,20 @@ export interface ReviewWorkerOptions {
   deadlineMs?: number;
   /** Fresh attempts after the first, within the same budget. */
   transientRetries?: number;
+  /**
+   * Where the processed event-feed cursor survives restarts, so missed notifications are
+   * replayed. Without one the feed follows from now; startup and periodic discovery still find
+   * every ready task.
+   */
+  eventCursor?: EventCursorStore;
   /** Pause before a retry, inside the budget. */
   retryDelayMs?: number;
   log?: (line: string) => void;
 }
 
 export type Consideration =
-  | { outcome: "completed"; attemptId: string }
+  /** `reconciled`: recovery accepted a report an earlier claim stored, without reviewing again. */
+  | { outcome: "completed"; attemptId: string; reconciled?: boolean }
   | { outcome: "failed"; reason: string }
   | { outcome: "blocked"; question: string }
   | { outcome: "denied"; reason: string }
@@ -129,7 +171,7 @@ function issues(error: unknown): string {
 }
 
 /** Why the runtime stopped an attempt: enforced by code, whatever the model is doing. */
-class AttemptStopped extends Error {
+export class AttemptStopped extends Error {
   readonly why: "claim-lost" | "deadline" | "stopping";
 
   constructor(why: "claim-lost" | "deadline" | "stopping", message: string) {
@@ -384,6 +426,41 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     };
 
     try {
+      // A report an earlier claim stored but never completed with: accept it if it is that
+      // claim's valid review of this snapshot, rather than review again.
+      for (const stored of [...history.reports].reverse()) {
+        const checked = await storedReportProblem(stored, attempts, task);
+        if ("problem" in checked) {
+          await board.reply(taskId, {
+            text: rejectedReportRecord(stored, checked.problem),
+            noSync: true,
+          });
+          log(`task ${taskId} stored report ${stored.message} not accepted: ${checked.problem}`);
+          continue;
+        }
+        // Establish ownership before accepting: a stale owner accepts nothing.
+        if (!(await asOwner(() => claim.renew(leaseSeconds)))) return lost(stored.attemptId);
+        await board.reply(taskId, { text: reconciledRecord(stored, claim), noSync: true });
+        const { message, attachment, sha256 } = stored;
+        const done = await complete(
+          claim,
+          checked.report,
+          { message, attachment, sha256 },
+          asOwner,
+        );
+        if (!done) return lost(stored.attemptId);
+        log(`task ${taskId} reconciled: accepted report ${stored.message} of ${stored.attemptId}`);
+        return { outcome: "completed", attemptId: stored.attemptId, reconciled: true };
+      }
+
+      // An attempt cut short (crash, restart, lost lease) of this same snapshot, with recorded
+      // sessions, is continued rather than started over. Anything else gets a fresh attempt.
+      const last = attempts.at(-1);
+      let resumable =
+        last?.outcome === "interrupted" && last.sessions.length > 0 && sameSnapshot(last, task)
+          ? last
+          : null;
+
       for (;;) {
         const previous = attempts.at(-1);
         if (signal.aborted && stopOf(signal).why !== "deadline") {
@@ -395,41 +472,72 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
             `review deadline of ${deadlineMs / 60_000} minutes passed after ${attempts.length} attempt(s); review INCOMPLETE`,
           );
         }
-        if (attempts.length >= maxAttempts) {
+        const resumed = resumable;
+        resumable = null;
+        if (!resumed && attempts.length >= maxAttempts) {
           return exhaust(
             "retries",
             `${attempts.length} attempts did not finish (${maxAttempts - 1} transient retries allowed); last: ${previous?.cause ?? previous?.outcome}; review INCOMPLETE`,
           );
         }
-        const run: AttemptRun = {
+        const run: AttemptRun = resumed ?? {
           attemptId: `review-${taskId}-e${claim.epoch}-a${attempts.length + 1}`,
           attempt: attempts.length + 1,
           startedAt: new Date().toISOString(),
           outcome: "interrupted",
           cause: null,
           sessions: [],
+          snapshot: {
+            requestId: task.requestId,
+            headSha: task.pullRequest.headSha,
+            baseSha: task.pullRequest.baseSha,
+          },
         };
-        attempts.push(run);
         const binding: Binding = { ...task, attemptId: run.attemptId };
-        await board.reply(taskId, {
-          text: attemptRecord(binding, run, budget, claim),
-          noSync: true,
-        });
-        log(`task ${taskId} ${run.attemptId} started (attempt ${run.attempt} of ${maxAttempts})`);
+        if (resumed) {
+          await board.reply(taskId, { text: resumeRecord(binding, run, claim), noSync: true });
+          log(
+            `task ${taskId} ${run.attemptId} resumed (attempt ${run.attempt} of ${maxAttempts}, sessions ${run.sessions.join(", ")})`,
+          );
+        } else {
+          attempts.push(run);
+          await board.reply(taskId, {
+            text: attemptRecord(binding, run, budget, claim),
+            noSync: true,
+          });
+          log(`task ${taskId} ${run.attemptId} started (attempt ${run.attempt} of ${maxAttempts})`);
+        }
 
         let result: ReviewAnalysisResult | null = null;
+        // Session records land on the task in order, before anything else of the attempt.
+        let sessionWrites = Promise.resolve();
+        const recordSession = (sessionId: string) => {
+          if (run.sessions.includes(sessionId)) return;
+          run.sessions.push(sessionId);
+          sessionWrites = sessionWrites
+            .then(() =>
+              board.reply(taskId, { text: sessionRecord(run.attemptId, sessionId), noSync: true }),
+            )
+            .then(
+              () => {},
+              (error: unknown) =>
+                log(`task ${taskId} session ${sessionId} not recorded: ${errorText(error)}`),
+            );
+        };
         try {
           result = await analysis({
             request,
             taskId,
             attemptId: run.attemptId,
             signal,
-            recordSession: (sessionId) => {
-              if (!run.sessions.includes(sessionId)) run.sessions.push(sessionId);
-            },
+            recordSession,
+            ...(resumed ? { resume: { sessions: [...run.sessions] } } : {}),
           });
         } catch (error) {
-          if (!signal.aborted) {
+          if (!signal.aborted && error instanceof ReviewSessionUnavailable) {
+            run.outcome = "unresumable";
+            run.cause = `could not resume: ${errorText(error)}`;
+          } else if (!signal.aborted) {
             if (error instanceof ReviewAnalysisError && error.kind === "needs-input") {
               run.outcome = "needs-input";
               run.cause = error.message.slice(0, 500);
@@ -451,6 +559,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
             run.cause = `review analysis could not finish: ${errorText(error)}`;
           }
         }
+        await sessionWrites;
         if (signal.aborted) {
           const stop = stopOf(signal);
           if (stop.why !== "deadline") return lost(run.attemptId);
@@ -475,7 +584,10 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
             noSync: true,
           });
           log(`task ${taskId} ${run.attemptId} ended: ${run.cause}`);
-          if (retrying && retryDelayMs > 0) await pause(retryDelayMs, signal);
+          // Nothing failed transiently when only resuming did: the fresh attempt starts at once.
+          if (retrying && retryDelayMs > 0 && run.outcome !== "unresumable") {
+            await pause(retryDelayMs, signal);
+          }
           continue;
         }
 
@@ -502,34 +614,85 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     if (!owned) return false;
     log(`task ${taskId} lease renewed before storing the report (until ${owned.until})`);
     const bytes = new TextEncoder().encode(`${JSON.stringify(report, null, 2)}\n`);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
     const file = await board.upload({
       data: bytes,
       name: "review-report.json",
       type: "application/json",
     });
     const reply = await board.reply(taskId, {
-      text: reportSummary(report),
+      text: `${reportSummary(report)}\n\n${storedReportRecord(report.binding.attemptId, sha256, { epoch: claim.epoch, until: owned.until })}`,
       attachments: [file],
       noSync: true,
     });
     // Completion under the claim accepts exactly this report; without it the reply is inert.
+    return complete(claim, report, { message: reply.id, attachment: file.id, sha256 }, asOwner);
+  }
+
+  /** Completes the task naming one stored report, which accepts it: the claim must still hold. */
+  async function complete(
+    claim: ClaimedTask,
+    report: ReviewReport,
+    stored: ReviewResult["report"],
+    asOwner: <T>(write: () => Promise<T>) => Promise<T | null>,
+  ): Promise<boolean> {
     const completed = await asOwner(() =>
       claim.complete(
         formatReviewResult({
           schema: REVIEW_RESULT_SCHEMA,
           attemptId: report.binding.attemptId,
           verdict: report.verdict,
-          report: {
-            message: reply.id,
-            attachment: file.id,
-            sha256: createHash("sha256").update(bytes).digest("hex"),
-          },
+          report: stored,
         }),
       ),
     );
     if (!completed) return false;
-    log(`task ${taskId} completed with report ${reply.id} (${report.verdict})`);
+    log(`task ${claim.task.id} completed with report ${stored.message} (${report.verdict})`);
     return true;
+  }
+
+  /**
+   * Checks a report an earlier claim stored without completing the task. It answers the report
+   * only when it is a complete, contract-valid review of exactly this task and snapshot, by an
+   * attempt recorded in the current budget, stored while its owner's lease still ran (Board grants
+   * a new claim only after a lease ends, so such a report cannot come from a stale owner) and
+   * unchanged since. Otherwise it answers why the report must never be accepted.
+   */
+  async function storedReportProblem(
+    stored: StoredReport,
+    attempts: AttemptRun[],
+    task: Omit<Binding, "attemptId">,
+  ): Promise<{ problem: string } | { report: ReviewReport }> {
+    const run = attempts.find((attempt) => attempt.attemptId === stored.attemptId);
+    if (!run) return { problem: "its attempt is not recorded in this task's execution budget" };
+    if (!sameSnapshot(run, task)) return { problem: "its attempt reviewed another PR snapshot" };
+    if (!(Date.parse(stored.storedAt) < Date.parse(stored.leaseUntil))) {
+      return { problem: "it was stored after its claim's lease ended, by a stale owner" };
+    }
+    const bytes = new Uint8Array(await (await board.download(stored.attachment)).arrayBuffer());
+    if (createHash("sha256").update(bytes).digest("hex") !== stored.sha256) {
+      return { problem: "its attachment does not match the digest recorded when it was stored" };
+    }
+    let report: ReviewReport;
+    try {
+      report = parseReviewReport(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch (error) {
+      return { problem: `the report contract rejects it: ${issues(error)}` };
+    }
+    const { binding } = report;
+    const bound =
+      binding.taskId === task.taskId &&
+      binding.attemptId === stored.attemptId &&
+      binding.requestId === task.requestId &&
+      binding.repository.id === task.repository.id &&
+      binding.repository.fullName === task.repository.fullName &&
+      binding.pullRequest.number === task.pullRequest.number &&
+      binding.pullRequest.headSha === task.pullRequest.headSha &&
+      binding.pullRequest.baseSha === task.pullRequest.baseSha;
+    if (!bound) {
+      return { problem: "it is bound to another task, attempt or PR snapshot" };
+    }
+    return { report };
   }
 
   /** Holds the task for a person with the question and the attempts' evidence; nothing is guessed. */
@@ -581,21 +744,55 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     await queue;
   }
 
+  /** Keeps the processed feed position; a store that fails only costs replay, never work. */
+  async function saveCursor(cursor: string | null): Promise<void> {
+    try {
+      await options.eventCursor?.save(cursor);
+    } catch (error) {
+      log(`event cursor not saved: ${errorText(error)}`);
+    }
+  }
+
+  /**
+   * Follows the review channel's task feed from the last processed event, so notifications
+   * missed while the process was down are replayed. Each event only prompts verification and a
+   * claim attempt. When the board cannot replay from the saved cursor (unknown, or past the
+   * feed's retention), it follows from now and rediscovers ready tasks, which stay authoritative.
+   */
   async function listen(): Promise<void> {
+    let after: string | null = null;
+    try {
+      after = (await options.eventCursor?.load()) ?? null;
+    } catch (error) {
+      log(`event cursor unreadable, following the feed from now: ${errorText(error)}`);
+    }
+    if (after) log(`event feed resuming after cursor ${after}`);
     while (!stopping.signal.aborted) {
       try {
         for await (const event of board.events(
-          { channel, label: { "board.task": "ready" } },
+          { channel, label: { "board.task": "ready" }, ...(after ? { after } : {}) },
           { signal: stopping.signal },
         )) {
-          if (halted) continue;
           const id = event.message?.re ?? event.message?.id;
-          if (!id || pending.has(id) || event.message?.task?.state !== "ready") continue;
-          pending.add(id);
-          void consider(id).finally(() => pending.delete(id));
+          if (!halted && id && !pending.has(id) && event.message?.task?.state === "ready") {
+            pending.add(id);
+            void consider(id).finally(() => pending.delete(id));
+          }
+          // Handed over (or not ours): durable ready tasks cover a crash before it settles.
+          after = event.cursor;
+          await saveCursor(after);
         }
       } catch (error) {
         if (stopping.signal.aborted) return;
+        if (after && error instanceof BoardError && [400, 404, 410].includes(error.status)) {
+          log(
+            `event replay from cursor ${after} unavailable (${error.code}); following the feed from now and rediscovering ready tasks`,
+          );
+          after = null;
+          await saveCursor(null);
+          void discover();
+          continue;
+        }
         log(`event feed interrupted: ${error instanceof Error ? error.message : error}`);
         await new Promise((resolve) => setTimeout(resolve, LISTENER_RETRY_MS));
       }

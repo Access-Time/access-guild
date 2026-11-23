@@ -58,10 +58,13 @@ services:
       BOARD_TOKEN_FILE: /run/secrets/reviewer_board_token
       # Review deadline: execution budget per review task, across its attempts and retries.
       REVIEW_DEADLINE_MINUTES: ${REVIEW_DEADLINE_MINUTES:-20}
+      # Processed Board event-feed cursor, so a restarted worker replays missed notifications.
+      BOARD_STATE_DIR: /var/lib/reviewer/board
     secrets: [reviewer_proxy_key, reviewer_eve_key, reviewer_board_token]
     volumes:
       - reviewer-data:/app/agents/reviewer/.eve/.workflow-data
       - reviewer-evidence:/var/lib/reviewer/evidence
+      - reviewer-board:/var/lib/reviewer/board
     mem_limit: 2g
     cpus: 2
     pids_limit: 512
@@ -86,3 +89,6 @@ volumes:
   # Local diagnostic evidence (session references, tool/report events, failures).
   # Pruned only by the reviewer's configured retention, never by Compose.
   reviewer-evidence:
+  # The reviewer's processed Board event-feed cursor: a replay hint, never task state (Board
+  # holds that). Losing it only means following the feed from now plus ready-task discovery.
+  reviewer-board:

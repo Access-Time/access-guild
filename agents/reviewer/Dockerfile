@@ -28,10 +28,11 @@ RUN case "$REVIEWER_UID:$REVIEWER_GID" in \
   esac \
   && if [ "$REVIEWER_GID" != 1000 ]; then groupmod -o -g "$REVIEWER_GID" node; fi \
   && if [ "$REVIEWER_UID" != 1000 ]; then usermod -o -u "$REVIEWER_UID" -g "$REVIEWER_GID" node; fi
-# Mount points for the persistent volumes: Eve workflow storage and diagnostic evidence.
+# Mount points for the persistent volumes: Eve workflow storage, diagnostic evidence and the
+# Board event-feed cursor.
 RUN pnpm build \
-  && mkdir -p .eve/.workflow-data /var/lib/reviewer/evidence \
-  && chown node:node .eve/.workflow-data /var/lib/reviewer/evidence
+  && mkdir -p .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/board \
+  && chown node:node .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/board
 USER node
 ENV NODE_ENV=production PORT=3000 WORKFLOW_LOCAL_BASE_URL=http://127.0.0.1:3000 \
   EVIDENCE_DIR=/var/lib/reviewer/evidence

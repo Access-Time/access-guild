@@ -336,7 +336,7 @@ describe("losing the claim", () => {
     expect((await reviewerReplies(id)).some((reply) => reply.attachments.length > 0)).toBe(false);
   });
 
-  it("leaves a report stored just before a takeover inert: the new owner's completion names its own", async () => {
+  it("leaves a report stored just before a takeover unaccepted by its stale owner; only a later valid owner accepts it", async () => {
     vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
     const { id } = await admitReviewTask(board.bridge);
     const stale = recordingAnalysis(board.bridge);
@@ -359,18 +359,21 @@ describe("losing the claim", () => {
     expect(storedByStale).toHaveLength(1);
     expect((await taskOf(id))?.result).toBeNull();
 
-    // Both processes end; the new owner's lease runs out, and a fresh attempt completes the task.
+    // Both processes end; the new owner's lease runs out. A later owner validates the report,
+    // stored while its owner's lease still ran, and accepts it under its own claim.
     await staleWorker.stop();
     vi.setSystemTime(Date.now() + 6 * 60_000);
-    const fresh = recordingAnalysis(board.bridge);
-    start(fresh.analysis, { board: board.reviewerProcess() });
+    const later = recordingAnalysis(board.bridge);
+    start(later.analysis, { board: board.reviewerProcess() });
     const task = await until(
       () => taskOf(id),
       (state) => state?.state === "completed",
     );
     const result = parseReviewResult(task?.result ?? "");
-    expect(result.attemptId).toBe(fresh.calls[0]?.input.attemptId);
-    expect(result.report.message).not.toBe(storedByStale[0]?.id);
+    expect(task?.epoch).toBe(3);
+    expect(result.attemptId).toBe(stale.calls[0]?.input.attemptId);
+    expect(result.report.message).toBe(storedByStale[0]?.id);
+    expect(later.calls).toHaveLength(0);
   });
 
   it("gives racing reviewer processes one owner: one attempt reasons, one report is accepted", async () => {

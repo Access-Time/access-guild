@@ -1,11 +1,15 @@
+import { join } from "node:path";
 import { BoardError } from "@vercel/board";
 import { boardSettings, reviewerBoard } from "./board-access.ts";
 import { DEFAULT_SECRET_FILES, readCredential } from "./credentials.ts";
 import { eveSessions } from "./eve-session.ts";
+import { fileEventCursor } from "./event-cursor.ts";
 import { placeholderAnalysis } from "./placeholder-analysis.ts";
 import { type ReviewWorker, startReviewWorker } from "./review-worker.ts";
 
 const READY_POLL_MS = 1_000;
+/** The reviewer's own Board volume: only its processed event-feed cursor lives there. */
+const DEFAULT_BOARD_STATE_DIR = "/var/lib/reviewer/board";
 const IDENTITY_RETRY_MS = 60_000;
 
 const log = (line: string) => console.log(`[board-worker] ${line}`);
@@ -74,6 +78,10 @@ export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRu
       channel: settings.channel,
       trustedProducer: settings.trustedProducer,
       deadlineMs: settings.deadlineMs,
+      eventCursor: fileEventCursor(
+        join(env.BOARD_STATE_DIR ?? DEFAULT_BOARD_STATE_DIR, "event-cursor.json"),
+        `${settings.team}/${settings.name ?? "default"}#${settings.channel}`,
+      ),
       analysis,
       log,
     });
