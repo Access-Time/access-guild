@@ -1,12 +1,24 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   delivery,
   issueCommentEvent,
   pullRequestEvent,
   WEBHOOK_SECRET,
 } from "@access-guild/github/deliveries";
-import { BRIDGE_PRINCIPAL, type Rehearsal, startRehearsal } from "@access-guild/github/rehearsal";
+import {
+  BRIDGE_PRINCIPAL,
+  CRON_SECRET,
+  type Rehearsal,
+  startRehearsal,
+} from "@access-guild/github/rehearsal";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { type BridgeAcceptanceOptions, bridgeAcceptance } from "./bridge-acceptance.ts";
+import {
+  type BridgeAcceptanceDependencies,
+  type BridgeAcceptanceOptions,
+  bridgeAcceptance,
+  type RecoveryOptions,
+} from "./bridge-acceptance.ts";
 
 /**
  * Rehearses `pnpm factory bridge-verify` against the built bridge function, the GitHub double
@@ -18,9 +30,24 @@ const OPENED = { ...repo, number: 12, headSha: "1".repeat(40), baseSha: "2".repe
 const DRAFT = { ...OPENED, number: 13, draft: true };
 const FORK = { ...OPENED, number: 14, fork: { fullName: "contributor/web", id: 5005 } };
 const UNCHANGED = { ...OPENED, number: 15 };
+/** Opened while the App's webhook was inactive: GitHub never delivers it. */
+const MISSED = { ...OPENED, number: 16, headSha: "4".repeat(40) };
 
 let rehearsal: Rehearsal;
 let options: BridgeAcceptanceOptions;
+let deps: BridgeAcceptanceDependencies;
+
+/** A run of the five-minute cron, as Vercel's scheduler invokes the production deployment. */
+async function scheduleFires() {
+  const response = await fetch(rehearsal.reconcileUrl, {
+    headers: {
+      "user-agent": "vercel-cron/1.0",
+      "x-vercel-cron-schedule": "*/5 * * * *",
+      authorization: `Bearer ${CRON_SECRET}`,
+    },
+  });
+  expect(response.status).toBe(200);
+}
 
 /** A delivery as GitHub itself sends it to the bridge. */
 async function githubDelivers(event: Record<string, unknown>) {
@@ -54,6 +81,15 @@ beforeAll(async () => {
   await githubDelivers(pullRequestEvent(pushed, { action: "synchronize" }));
   await githubDelivers(maintainerAsks(pushed, 7002));
   await githubDelivers(pullRequestEvent(UNCHANGED));
+  rehearsal.github.addPullRequest(MISSED);
+  await scheduleFires();
+  deps = {
+    board: rehearsal.team,
+    reviewerRunning: () => false,
+    // What the deployment registers from its build output.
+    deployedCrons: async () =>
+      JSON.parse(readFileSync(join(rehearsal.outputDir, "config.json"), "utf8")).crons,
+  };
   options = {
     manual: true,
     readOnlyCaller: "reader",
@@ -68,6 +104,12 @@ beforeAll(async () => {
     forkPr: FORK.number,
     disallowedRepository: "acme/secret-project",
     expectSupersession: true,
+    recovery: {
+      url: rehearsal.reconcileUrl,
+      cronSecret: CRON_SECRET,
+      missedPr: MISSED.number,
+      scheduleWaitSeconds: 0,
+    },
   };
 }, 30_000);
 
@@ -77,16 +119,75 @@ describe("bridge acceptance", () => {
   it("passes against a bridge that admits, rejects and deduplicates correctly", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    const passed = await bridgeAcceptance(options, {
-      board: rehearsal.team,
-      reviewerRunning: () => false,
-    });
+    const passed = await bridgeAcceptance(options, deps);
 
     const lines = log.mock.calls.map(([line]) => String(line));
     log.mockRestore();
     expect(lines.filter((line) => line.startsWith("FAIL"))).toEqual([]);
     expect(passed).toBe(true);
     expect(lines.join("\n")).not.toContain(WEBHOOK_SECRET);
+    expect(lines.join("\n")).not.toContain(CRON_SECRET);
+    expect(lines).toContainEqual(
+      expect.stringContaining("PASS  the five-minute schedule recovered the missed PR"),
+    );
+  }, 30_000);
+
+  it("fails when only the operator, not the schedule, recovered the missed PR", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const unscheduled = { ...MISSED, number: 17, headSha: "5".repeat(40) };
+    rehearsal.github.addPullRequest(unscheduled);
+
+    const passed = await bridgeAcceptance(
+      {
+        ...options,
+        recovery: { ...(options.recovery as RecoveryOptions), missedPr: unscheduled.number },
+      },
+      deps,
+    );
+
+    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
+    log.mockRestore();
+    expect(passed).toBe(false);
+    expect(failed).toEqual([
+      expect.stringContaining("the five-minute schedule recovered the missed PR"),
+      expect.stringContaining("operator run finds the missed PR's recovered task"),
+    ]);
+  }, 30_000);
+
+  it("fails when the deployment registers no reconciliation schedule", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const passed = await bridgeAcceptance(options, { ...deps, deployedCrons: async () => [] });
+
+    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
+    log.mockRestore();
+    expect(passed).toBe(false);
+    expect(failed).toEqual([expect.stringContaining("scheduled every five minutes")]);
+  }, 30_000);
+
+  it("fails when reconciliation accepts a run without the secret", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    // A bridge whose reconciliation route answers everyone, as an unprotected route would.
+    const open: typeof fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.startsWith(rehearsal.reconcileUrl)) {
+        return fetch(input, {
+          ...init,
+          headers: { authorization: `Bearer ${CRON_SECRET}` },
+        });
+      }
+      return fetch(input, init);
+    };
+
+    const passed = await bridgeAcceptance(options, { ...deps, fetch: open });
+
+    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
+    log.mockRestore();
+    expect(passed).toBe(false);
+    expect(failed).toEqual([
+      expect.stringContaining("reconciliation without a secret is refused"),
+      expect.stringContaining("reconciliation with a wrong secret is refused"),
+    ]);
   }, 30_000);
 
   it("fails when the task's owner is not the whitelisted producer", async () => {
@@ -94,7 +195,7 @@ describe("bridge acceptance", () => {
 
     const passed = await bridgeAcceptance(
       { ...options, producer: "vercel:project:prj_other:production" },
-      { board: rehearsal.team, reviewerRunning: () => false },
+      deps,
     );
 
     log.mockRestore();
@@ -105,10 +206,7 @@ describe("bridge acceptance", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { draftPr: _draft, forkPr: _fork, ...single } = options;
-    const passed = await bridgeAcceptance(
-      { ...single, pr: UNCHANGED.number, manual: false },
-      { board: rehearsal.team, reviewerRunning: () => false },
-    );
+    const passed = await bridgeAcceptance({ ...single, pr: UNCHANGED.number, manual: false }, deps);
 
     const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
     log.mockRestore();
@@ -119,10 +217,7 @@ describe("bridge acceptance", () => {
   it("fails when the Docker reviewer is running during admission", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    const passed = await bridgeAcceptance(options, {
-      board: rehearsal.team,
-      reviewerRunning: () => true,
-    });
+    const passed = await bridgeAcceptance(options, { ...deps, reviewerRunning: () => true });
 
     log.mockRestore();
     expect(passed).toBe(false);
@@ -131,10 +226,7 @@ describe("bridge acceptance", () => {
   it("fails when a caller presented as read-only can request a review", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    const passed = await bridgeAcceptance(
-      { ...options, readOnlyCaller: "maintainer" },
-      { board: rehearsal.team, reviewerRunning: () => false },
-    );
+    const passed = await bridgeAcceptance({ ...options, readOnlyCaller: "maintainer" }, deps);
 
     const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
     log.mockRestore();

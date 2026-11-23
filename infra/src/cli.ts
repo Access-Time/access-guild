@@ -1,8 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { board } from "@vercel/board";
-import { bridgeAcceptance } from "./bridge-acceptance.ts";
+import { bridgeAcceptance, RECONCILE_CRON, reconcileOnDemand } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
   compose,
@@ -56,15 +57,23 @@ const USAGE = `Usage: pnpm factory <command> [options]
   bridge-verify --url URL --repo OWNER/NAME --pr N --webhook-secret-file PATH
                 --producer PRINCIPAL [--channel NAME] [--board-name NAME] [--team SLUG]
                 [--wait SECONDS] [--draft-pr N] [--fork-pr N] [--disallowed-repo OWNER/NAME]
-                [--expect-supersession] [--manual [--read-only-caller LOGIN]] [--evidence DIR]
+                [--expect-supersession] [--manual [--read-only-caller LOGIN]]
+                [--missed-pr N --cron-secret-file PATH [--reconcile-url URL]
+                 [--schedule-wait SECONDS]] [--evidence DIR]
                  Hosted acceptance of the deployed GitHub bridge: finds the task GitHub's own
                  delivery admitted for the PR's current head, checks its producer and contract,
                  that older heads' tasks are superseded (--expect-supersession: after you pushed
                  a commit to the PR), sends unsigned, tampered and replayed deliveries, and
                  claims then releases the task. --manual also checks the task a write-access
                  \`@reviewer review\` comment on the PR admitted, its replay, an unrelated
-                 comment and a read-only caller's refused command. Uses your Vercel login for
-                 Board; never prints the webhook secret.`;
+                 comment and a read-only caller's refused command. --missed-pr checks recovery
+                 of a PR opened while the App's webhook was inactive: the five-minute schedule
+                 registered on the deployment admitted it, unauthenticated runs are refused, and
+                 an on-demand run duplicates nothing. Uses your Vercel login for Board; never
+                 prints the webhook or cron secret.
+  bridge-reconcile --url URL --cron-secret-file PATH
+                 Runs the deployed bridge's reconciliation now over every enabled repository's
+                 open PRs (when enabling or recovering the bridge) and prints each outcome.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -114,6 +123,41 @@ function reviewerRunning(): boolean {
   }
 }
 
+/** Reads an operator-held secret file without ever printing it. */
+function secretFile(path: string, what: string): string {
+  const secret = readFileSync(resolve(path), "utf8").trim();
+  if (!secret) throw new Error(`The ${what} file is empty.`);
+  return secret;
+}
+
+/**
+ * The bridge project's cron jobs as the Vercel CLI reports them (`vercel crons list --json`,
+ * run in the linked `apps/github`), or null when the CLI cannot read them. The JSON shape is
+ * not documented, so every object with a `path` and `schedule` counts.
+ */
+async function deployedCrons(): Promise<{ path: string; schedule: string }[] | null> {
+  const listed = spawnSync("vercel", ["crons", "list", "--json"], {
+    cwd: resolve(ROOT, "apps/github"),
+    encoding: "utf8",
+  });
+  if (listed.status !== 0) return null;
+  let json: unknown;
+  try {
+    json = JSON.parse(listed.stdout);
+  } catch {
+    return null;
+  }
+  const crons: { path: string; schedule: string }[] = [];
+  const visit = (value: unknown): void => {
+    if (typeof value !== "object" || value === null) return;
+    const { path, schedule } = value as Record<string, unknown>;
+    if (typeof path === "string" && typeof schedule === "string") crons.push({ path, schedule });
+    for (const nested of Object.values(value)) visit(nested);
+  };
+  visit(json);
+  return crons;
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -146,6 +190,10 @@ async function main(argv: string[]): Promise<number> {
       "expect-supersession": { type: "boolean", default: false },
       manual: { type: "boolean", default: false },
       "read-only-caller": { type: "string" },
+      "missed-pr": { type: "string" },
+      "cron-secret-file": { type: "string" },
+      "reconcile-url": { type: "string" },
+      "schedule-wait": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -308,8 +356,11 @@ async function main(argv: string[]): Promise<number> {
         if (!/^[1-9]\d*$/.test(value)) throw new Error(`--${flag} must be a positive number.`);
         return Number(value);
       };
-      const secret = readFileSync(resolve(need("webhook-secret-file")), "utf8").trim();
-      if (!secret) throw new Error("The webhook secret file is empty.");
+      const secret = secretFile(need("webhook-secret-file"), "webhook secret");
+      const missedPr = values["missed-pr"];
+      if (missedPr && !values["cron-secret-file"]) {
+        throw new Error("--missed-pr needs --cron-secret-file with your copy of CRON_SECRET.");
+      }
       const team = board({
         ...(values.team ? { team: values.team } : {}),
         ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
@@ -329,12 +380,45 @@ async function main(argv: string[]): Promise<number> {
           expectSupersession: values["expect-supersession"],
           manual: values.manual,
           ...(values["read-only-caller"] ? { readOnlyCaller: values["read-only-caller"] } : {}),
+          ...(missedPr
+            ? {
+                recovery: {
+                  url:
+                    values["reconcile-url"] ?? new URL(RECONCILE_CRON.path, need("url")).toString(),
+                  cronSecret: secretFile(values["cron-secret-file"] ?? "", "cron secret"),
+                  missedPr: number(missedPr, "missed-pr"),
+                  scheduleWaitSeconds: values["schedule-wait"]
+                    ? number(values["schedule-wait"], "schedule-wait")
+                    : 660,
+                },
+              }
+            : {}),
           ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
         },
-        { board: team, reviewerRunning: () => reviewerRunning() },
+        { board: team, reviewerRunning: () => reviewerRunning(), deployedCrons },
       ))
         ? 0
         : 1;
+    }
+    case "bridge-reconcile": {
+      if (!values.url || !values["cron-secret-file"]) {
+        throw new Error("bridge-reconcile needs --url and --cron-secret-file.");
+      }
+      const runs = await reconcileOnDemand(
+        values.url,
+        secretFile(values["cron-secret-file"], "cron secret"),
+      );
+      for (const run of runs) {
+        console.log(`${run.status} ${run.outcome ?? "no answer"}  ${JSON.stringify(run.scan)}`);
+        for (const entry of [...run.repositories, ...run.pullRequests]) {
+          console.log(`  ${JSON.stringify(entry)}`);
+        }
+      }
+      const passed = runs.every((run) => run.status === 200 && run.outcome === "reconciled");
+      console.log(
+        passed ? "Reconciled." : "Not everything was reconciled; see the outcomes above.",
+      );
+      return passed ? 0 : 1;
     }
     default:
       console.error(USAGE);
