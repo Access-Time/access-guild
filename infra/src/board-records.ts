@@ -45,7 +45,10 @@ export async function wholeThread(
   const { message } = page;
   const replies = [...page.replies];
   while (page.replies.length === THREAD_PAGE) {
-    page = await board.thread(id, { after: replies.at(-1)?.id ?? id, limit: THREAD_PAGE });
+    const after = replies.at(-1)?.id ?? id;
+    page = await board.thread(id, { after, limit: THREAD_PAGE });
+    // A page that reads on from nowhere new ends the read.
+    if (page.replies.at(-1)?.id === after) break;
     replies.push(...page.replies);
   }
   return { message, replies };

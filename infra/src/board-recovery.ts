@@ -139,7 +139,7 @@ async function crashedProcess(
     // As the reviewer settles a spent budget, but its review-settled record never lands.
     const reason = "review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE";
     const { attemptId: _, ...target } = binding;
-    const feedCursor = (await handle.poll({ re: task.id, last: 1 })).cursor;
+    const feedCursor = (await handle.poll({ channel: task.channel, re: task.id, last: 1 })).cursor;
     await handle.reply(task.id, {
       text: [
         `board-verify: stand-in INCOMPLETE evidence of ${attemptId}; the task is failed next, and the record ending its budget never lands.`,
@@ -421,12 +421,14 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
       );
     } else if (scenario === UNSETTLED) {
       record(
-        "settlement record missing: after a person reopened the failed task, the reviewer reviewed it in a new execution budget",
+        "settlement record missing: after a person reopened the failed task, the reviewer saw the reopen on the feed and reviewed it in a new execution budget",
         v.task?.state === "completed" &&
           (v.task.epoch ?? 0) >= 2 &&
           fresh.length === 1 &&
           fresh[0]?.attempt === 1 &&
           fresh[0]?.budgetStartedAt !== v.mine("review-attempt")[0]?.budgetStartedAt &&
+          (fresh[0]?.previousBudget as { endedBy?: string } | undefined)?.endedBy ===
+            "task.reopened" &&
           v.result?.attemptId === fresh[0]?.attemptId &&
           freshSessions.length === 1 &&
           v.mine("review-settled").length === 0,
