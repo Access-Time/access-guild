@@ -261,6 +261,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   const deadlineMs = options.deadlineMs ?? DEFAULT_DEADLINE_MS;
   const maxAttempts = 1 + (options.transientRetries ?? DEFAULT_TRANSIENT_RETRIES);
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const scanIntervalMs = options.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS;
   const log = options.log ?? ((line: string) => console.log(`[board-worker] ${line}`));
   const stopping = new AbortController();
   /** Set when an auth/config failure means no further work can succeed until the operator acts. */
@@ -274,6 +275,8 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   let lastTurn: Promise<unknown> = Promise.resolve();
   const pending = new Set<string>();
   const denied = new Set<string>();
+  /** Tasks whose history Board could not answer, until when they are left alone. */
+  const unreadable = new Map<string, number>();
 
   /** One task at a time: every consideration waits for the one before it. */
   function serially<T>(work: () => Promise<T>): Promise<T> {
@@ -285,6 +288,9 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   async function work(taskId: string): Promise<Consideration> {
     if (halted) return { outcome: "skipped", reason: `worker halted: ${halted}` };
     if (stopping.signal.aborted) return { outcome: "skipped", reason: "worker stopping" };
+    if ((unreadable.get(taskId) ?? 0) > Date.now()) {
+      return { outcome: "skipped", reason: "its history was unreadable; looking again later" };
+    }
     const { message: root } = await board.thread(taskId, { limit: 1 });
     const why = untrusted(root, channel, trustedProducer);
     if (why) {
@@ -405,6 +411,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       history = await readAttemptHistory(board, channel, taskId, actor);
     } catch (error) {
       // Nothing is decided on a history Board could not answer: the task waits for a later look.
+      unreadable.set(taskId, Date.now() + scanIntervalMs);
       await claim.release().catch(() => {});
       throw error;
     }
@@ -810,7 +817,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
    * there whether a person later reopened or unblocked the task.
    */
   async function feedEnd(taskId: string): Promise<string> {
-    return (await board.poll({ channel, re: taskId, last: 1 })).cursor;
+    return (await board.poll({ channel, last: 1 })).cursor;
   }
 
   /**
@@ -927,10 +934,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
 
   void discover();
   void listen();
-  const scan = setInterval(
-    () => void discover(),
-    options.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS,
-  );
+  const scan = setInterval(() => void discover(), scanIntervalMs);
   scan.unref();
 
   return {

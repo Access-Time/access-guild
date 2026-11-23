@@ -628,25 +628,39 @@ describe("a settlement whose review-settled record never landed", () => {
       throw new Error("provider answered 502");
     });
     nextFailRefused(id);
-    start(analysis, { scanIntervalMs: 100, transientRetries: 0 });
+    const worker = start(analysis, { scanIntervalMs: 3_600_000, transientRetries: 0 });
     await incompleteRecords(id, 1);
-    // The feed refuses reads: nothing is reset or settled, and each claim is let go again.
-    board.intercept(({ method, path }) =>
-      method === "GET" && path === "/events"
+    // The feed refuses the read from the evidence's position, and only that one, so live events
+    // still flow: nothing is reset or settled, and each claim is let go again.
+    const evidence = (await reviewerReplies(id))
+      .map((reply) => reply.text.match(/```review-incomplete\n([\s\S]*?)\n```$/)?.[1])
+      .find((body) => body !== undefined);
+    const { feedCursor } = JSON.parse(evidence as string);
+    board.intercept(({ method, path, query }) =>
+      method === "GET" && path === "/events" && query.get("after") === feedCursor
         ? Response.json(
             { error: { code: "invalid_request", message: "bad read" } },
             { status: 400 },
           )
         : undefined,
     );
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    await worker.discover();
+    const refused = await until(
+      () => taskOf(id),
+      (task) => (task?.epoch ?? 0) >= 2 && task?.state === "ready",
+    );
     expect(calls).toHaveLength(1);
-    const during = await taskOf(id);
-    expect(during?.state).not.toBe("failed");
-    expect(during?.epoch ?? 0).toBeGreaterThanOrEqual(2);
+    // Left alone until the next discovery: a direct reference does not claim it again at once.
+    expect(await worker.consider(id)).toMatchObject({
+      outcome: "skipped",
+      reason: expect.stringMatching(/unreadable/),
+    });
+    expect((await taskOf(id))?.epoch).toBe(refused?.epoch);
 
-    // Once the feed answers, the spent budget stands.
+    // Once the feed answers, at the next discovery, the spent budget stands.
     board.intercept(null);
+    vi.setSystemTime(Date.now() + 2 * 3_600_000);
+    await worker.discover();
     await settled(id, "failed");
     expect(calls).toHaveLength(1);
   });

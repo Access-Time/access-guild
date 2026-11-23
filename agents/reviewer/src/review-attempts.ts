@@ -99,7 +99,7 @@ const RECORD =
   /(?:^|\n)```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-settled|review-incomplete|review-blocked)\n((?:(?!```)[^\n]*\n)*?)```$/;
 const PAGE = 200;
 /** At most this many feed pages are read looking for a reopen or unblock. */
-const FEED_PAGES = 50;
+const FEED_PAGES = 100;
 
 function blocks(text: string): { kind: string; data: Record<string, unknown> }[] {
   const [, kind, body] = text.match(RECORD) ?? [];
@@ -190,8 +190,10 @@ async function undoneSince(
   for (let after = feedCursor, pages = 0; pages < FEED_PAGES; pages++) {
     let page: Awaited<ReturnType<Board["poll"]>>;
     try {
-      // The channel's own feed: it reads on from the cursor a newest-events read of it answered.
-      page = await board.poll({ channel, re: taskId, after, wait: 0 });
+      // The channel's whole feed: Vercel's board reads on from its own channel cursor only for a
+      // read naming the channel alone (with `re` too it refuses the cursor), so this task's events
+      // are picked out here.
+      page = await board.poll({ channel, after, wait: 0 });
     } catch (error) {
       if (error instanceof BoardError && error.status === 410 && error.code === "cursor_expired") {
         return "cursor_expired";
@@ -199,7 +201,8 @@ async function undoneSince(
       throw error;
     }
     const event = page.events.find(
-      ({ type }) => type === "task.reopened" || type === "task.unblocked",
+      ({ type, message }) =>
+        message?.id === taskId && (type === "task.reopened" || type === "task.unblocked"),
     );
     if (event) return event.type as BudgetEnd;
     // Caught up: an empty page that moves no further.

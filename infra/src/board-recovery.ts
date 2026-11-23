@@ -139,7 +139,7 @@ async function crashedProcess(
     // As the reviewer settles a spent budget, but its review-settled record never lands.
     const reason = "review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE";
     const { attemptId: _, ...target } = binding;
-    const feedCursor = (await handle.poll({ channel: task.channel, re: task.id, last: 1 })).cursor;
+    const feedCursor = (await handle.poll({ channel: task.channel, last: 1 })).cursor;
     await handle.reply(task.id, {
       text: [
         `board-verify: stand-in INCOMPLETE evidence of ${attemptId}; the task is failed next, and the record ending its budget never lands.`,

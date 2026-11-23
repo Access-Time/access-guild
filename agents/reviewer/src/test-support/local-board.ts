@@ -55,6 +55,8 @@ export interface LocalBoard {
 export type Fault = (request: {
   method: string;
   path: string;
+  /** Its query parameters. */
+  query: URLSearchParams;
   /** Sends the request on to Board and answers its response, for a fault that changes it. */
   forward(): Promise<Response>;
 }) => Response | undefined | Promise<Response | undefined>;
@@ -76,7 +78,8 @@ export async function startLocalBoard(): Promise<LocalBoard> {
           ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
         }),
       );
-    const injected = await fault?.({ method: req.method ?? "GET", path, forward });
+    const query = new URL(req.url ?? "", origin).searchParams;
+    const injected = await fault?.({ method: req.method ?? "GET", path, query, forward });
     const response = injected ?? (await forward());
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
