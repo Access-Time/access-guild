@@ -1,0 +1,46 @@
+# PR review
+
+## Language
+
+**Project knowledge**:
+Durable, project-specific rules and context kept in the project repository, such as AGENTS.md and coding standards, and shared by all agents working on that project.
+_Avoid_: Chat history
+
+**Specification**:
+Requirements identified in GitHub or referenced by a link in a PR, against which its changes are reviewed when accessible. A specification is optional; without accessible requirements, review coverage is general rather than spec-based.
+_Avoid_: Inferred intent
+
+**General review**:
+A review of PR changes against repository standards and engineering correctness, without claiming compliance with an unavailable specification.
+
+**Spec review**:
+A review of PR changes against accessible, linked requirements, reported separately from standards findings.
+
+**Review confidence**:
+A score from 1 to 5 expressing confidence that the reviewed changes are correct, accompanied by evidence and coverage limits. It is separate from the review verdict.
+
+**Review task**:
+A request on the task board to review a fixed PR snapshot. Completion means the review was performed and its validated report accepted on Board, including when its code verdict is FAIL. GitHub delivery is tracked separately.
+_Avoid_: Review job
+
+**Review attempt**:
+One execution of a review task under a valid claim, linked to its review sessions and evidence. Recovery or an authorized manual re-review can require a fresh attempt even when the PR head has not changed.
+
+**Incomplete review**:
+A review whose code or required context could not be sufficiently inspected to reach a verdict. An unavailable optional specification alone does not make a general review incomplete.
+
+**Task board**:
+Vercel Board, the factory's shared authority for tasks, claims, dependencies, and work discussions. Agents claim their own work from it.
+_Avoid_: Coordinator, Markdown queue
+
+**Review channel**:
+The task-board channel from which reviewer agents claim work admitted by the verified, whitelisted GitHub bridge identity.
+
+**GitHub bridge**:
+The supporting application that translates GitHub events into review tasks, consumes accepted Board results and publishes them through scoped GitHub access.
+
+**Publication status**:
+The downstream delivery state of an accepted review result, such as pending, published or failed. It is separate from review-task completion and the report's code verdict.
+
+**Integration**:
+Platform-specific capabilities that connect an external service to factory inputs and outputs. GitHub is the initial integration; others can be added independently.

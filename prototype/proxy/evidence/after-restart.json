@@ -1,0 +1,160 @@
+{
+  "time": "2026-11-23T02:21:47.649855+00:00",
+  "prototype": true,
+  "checks": [
+    {
+      "name": "missing client key rejected",
+      "status": "PASS"
+    }
+  ],
+  "models": [
+    {
+      "model": "gpt-6.1-sol",
+      "checks": [
+        {
+          "name": "streaming",
+          "status": "PASS"
+        },
+        {
+          "name": "spec review + tool round trip",
+          "status": "PASS"
+        },
+        {
+          "name": "fresh request without spec",
+          "status": "PASS"
+        }
+      ],
+      "reviews": {
+        "with_spec": {
+          "explanation": "The implementation returns the required dictionary for positive integer amounts and rejects negative amounts, but it accepts zero, booleans, and positive fractional values. These violate the supplied specification. Review was based on the supplied diff and file contents; no tests were run.",
+          "standards": [
+            "Accept positive integer amounts expressed in cents.",
+            "Reject zero and negative amounts with ValueError.",
+            "Reject booleans and fractional values with ValueError.",
+            "Return {\"amount_cents\": amount_cents} for valid amounts."
+          ],
+          "spec_status": "checked",
+          "spec_findings": [
+            {
+              "path": "payments.py",
+              "line": 2,
+              "problem": "The condition excludes zero, so create_payment(0) returns a payment instead of raising ValueError.",
+              "requirement": "Reject zero amounts with ValueError.",
+              "check_id": "zero_amount"
+            },
+            {
+              "path": "payments.py",
+              "line": 2,
+              "problem": "Neither True nor False is less than zero, so both boolean inputs are accepted and returned instead of raising ValueError.",
+              "requirement": "Reject booleans with ValueError.",
+              "check_id": "amount_type"
+            },
+            {
+              "path": "payments.py",
+              "line": 2,
+              "problem": "Positive fractional values such as 1.5 pass the comparison and are returned instead of raising ValueError.",
+              "requirement": "Reject fractional values with ValueError.",
+              "check_id": "amount_type"
+            }
+          ],
+          "verdict": "FAIL",
+          "confidence": 1,
+          "limitations": [
+            "Static review only; no tests were run."
+          ]
+        },
+        "without_spec": {
+          "explanation": "FAIL: The validation accepts amount_cents=0 and returns a payment, despite the error message stating that the amount must be positive. The function also accepts booleans and fractional values such as True and 1.5 without validation; whether these are invalid inputs cannot be confirmed without an input contract.",
+          "standards": [
+            "Validation behavior should be consistent with its stated constraints.",
+            "Payment amount inputs should have an explicit type and range contract."
+          ],
+          "spec_status": "unavailable",
+          "spec_findings": [],
+          "verdict": "FAIL",
+          "confidence": 2,
+          "limitations": [
+            "No specification was supplied; the positive-amount constraint is inferred from the error message.",
+            "The intended handling of boolean and fractional amounts is unspecified.",
+            "Review is limited to the supplied diff. No code was executed and no tests were run."
+          ]
+        }
+      },
+      "provider": "codex",
+      "catalog_owner": "openai"
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "checks": [
+        {
+          "name": "streaming",
+          "status": "PASS"
+        },
+        {
+          "name": "spec review + tool round trip",
+          "status": "PASS"
+        },
+        {
+          "name": "fresh request without spec",
+          "status": "PASS"
+        }
+      ],
+      "reviews": {
+        "with_spec": {
+          "explanation": "The file matches the diff. create_payment only rejects amounts below zero. It accepts 0, which the spec says must raise ValueError, because the check is `< 0` and not `<= 0`. It also has no type validation. True and False pass through, since bool is an int subclass and True compares as 1 and False as 0. False is accepted for the same reason as 0. Fractional values such as 10.5 are accepted and returned unchanged. Only negative numbers are rejected correctly, and the return shape for valid amounts is correct. Non-numeric input such as a string would raise TypeError from the comparison instead of the required ValueError.",
+          "standards": [
+            "Payment validation spec: amount must be a positive integer number of cents",
+            "Zero and negative amounts must raise ValueError",
+            "Booleans and fractional values must raise ValueError",
+            "Valid amounts return {\"amount_cents\": amount_cents}"
+          ],
+          "spec_status": "checked",
+          "spec_findings": [
+            {
+              "path": "payments.py",
+              "line": 2,
+              "problem": "The guard `amount_cents < 0` lets 0 through, so create_payment(0) returns {\"amount_cents\": 0} instead of raising ValueError. The error message says the amount must be positive, but zero is not positive.",
+              "requirement": "Reject zero and negative amounts with ValueError.",
+              "check_id": "zero_amount"
+            },
+            {
+              "path": "payments.py",
+              "line": 2,
+              "problem": "There is no type or integrality check. True and False are accepted as amounts, and fractional values such as 10.5 are accepted and returned unchanged. Neither raises ValueError. Non-numeric input would raise TypeError, not ValueError.",
+              "requirement": "Reject booleans and fractional values with ValueError.",
+              "check_id": "amount_type"
+            }
+          ],
+          "verdict": "FAIL",
+          "confidence": 5,
+          "limitations": [
+            "Static review of the supplied file and diff only. No code was executed and no tests were run.",
+            "Only the single file payments.py was available, so callers and any existing tests were not reviewed."
+          ]
+        },
+        "without_spec": {
+          "explanation": "No spec was supplied, so this is a general review only and spec_findings is empty. Defects found in the code: (1) The error message says 'amount must be positive', but the check `amount_cents < 0` only rejects negatives, so a zero amount is accepted and a zero-value payment is created. Either the check should be `<= 0` or the message should say 'non-negative', depending on intent. Zero is almost certainly not a valid payment amount. (2) There is no type validation on a monetary value. Booleans are accepted because `True` and `False` are ints in Python, so `create_payment(True)` returns `{'amount_cents': True}`. Fractional floats such as 10.5 are accepted even though the parameter is whole cents. `float('nan')` passes because `nan < 0` is False, and `float('inf')` also passes. Non-numeric input such as a string or None fails only incidentally with a TypeError from the comparison, not a deliberate ValueError. (3) There is no upper bound or maximum check, which may matter for downstream processors. (4) The diff contains no tests covering zero, negative, boolean, or fractional inputs. Because of the accepted zero and the missing type validation, I do not consider the code correct as written.",
+          "standards": [
+            "Validate inputs at function boundaries, especially for financial values",
+            "Represent money as integer minor units (cents) and reject floats and booleans",
+            "Error messages must accurately describe the enforced condition",
+            "New behavior should ship with tests for boundary values (zero, negative, wrong types)"
+          ],
+          "spec_status": "unavailable",
+          "spec_findings": [],
+          "verdict": "FAIL",
+          "confidence": 2,
+          "limitations": [
+            "No spec or requirements were provided, so the intended behavior for zero and for non-integer amounts is inferred from the error message and the parameter name",
+            "Only a 4-line new file was visible; callers, downstream consumers, and any upstream validation are not visible",
+            "No tests are included in the diff, and no code was executed or tests run during this review",
+            "Findings are based solely on static reading of the supplied diff"
+          ]
+        }
+      },
+      "provider": "claude",
+      "catalog_owner": "anthropic"
+    }
+  ],
+  "status": "PASS"
+}

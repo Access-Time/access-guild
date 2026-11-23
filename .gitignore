@@ -1,0 +1,7 @@
+.james/
+prototype/proxy/.state/
+__pycache__/
+prototype/eve/.state/
+prototype/eve/node_modules/
+prototype/eve/.eve/
+prototype/eve/.output/

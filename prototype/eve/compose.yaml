@@ -1,0 +1,32 @@
+name: access-guild-eve-hello-poc
+services:
+  eve:
+    build: .
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      PROXY_BASE_URL: http://proxy:8317/v1
+      PROXY_MODEL: gpt-6.1-sol
+    secrets:
+      - proxy_key
+      - eve_key
+    volumes:
+      - eve-data:/app/.eve/.workflow-data
+    networks: [proxy]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    cpus: 2
+    logging:
+      options: {max-size: "5m", max-file: "2"}
+secrets:
+  proxy_key:
+    file: .state/proxy-key
+  eve_key:
+    file: .state/eve-key
+volumes:
+  eve-data:
+networks:
+  proxy:
+    external: true
+    name: access-guild-proxy-poc_default

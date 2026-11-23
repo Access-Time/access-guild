@@ -1,0 +1,10 @@
+{
+  "session_id": "wrun_01M8363D52D6M35S0NZT4BZ28T",
+  "model_ids": [
+    "local-proxy/gpt-6.1-sol"
+  ],
+  "outcome": "completed",
+  "reply": "Hello world",
+  "auth_rejection": "PASS",
+  "status": "PASS"
+}

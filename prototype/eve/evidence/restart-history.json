@@ -1,0 +1,6 @@
+{
+  "session_id": "wrun_01M8363D52D6M35S0NZT4BZ28T",
+  "status": "PASS",
+  "reply": "Hello world",
+  "evidence": "history-after-restart.ndjson"
+}
