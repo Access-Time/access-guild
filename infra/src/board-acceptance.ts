@@ -14,6 +14,7 @@ import {
 } from "@access-guild/contracts/review-report";
 import { type Board, board, type MessageView } from "@vercel/board";
 import { type OwnershipEvidence, ownershipAcceptance } from "./board-ownership.ts";
+import { type RecoveryEvidence, recoveryAcceptance } from "./board-recovery.ts";
 import { compose, type DockerContext, runningReviewerContainer } from "./docker.ts";
 import { listSessions, type SessionReference, showSessions } from "./evidence.ts";
 import { scanForSecrets } from "./secret-scan.ts";
@@ -173,6 +174,7 @@ export async function boardAcceptance(
   const untrusted: { name: string; task: MessageView }[] = [];
   const cleanup: MessageView[] = [];
   let ownership: OwnershipEvidence | null = null;
+  let recovery: RecoveryEvidence | null = null;
   try {
     // Work the reviewer must refuse, all valid review requests with the bridge's labels.
     untrusted.push({
@@ -414,6 +416,33 @@ export async function boardAcceptance(
       reviewerLogs,
       sessions: () => listSessions(ctx),
     });
+    // Recovery of interrupted work: crashes at each step of an attempt, and a real kill/restart.
+    recovery = await recoveryAcceptance({
+      operator,
+      producer,
+      channel,
+      reviewerActor,
+      request: (label) => {
+        ordinal += 1;
+        return syntheticRequest(run, number + ordinal, label);
+      },
+      waitSeconds: options.waitSeconds,
+      completedEarlier: [created.id],
+      record,
+      reviewerLogs,
+      sessions: () => listSessions(ctx),
+      sessionEvidence: (sessionId) => showSessions(ctx, sessionId),
+      killReviewer: () => compose(ctx, ["kill", "reviewer"]),
+      startReviewer: async () => {
+        const started = reviewerLogs().split("Board identity").length;
+        compose(ctx, ["start", "reviewer"]);
+        for (const deadline = Date.now() + 180_000; Date.now() < deadline; ) {
+          if (reviewerLogs().split("Board identity").length > started) return;
+          await sleep(2_000);
+        }
+        throw new Error("the restarted reviewer did not reach Board within 180s");
+      },
+    });
     return finish({ task: created.id, request, result, report, replies, attemptSessions });
   } finally {
     for (const task of cleanup) {
@@ -460,6 +489,7 @@ export async function boardAcceptance(
                   }
                 : null,
               ownership,
+              recovery,
               checks,
             },
             null,

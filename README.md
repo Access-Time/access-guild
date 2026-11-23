@@ -86,11 +86,12 @@ The reviewer never runs as root: a uid or gid of 0 (or a zero-padded or non-nume
 
 #### Changing the reviewer uid on an existing host
 
-Docker copies the image's ownership into the reviewer's named volumes only when they are first created. If bootstrap later records a different uid (for example, re-run as another Linux user), the existing Eve history and evidence stay owned by the old uid and the reviewer could not write them. `bootstrap` and `up` check both reviewer volumes read-only and stop, naming the volume. They never change ownership or delete anything. Either run bootstrap as the user who owns the volumes, or hand the contents to the new uid explicitly (this keeps the data):
+Docker copies the image's ownership into the reviewer's named volumes only when they are first created. If bootstrap later records a different uid (for example, re-run as another Linux user), the existing Eve history, evidence and Board event cursor stay owned by the old uid and the reviewer could not write them. `bootstrap` and `up` check the reviewer volumes read-only and stop, naming the volume. They never change ownership or delete anything. Either run bootstrap as the user who owns the volumes, or hand the contents to the new uid explicitly (this keeps the data):
 
 ```sh
 docker run --rm --volume=access-guild-factory_reviewer-data:/volume <reviewer base image> chown -R <uid>:<gid> /volume
 docker run --rm --volume=access-guild-factory_reviewer-evidence:/volume <reviewer base image> chown -R <uid>:<gid> /volume
+docker run --rm --volume=access-guild-factory_reviewer-board:/volume <reviewer base image> chown -R <uid>:<gid> /volume
 ```
 
 The error message prints these commands with the pinned base image and your ids. Never remove these volumes to get past the check.
@@ -107,6 +108,7 @@ The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve
 | ------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |
 | Eve session history       | volume `access-guild-factory_reviewer-data` (Eve local World) | Kept by Eve (`retention: "default"`); not pruned by the factory |
 | Local diagnostic evidence | volume `access-guild-factory_reviewer-evidence`               | Factory retention, default 30 days                              |
+| Board event-feed cursor   | volume `access-guild-factory_reviewer-board`                  | Overwritten as events are processed; a replay hint only         |
 | Provider logins           | external proxy auth volume                                    | Never touched by retention                                      |
 | Board tasks/results       | Vercel Board                                                  | Board's own policy; local retention never touches it            |
 
