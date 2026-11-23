@@ -1,5 +1,5 @@
 import type { ReviewReport } from "@access-guild/contracts/review-report";
-import type { Board, ClaimedTask, MessageView } from "@vercel/board";
+import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
 
 /** What a review attempt is bound to: task, attempt, request, repository and PR snapshot. */
 export type Binding = ReviewReport["binding"];
@@ -53,8 +53,9 @@ export function sameSnapshot(run: AttemptRun, binding: Omit<Binding, "attemptId"
 /**
  * A review task's attempts within its current execution budget: those since the reviewer last
  * settled it unfinished (failed or held for a person), as its `review-settled` record says once
- * Board took the settlement; INCOMPLETE or blocked evidence alone ends nothing, since a claim
- * that ended before failing or holding the task leaves it behind. The budget runs from the first one's
+ * Board took the settlement, or as Board's feed shows when that record is missing: a person
+ * reopened or unblocked the task after its INCOMPLETE or blocked evidence. Evidence alone ends
+ * nothing, since a claim that ended before failing or holding the task leaves it behind. The budget runs from the first one's
  * start, so a restarted or replacement process continues the same budget and retry count instead
  * of resetting them. A person reopening or unblocking the task starts a new execution budget.
  */
@@ -93,8 +94,10 @@ export interface StoredReport {
  * anything, fences included, and is never read as a record.
  */
 const RECORD =
-  /(?:^|\n)```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-settled)\n((?:(?!```)[^\n]*\n)*?)```$/;
+  /(?:^|\n)```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-settled|review-incomplete|review-blocked)\n((?:(?!```)[^\n]*\n)*?)```$/;
 const PAGE = 200;
+/** At most this many feed pages are read looking for a reopen or unblock. */
+const FEED_PAGES = 50;
 
 function blocks(text: string): { kind: string; data: Record<string, unknown> }[] {
   const [, kind, body] = text.match(RECORD) ?? [];
@@ -131,13 +134,60 @@ export async function readAttemptHistory(
     if (page.replies.length < PAGE || !last || last === after) break;
     after = last;
   }
-  let history: AttemptHistory = { startedAt: null, attempts: [], reports: [] };
-  for (const reply of replies) {
-    if (reply.by.actor !== actor) continue;
+  const mine = replies.filter((reply) => reply.by.actor === actor);
+  // The current budget starts after the last settlement Board took: a `review-settled` record,
+  // or INCOMPLETE/blocked evidence whose settlement a person has since undone on Board.
+  let start = 0;
+  let unsettled: { index: number; feedCursor: string | null } | null = null;
+  mine.forEach((reply, index) => {
     for (const { kind, data } of blocks(reply.text)) {
       if (kind === "review-settled") {
-        history = { startedAt: null, attempts: [], reports: [] };
-      } else if (kind === "review-report-stored") {
+        start = index + 1;
+        unsettled = null;
+      } else if (kind === "review-incomplete" || kind === "review-blocked") {
+        unsettled = { index, feedCursor: text(data.feedCursor) };
+      }
+    }
+  });
+  const pending = unsettled as { index: number; feedCursor: string | null } | null;
+  if (pending && (await reopenedSince(board, taskId, pending.feedCursor))) start = pending.index + 1;
+  return foldHistory(mine.slice(start));
+}
+
+/**
+ * Whether a person reopened or unblocked the task since `feedCursor`, the feed position the
+ * reviewer took just before writing INCOMPLETE or blocked evidence. Board keeps no transition
+ * history on a task (a reopened or unblocked task reads exactly like one whose claim lapsed), but
+ * its event feed records `task.reopened` and `task.unblocked`, which only follow a fail or hold
+ * that took effect. The feed keeps a task's changes 30 days: a cursor it can no longer replay from
+ * means the evidence is older than that, while a claim whose fail or hold was refused is followed
+ * by the next claim within minutes whenever a reviewer runs, so it counts as undone too.
+ */
+async function reopenedSince(board: Board, taskId: string, feedCursor: string | null) {
+  if (!feedCursor) return false;
+  for (let after = feedCursor, pages = 0; pages < FEED_PAGES; pages++) {
+    let page: Awaited<ReturnType<Board["poll"]>>;
+    try {
+      page = await board.poll({ re: taskId, after, wait: 0 });
+    } catch (error) {
+      if (error instanceof BoardError && [400, 404, 410].includes(error.status)) return true;
+      throw error;
+    }
+    if (page.events.some(({ type }) => type === "task.reopened" || type === "task.unblocked")) {
+      return true;
+    }
+    if (page.events.length === 0 || !page.cursor || page.cursor === after) return false;
+    after = page.cursor;
+  }
+  return false;
+}
+
+/** One execution budget's attempts and stored reports, from its records in thread order. */
+function foldHistory(replies: MessageView[]): AttemptHistory {
+  const history: AttemptHistory = { startedAt: null, attempts: [], reports: [] };
+  for (const reply of replies) {
+    for (const { kind, data } of blocks(reply.text)) {
+      if (kind === "review-report-stored") {
         const attemptId = text(data.attemptId);
         const sha256 = text(data.sha256);
         const leaseUntil = text(data.leaseUntil);
@@ -190,7 +240,7 @@ export async function readAttemptHistory(
           // Continued under a later claim: open again until an end is recorded.
           run.outcome = "interrupted";
           run.cause = null;
-        } else {
+        } else if (kind === "review-attempt-ended") {
           run.outcome = (text(data.outcome) as AttemptOutcome | null) ?? run.outcome;
           run.cause = text(data.cause);
           const ended = Array.isArray(data.sessions) ? data.sessions.filter((s) => !!text(s)) : [];
@@ -425,6 +475,7 @@ export function incompleteEvidence(
   cause: string,
   budget: Budget,
   attempts: AttemptRun[],
+  feedCursor: string,
 ): string {
   return withRecord(
     [
@@ -444,15 +495,16 @@ export function incompleteEvidence(
       budgetStartedAt: budget.budgetStartedAt,
       deadlineAt: budget.deadlineAt,
       attempts,
+      feedCursor,
     },
   );
 }
 
 /**
  * The end of an execution budget: written only after Board failed or held the task under this
- * claim, so a budget never resets on evidence a refused settlement left behind. A process that
- * dies between settling and writing it leaves the budget spent: the next claim, after a person
- * reopens or unblocks the task, settles it again at once, and that settlement starts the next one.
+ * claim, so a budget never resets on evidence a refused settlement left behind. When it is
+ * missing (the process died or Board refused every write after settling), recovery ends the
+ * budget at the evidence once Board's feed shows a person reopened or unblocked the task.
  */
 export function settledRecord(
   outcome: "failed" | "blocked",
@@ -471,6 +523,7 @@ export function blockedEvidence(
   binding: Binding,
   question: string,
   attempts: AttemptRun[],
+  feedCursor: string,
 ): string {
   return withRecord(
     [
@@ -482,6 +535,6 @@ export function blockedEvidence(
       ...attemptLines(attempts),
     ],
     "review-blocked",
-    { ...binding, question, attempts },
+    { ...binding, question, attempts, feedCursor },
   );
 }

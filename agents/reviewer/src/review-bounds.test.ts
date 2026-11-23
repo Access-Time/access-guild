@@ -378,21 +378,26 @@ describe("bounds survive recovery", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("reads a long task thread to its end even when Board answers a full page without a cursor", async () => {
+  it("reads a long task thread to its end, records past its first page included", async () => {
     const { id } = await admitReviewTask(board.bridge);
     for (let n = 0; n < 220; n++) {
       await board.bridge.reply(id, { text: `discussion ${n}`, noSync: true });
     }
+    // Three interrupted attempts, all recorded after the first 200 replies.
+    for (let n = 0; n < 3; n++) await interruptedProcess(board.reviewerProcess());
+    // Without a cursor on any page: reading must not depend on it.
     board.intercept(async ({ method, path, forward }) => {
       if (method !== "GET" || path !== `/messages/${id}`) return undefined;
       const { cursor: _, ...page } = (await (await forward()).json()) as Record<string, unknown>;
       return Response.json(page);
     });
     const { analysis, calls } = recordingAnalysis(board.bridge);
-    start(analysis);
+    start(analysis, { board: board.reviewerProcess() });
 
-    await settled(id, "completed");
-    expect(calls).toHaveLength(1);
+    // The spent retries are found on the second page: the task fails without reviewing again.
+    const task = await settled(id, "failed");
+    expect(calls).toHaveLength(0);
+    expect(task?.reason).toMatch(/3 attempts/);
   }, 30_000);
 });
 
@@ -468,5 +473,66 @@ describe("questions for a person", () => {
 
     expect(calls).toHaveLength(2);
     expect(parseReviewResult(task?.result ?? "").attemptId).toMatch(/-a1$/);
+  });
+});
+
+describe("a settlement whose review-settled record never landed", () => {
+  /** Once Board took `verb` (block or fail), every reviewer reply is refused, as in an outage. */
+  function repliesDownAfter(id: string, verb: "block" | "fail") {
+    let settledOnBoard = false;
+    board.intercept(({ method, path }) => {
+      if (method === "POST" && path === `/tasks/${id}/${verb}`) settledOnBoard = true;
+      else if (settledOnBoard && method === "POST" && path === "/messages") {
+        return new Response("unavailable", { status: 503 });
+      }
+      return undefined;
+    });
+  }
+  const settledRecords = async (id: string) =>
+    (await reviewerReplies(id)).filter((reply) => reply.text.includes("```review-settled"));
+
+  it("reviews with a new budget after a person answers and unblocks, even past the old deadline", { timeout: 20_000 }, async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const answered: boolean[] = [];
+    const { analysis, calls } = recordingAnalysis(board.bridge, async ({ taskId }) => {
+      const { replies } = await board.bridge.thread(taskId, { after: taskId, limit: 200 });
+      answered.push(replies.some((reply) => reply.text === "Review against main."));
+      if (calls.length === 1) throw new ReviewAnalysisError("needs-input", "Which base branch?");
+      return failingReview;
+    });
+    repliesDownAfter(id, "block");
+    start(analysis, { scanIntervalMs: 100, deadlineMs: 400 });
+    await settled(id, "blocked");
+    board.intercept(null);
+    expect(await settledRecords(id)).toHaveLength(0);
+
+    // The person answers after the first budget's deadline.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await board.bridge.reply(id, { text: "Review against main.", noSync: true });
+    await board.bridge.tasks.unblock(id);
+    const task = await settled(id, "completed");
+
+    expect(answered).toEqual([false, true]);
+    expect(parseReviewResult(task?.result ?? "").attemptId).toBe(calls[1]?.input.attemptId);
+    expect(calls[1]?.input.attemptId).toMatch(/-e2-a1$/);
+  });
+
+  it("reviews with a new budget after a person reopens the failed task", { timeout: 20_000 }, async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
+      if (calls.length === 1) throw new Error("provider answered 502");
+      return failingReview;
+    });
+    repliesDownAfter(id, "fail");
+    start(analysis, { scanIntervalMs: 100, transientRetries: 0 });
+    await settled(id, "failed");
+    board.intercept(null);
+    expect(await settledRecords(id)).toHaveLength(0);
+
+    await board.bridge.tasks.reopen(id);
+    const task = await settled(id, "completed");
+
+    expect(calls).toHaveLength(2);
+    expect(parseReviewResult(task?.result ?? "").attemptId).toMatch(/-e2-a1$/);
   });
 });

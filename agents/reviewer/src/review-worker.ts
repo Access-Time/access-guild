@@ -156,6 +156,11 @@ const DEFAULT_TRANSIENT_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 10_000;
 const LISTENER_RETRY_MS = 5_000;
 const DISCOVERY_PAGE = 50;
+/** Tries at the record ending a settled task's budget. */
+const SETTLED_WRITES = 3;
+
+/** A Board write as a claim's owner: a lost claim aborts the attempt and answers null. */
+type AsOwner = <T>(write: () => Promise<T>) => Promise<T | null>;
 /** Board keeps a task's failure, cancel or hold reason up to 1,000 characters. */
 const REASON_MAX = 1_000;
 
@@ -422,14 +427,12 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     const exhaust = async (cause: string, reason: string): Promise<Consideration> => {
       const at = attempts.at(-1)?.attemptId ?? `review-${taskId}`;
       // Establish ownership before writing evidence: a stale owner leaves nothing behind.
-      if (!(await asOwner(() => claim.renew(leaseSeconds)))) return lost(at);
-      await board.reply(taskId, {
-        text: incompleteEvidence(task, reason, cause, budget, attempts),
-        noSync: true,
-      });
+      if (!(await stillOwner(claim, asOwner))) return lost(at);
+      const evidence = incompleteEvidence(task, reason, cause, budget, attempts, await feedEnd(taskId));
+      await board.reply(taskId, { text: evidence, noSync: true });
       if (!(await asOwner(() => claim.fail(reason.slice(0, REASON_MAX))))) return lost(at);
       // Only now is the budget over: a refused fail leaves the evidence but not the reset.
-      await board.reply(taskId, { text: settledRecord("failed", at, claim), noSync: true });
+      await recordSettled(taskId, settledRecord("failed", at, claim));
       log(`task ${taskId} failed: ${reason}`);
       return { outcome: "failed", reason };
     };
@@ -438,7 +441,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
      * a new owner would resume. False when the claim is lost.
      */
     const endAttempt = async (run: AttemptRun, next: string): Promise<boolean> => {
-      if (!(await asOwner(() => claim.renew(leaseSeconds)))) return false;
+      if (!(await stillOwner(claim, asOwner))) return false;
       await board.reply(taskId, { text: attemptEnd(run, next), noSync: true });
       log(`task ${taskId} ${run.attemptId} ended: ${run.cause}`);
       return true;
@@ -464,7 +467,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
           continue;
         }
         // Establish ownership before accepting: a stale owner accepts nothing.
-        if (!(await asOwner(() => claim.renew(leaseSeconds)))) return lost(stored.attemptId);
+        if (!(await stillOwner(claim, asOwner))) return lost(stored.attemptId);
         await board.reply(taskId, { text: reconciledRecord(stored, claim), noSync: true });
         const { message, attachment, sha256 } = stored;
         const done = await complete(
@@ -566,7 +569,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
             if (error instanceof ReviewAnalysisError && error.kind === "needs-input") {
               run.outcome = "needs-input";
               run.cause = error.message.slice(0, 500);
-              return block(claim, binding, run.cause, attempts, asOwner, lost);
+              return block(claim, binding, run, attempts, asOwner, lost);
             }
             if (error instanceof ReviewAnalysisError) {
               run.outcome = error.kind;
@@ -640,12 +643,12 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     claim: ClaimedTask,
     report: ReviewReport,
     signal: AbortSignal,
-    asOwner: <T>(write: () => Promise<T>) => Promise<T | null>,
+    asOwner: AsOwner,
   ): Promise<boolean> {
     const taskId = claim.task.id;
     const attemptId = report.binding.attemptId;
     // Establish ownership again right before storing output: a stale owner stores nothing.
-    const owned = await asOwner(() => claim.renew(leaseSeconds));
+    const owned = await stillOwner(claim, asOwner);
     if (!owned || signal.aborted) return false;
     log(`task ${taskId} lease renewed before storing the report (until ${owned.until})`);
     const bytes = new TextEncoder().encode(`${JSON.stringify(report, null, 2)}\n`);
@@ -662,7 +665,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       noSync: true,
     });
     // The claim may have ended while the reply was on its way: only a renewal after it proves not.
-    const held = signal.aborted ? null : await asOwner(() => claim.renew(leaseSeconds));
+    const held = signal.aborted ? null : await stillOwner(claim, asOwner);
     if (!held || signal.aborted) return false;
     await board.reply(taskId, {
       text: confirmedReportRecord(attemptId, reply.id, { epoch: claim.epoch, until: held.until }),
@@ -677,7 +680,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     claim: ClaimedTask,
     report: ReviewReport,
     stored: ReviewResult["report"],
-    asOwner: <T>(write: () => Promise<T>) => Promise<T | null>,
+    asOwner: AsOwner,
   ): Promise<boolean> {
     const completed = await asOwner(() =>
       claim.complete(
@@ -745,32 +748,64 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     return { report };
   }
 
-  /** Holds the task for a person with the question and the attempts' evidence; nothing is guessed. */
+  /**
+   * Holds the task for a person with the question and the attempts' evidence; nothing is guessed.
+   * The attempt is ended first, so it is never resumed as interrupted, whatever follows.
+   */
   async function block(
     claim: ClaimedTask,
     binding: Binding,
-    question: string,
+    run: AttemptRun,
     attempts: AttemptRun[],
-    asOwner: <T>(write: () => Promise<T>) => Promise<T | null>,
+    asOwner: AsOwner,
     lost: (attemptId: string) => Consideration,
   ): Promise<Consideration> {
     const taskId = claim.task.id;
-    if (!(await asOwner(() => claim.renew(leaseSeconds)))) return lost(binding.attemptId);
-    await board.reply(taskId, {
-      text: blockedEvidence(binding, question, attempts),
-      noSync: true,
-    });
+    const question = run.cause ?? "";
+    if (!(await stillOwner(claim, asOwner))) return lost(binding.attemptId);
+    await board.reply(taskId, { text: attemptEnd(run, "Held for a person."), noSync: true });
+    const evidence = blockedEvidence(binding, question, attempts, await feedEnd(taskId));
+    await board.reply(taskId, { text: evidence, noSync: true });
     const held = await asOwner(() =>
       claim.block(question.slice(0, REASON_MAX), { kind: "needs_input" }),
     );
     if (!held) return lost(binding.attemptId);
     // Only now is the budget over: a refused hold leaves the evidence but not the reset.
-    await board.reply(taskId, {
-      text: settledRecord("blocked", binding.attemptId, claim),
-      noSync: true,
-    });
+    await recordSettled(taskId, settledRecord("blocked", binding.attemptId, claim));
     log(`task ${taskId} blocked for a person: ${question}`);
     return { outcome: "blocked", question };
+  }
+
+  /** Renews `claim` as its owner right before a write that only the owner may make. */
+  function stillOwner(claim: ClaimedTask, asOwner: AsOwner) {
+    return asOwner(() => claim.renew(leaseSeconds));
+  }
+
+  /**
+   * The event feed's position now, for this task: evidence records it so recovery can read from
+   * there whether a person later reopened or unblocked the task.
+   */
+  async function feedEnd(taskId: string): Promise<string> {
+    return (await board.poll({ re: taskId, last: 1 })).cursor;
+  }
+
+  /**
+   * Writes the record that ends a settled task's budget, retrying a few times: Board already took
+   * the settlement, so a lost record only leaves recovery to read Board's feed instead.
+   */
+  async function recordSettled(taskId: string, text: string): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await board.reply(taskId, { text, noSync: true });
+        return;
+      } catch (error) {
+        if (attempt >= SETTLED_WRITES) {
+          log(`task ${taskId} settlement not recorded (${errorText(error)}); recovery reads the feed`);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+      }
+    }
   }
 
   function consider(taskId: string): Promise<Consideration> {
