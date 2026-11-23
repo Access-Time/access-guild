@@ -212,44 +212,54 @@ const RECORD_MAX = 7_000;
 /** Record fields of free text, which may be cut; identifiers and digests never are. */
 const FREE_TEXT = new Set(["cause", "reason", "question"]);
 
-/** `data` with every free-text field cut to `max` characters, however deep. */
-function clipped(data: unknown, max: number): unknown {
-  if (Array.isArray(data)) return data.map((item) => clipped(item, max));
+/**
+ * `data` shrunk, however deep: free-text fields cut to `text` characters and `sessions` lists
+ * keeping their latest `sessions` entries, the rest counted in `sessionsOmitted`. Every session
+ * also has its own `review-session` record.
+ */
+function shrunk(data: unknown, text: number, sessions = Number.POSITIVE_INFINITY): unknown {
+  if (Array.isArray(data)) return data.map((item) => shrunk(item, text, sessions));
   if (!data || typeof data !== "object") return data;
-  return Object.fromEntries(
-    Object.entries(data).map(([key, value]) => [
-      key,
-      FREE_TEXT.has(key) && typeof value === "string" && value.length > max
-        ? `${value.slice(0, max - 1)}…`
-        : clipped(value, max),
-    ]),
-  );
+  const entries: [string, unknown][] = [];
+  for (const [key, value] of Object.entries(data)) {
+    if (FREE_TEXT.has(key) && typeof value === "string" && value.length > text) {
+      entries.push([key, `${value.slice(0, text - 1)}…`]);
+    } else if (key === "sessions" && Array.isArray(value) && value.length > sessions) {
+      entries.push([key, value.slice(-sessions)], ["sessionsOmitted", value.length - sessions]);
+    } else {
+      entries.push([key, shrunk(value, text, sessions)]);
+    }
+  }
+  return Object.fromEntries(entries);
 }
 
 /**
- * A message ending in a record that always parses whole: when it would not fit, the record's
- * free text is cut first, then its oldest attempts are left out (counted in `attemptsOmitted`),
- * and only the readable text before it is truncated. The fence itself is never cut.
+ * A message ending in a record that always parses whole and fits a Board message: when it would
+ * not fit, the record's free text is cut first, then its session lists keep only their latest
+ * entries, then its oldest attempts are left out (counted in `attemptsOmitted`), and the readable
+ * text before it is truncated to whatever room is left. The fence itself is never cut.
  */
 function withRecord(prose: string[], kind: string, data: Record<string, unknown>): string {
-  let record = fenced(kind, data);
-  for (const max of [300, 120, 40]) {
-    if (record.length <= RECORD_MAX) break;
-    record = fenced(kind, clipped(data, max));
-  }
   const attempts = Array.isArray(data.attempts) ? data.attempts : [];
-  for (let kept = attempts.length - 1; record.length > RECORD_MAX && kept >= 1; kept--) {
-    record = fenced(
-      kind,
-      clipped(
-        { ...data, attempts: attempts.slice(-kept), attemptsOmitted: attempts.length - kept },
-        40,
-      ),
-    );
+  const shapes: (() => unknown)[] = [
+    () => data,
+    () => shrunk(data, 300),
+    () => shrunk(data, 120),
+    ...[20, 5, 1].map((sessions) => () => shrunk(data, 40, sessions)),
+    ...attempts.slice(1).map((_, dropped) => () => {
+      const kept = attempts.slice(dropped + 1);
+      return shrunk({ ...data, attempts: kept, attemptsOmitted: dropped + 1 }, 40, 1);
+    }),
+  ];
+  let record = "";
+  for (const shape of shapes) {
+    record = fenced(kind, shape());
+    if (record.length <= RECORD_MAX) break;
   }
   const text = prose.join("\n");
-  const room = MESSAGE_MAX - record.length - 2;
-  const readable = text.length > room ? `${text.slice(0, room - 20)}\n…(truncated)` : text;
+  const room = Math.max(MESSAGE_MAX - record.length - 2, 0);
+  const readable =
+    text.length <= room ? text : room > 40 ? `${text.slice(0, room - 20)}\n…(truncated)` : "";
   return `${readable}\n\n${record}`;
 }
 

@@ -148,6 +148,31 @@ describe("execution that cannot finish", () => {
     expect(parseReviewResult(task?.result ?? "").attemptId).toMatch(/-a1$/);
   }, 30_000);
 
+  it("keeps attempt records within a Board message when one attempt started very many sessions", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async ({ recordSession }) => {
+      for (let n = 0; n < 300; n++) recordSession(`ses_${n}_${"s".repeat(40)}`);
+      throw new Error("provider answered 502");
+    });
+    start(analysis, { transientRetries: 0 });
+    await settled(id, "failed");
+
+    const texts = (await reviewerReplies(id)).map((reply) => reply.text);
+    expect(texts.every((text) => text.length <= 10_000)).toBe(true);
+    const ended = texts
+      .map((text) => text.match(/```review-attempt-ended\n([\s\S]*?)\n```$/)?.[1])
+      .filter((body) => body !== undefined)
+      .map((body) => JSON.parse(body as string));
+    expect(ended).toEqual([
+      expect.objectContaining({ attemptId: calls[0]?.input.attemptId, outcome: "transient" }),
+    ]);
+    // The latest sessions are kept; earlier ones are counted, and each has its own record.
+    expect(ended[0].sessions.at(-1)).toBe(`ses_299_${"s".repeat(40)}`);
+    expect(ended[0].sessions.length + (ended[0].sessionsOmitted ?? 0)).toBe(300);
+    const evidence = await incompleteEvidence(id);
+    expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "retries" });
+  }, 30_000);
+
   it("retries a report the contract rejects, and fails only when no attempt produces a valid one", async () => {
     const { id } = await admitReviewTask(board.bridge);
     const { analysis, calls } = recordingAnalysis(board.bridge, async () => ({
