@@ -78,17 +78,19 @@ async function records(id: string, kind: string): Promise<Record<string, unknown
  * A reviewer process whose container dies mid-attempt: it claims the task, starts an Eve session
  * and is killed once that session is recorded on the task. It never releases the claim.
  */
-async function killedMidAttempt(id: string, sessionId = "ses_interrupted") {
+async function killedMidAttempt(id: string, sessionId = "ses_interrupted", sessions = 1) {
   const dying = await board.killableProcess();
   const { analysis, calls } = recordingAnalysis(board.bridge, async (input) => {
     input.recordSession(sessionId);
+    for (let n = 1; n < sessions; n++) input.recordSession(`${sessionId}_${n}`);
     await aborted(input.signal);
     return failingReview;
   });
   start(analysis, { board: dying.board, scanIntervalMs: 3_600_000 });
   await until(
     async () => (await records(id, "review-session")).length,
-    (count) => count === 1,
+    (count) => count === sessions,
+    20_000,
   );
   dying.kill();
   return calls[0]?.input.attemptId as string;
@@ -115,6 +117,27 @@ describe("recovering an interrupted attempt", () => {
     // One attempt only: resuming it is not a retry.
     expect(await records(id, "review-attempt")).toHaveLength(1);
   });
+
+  it("records the resumption within a Board message however many sessions the attempt started", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    const long = `ses_${"s".repeat(40)}`;
+    const interrupted = await killedMidAttempt(id, long, 300);
+
+    vi.setSystemTime(Date.now() + PAST_LEASE_MS);
+    const recovered = recordingAnalysis(board.bridge);
+    start(recovered.analysis, { board: board.reviewerProcess() });
+    const task = await settled(id, "completed");
+
+    // Analysis still gets every recorded session; the record keeps the latest and counts the rest.
+    expect(recovered.calls[0]?.input.resume?.sessions).toHaveLength(300);
+    expect(parseReviewResult(task?.result ?? "").attemptId).toBe(interrupted);
+    const [resumed] = await records(id, "review-attempt-resumed");
+    expect(resumed).toMatchObject({ attemptId: interrupted });
+    expect((resumed?.sessions as string[]).at(-1)).toBe(`${long}_299`);
+    expect((resumed?.sessions as string[]).length + Number(resumed?.sessionsOmitted ?? 0)).toBe(300);
+    expect((await reviewerReplies(id)).every((reply) => reply.text.length <= 10_000)).toBe(true);
+  }, 60_000);
 
   it("starts a fresh attempt with fresh context when the recorded session cannot be resumed", async () => {
     vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });

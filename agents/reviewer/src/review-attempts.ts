@@ -121,12 +121,15 @@ export async function readAttemptHistory(
   actor: string,
 ): Promise<AttemptHistory> {
   const replies: MessageView[] = [];
-  for (let after: string | undefined; ; ) {
-    const page = await board.thread(taskId, { limit: PAGE, ...(after ? { after } : {}) });
+  // Oldest first: Board answers the replies after a message of the thread (the root, then the
+  // last reply read); without one it would answer the newest. Its `cursor` is a feed position,
+  // not a message to read on from.
+  for (let after = taskId; ; ) {
+    const page = await board.thread(taskId, { limit: PAGE, after });
     replies.push(...page.replies);
-    // The last page: short, or with no cursor that reads on from it.
-    if (page.replies.length < PAGE || !page.cursor || page.cursor === after) break;
-    after = page.cursor;
+    const last = page.replies.at(-1)?.id;
+    if (page.replies.length < PAGE || !last || last === after) break;
+    after = last;
   }
   let history: AttemptHistory = { startedAt: null, attempts: [], reports: [] };
   for (const reply of replies) {
@@ -308,16 +311,18 @@ export function sessionRecord(attemptId: string, sessionId: string): string {
  * to its recorded sessions rather than reasoning again. Not a new attempt: no retry is spent.
  */
 export function resumeRecord(binding: Binding, run: AttemptRun, claim: ClaimedTask): string {
-  return [
-    `Review attempt ${binding.attemptId} resumed for ${target(binding)} under claim epoch ${claim.epoch} (lease until ${claim.until}), continuing Eve session(s) ${run.sessions.join(", ")}.`,
-    "",
-    fenced("review-attempt-resumed", {
+  return withRecord(
+    [
+      `Review attempt ${binding.attemptId} resumed for ${target(binding)} under claim epoch ${claim.epoch} (lease until ${claim.until}), continuing Eve session(s) ${run.sessions.join(", ")}.`,
+    ],
+    "review-attempt-resumed",
+    {
       attemptId: binding.attemptId,
       sessions: run.sessions,
       claimEpoch: claim.epoch,
       leaseUntil: claim.until,
-    }),
-  ].join("\n");
+    },
+  );
 }
 
 /**
