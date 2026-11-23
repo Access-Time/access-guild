@@ -55,6 +55,8 @@ export interface LocalBoard {
 export type Fault = (request: {
   method: string;
   path: string;
+  /** Sends the request on to Board and answers its response, for a fault that changes it. */
+  forward(): Promise<Response>;
 }) => Response | undefined | Promise<Response | undefined>;
 
 export async function startLocalBoard(): Promise<LocalBoard> {
@@ -66,16 +68,16 @@ export async function startLocalBoard(): Promise<LocalBoard> {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const path = (req.url ?? "").replace(/^\/api\/board/, "").replace(/\?.*$/, "");
-    const injected = await fault?.({ method: req.method ?? "GET", path });
-    const response =
-      injected ??
-      (await (team as Board).fetch(
+    const forward = () =>
+      (team as Board).fetch(
         new Request(`${origin}${req.url}`, {
           method: req.method ?? "GET",
           headers: req.headers as Record<string, string>,
           ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
         }),
-      ));
+      );
+    const injected = await fault?.({ method: req.method ?? "GET", path, forward });
+    const response = injected ?? (await forward());
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
   };

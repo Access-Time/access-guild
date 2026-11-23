@@ -116,7 +116,8 @@ export async function readAttemptHistory(
   for (let after: string | undefined; ; ) {
     const page = await board.thread(taskId, { limit: PAGE, ...(after ? { after } : {}) });
     replies.push(...page.replies);
-    if (page.replies.length < PAGE) break;
+    // The last page: short, or with no cursor that reads on from it.
+    if (page.replies.length < PAGE || !page.cursor || page.cursor === after) break;
     after = page.cursor;
   }
   let history: AttemptHistory = { startedAt: null, attempts: [], reports: [] };

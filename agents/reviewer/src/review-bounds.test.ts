@@ -267,6 +267,23 @@ describe("bounds survive recovery", () => {
     await settled(id, "completed");
     expect(calls).toHaveLength(1);
   });
+
+  it("reads a long task thread to its end even when Board answers a full page without a cursor", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    for (let n = 0; n < 220; n++) {
+      await board.bridge.reply(id, { text: `discussion ${n}`, noSync: true });
+    }
+    board.intercept(async ({ method, path, forward }) => {
+      if (method !== "GET" || path !== `/messages/${id}`) return undefined;
+      const { cursor: _, ...page } = (await (await forward()).json()) as Record<string, unknown>;
+      return Response.json(page);
+    });
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis);
+
+    await settled(id, "completed");
+    expect(calls).toHaveLength(1);
+  }, 30_000);
 });
 
 describe("failures only the operator can fix", () => {
