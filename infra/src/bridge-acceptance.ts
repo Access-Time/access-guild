@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
+import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
 import type { Board, ThreadSummaryView } from "@vercel/board";
 
 /**
@@ -25,6 +26,11 @@ export interface BridgeAcceptanceOptions {
   draftPr?: number;
   forkPr?: number;
   disallowedRepository?: string;
+  /**
+   * The operator pushed a commit to the PR after it was admitted, so GitHub's own `synchronize`
+   * delivery must have superseded the older head's task.
+   */
+  expectSupersession?: boolean;
   evidenceDir?: string;
 }
 
@@ -91,13 +97,19 @@ export async function bridgeAcceptance(
     hint: "Run `pnpm factory down` first: admission must not depend on the reviewer.",
   });
 
-  // 1. The task GitHub's own signed delivery created when the PR was opened.
+  // 1. The task GitHub's own signed deliveries created for the PR's current head, and the
+  // superseded tasks of its older heads.
   let found: ThreadSummaryView | undefined;
+  let older: ThreadSummaryView[] = [];
   for (let waited = 0; ; waited += 5) {
-    found = (await tasksFor(options.repository, options.pr)).find(
-      (task) => !task.message.text.includes('"deliveryId": "acceptance-'),
+    const produced = await tasksFor(options.repository, options.pr);
+    const current = produced.filter(
+      (task) => task.message.labels?.[SUPERSEDED_BY_LABEL] === undefined,
     );
-    if (found || waited >= options.waitSeconds) break;
+    found = current.find((task) => !task.message.text.includes('"deliveryId": "acceptance-'));
+    older = produced.filter((task) => task.message.labels?.head !== found?.message.labels?.head);
+    const settled = found && current.length === 1 && (!options.expectSupersession || older.length);
+    if (settled || waited >= options.waitSeconds) break;
     await sleep(5_000);
   }
   if (
@@ -132,9 +144,38 @@ export async function bridgeAcceptance(
   });
   record("task text carries no webhook secret", !task.text.includes(options.webhookSecret));
 
-  const event = (pr: number, repository = request.repository) =>
+  // Older heads' tasks: called off (or kept, when already completed) and marked superseded by
+  // the current head, with their history intact.
+  const head = request.pullRequest.head.sha;
+  const stale = older.filter(
+    (other) =>
+      other.message.task?.owner !== options.producer ||
+      other.message.labels?.[SUPERSEDED_BY_LABEL] !== head ||
+      !["canceled", "completed"].includes(other.message.task?.state ?? ""),
+  );
+  if (options.expectSupersession || older.length > 0) {
+    record(
+      "every older head's task is superseded by the current head",
+      older.length > 0 && stale.length === 0,
+      {
+        currentHead: head,
+        older: older.map((other) => ({
+          taskId: other.message.id,
+          head: other.message.labels?.head,
+          state: other.message.task?.state,
+          supersededBy: other.message.labels?.[SUPERSEDED_BY_LABEL] ?? null,
+        })),
+        hint:
+          older.length > 0
+            ? undefined
+            : "Push a commit to the PR after it was admitted, then rerun with --expect-supersession.",
+      },
+    );
+  }
+
+  const event = (pr: number, repository = request.repository, action = "opened") =>
     JSON.stringify({
-      action: "opened",
+      action,
       number: pr,
       repository: {
         id: repository.id,
@@ -173,11 +214,26 @@ export async function bridgeAcceptance(
       taskId: replay.json?.taskId,
     },
   );
+  // A different event for the same head, and a stale opening, both converge on it too.
+  const synchronize = event(options.pr, request.repository, "synchronize");
+  const resync = await deliver(synchronize, sign(synchronize));
   record(
-    "redelivery created no second task",
-    (await tasksFor(options.repository, options.pr)).filter(
-      (t) => t.message.labels?.head === request.pullRequest.head.sha,
-    ).length === 1,
+    "signed synchronize for the current head admits the same task",
+    resync.status === 202 && resync.json?.taskId === task.id,
+    { status: resync.status, taskId: resync.json?.taskId },
+  );
+  const afterReplays = await tasksFor(options.repository, options.pr);
+  record(
+    "redeliveries created no second task",
+    afterReplays.filter((t) => t.message.labels?.head === head).length === 1,
+  );
+  record(
+    "redeliveries left the current task open and older ones closed",
+    afterReplays.every((t) =>
+      t.message.labels?.head === head
+        ? t.message.labels?.[SUPERSEDED_BY_LABEL] === undefined
+        : t.message.task?.state !== "ready" && t.message.task?.state !== "claimed",
+    ),
   );
 
   // 4. The task is claimable from the trusted producer, then handed back.

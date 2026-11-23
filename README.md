@@ -121,7 +121,7 @@ The bridge (`apps/github`) is its own Vercel project and never part of Compose. 
    | `BOARD_PRODUCER_PROFILE`      | optional: producer profile, default `github-bridge`                   |
    | `GITHUB_API_URL`              | optional: GitHub API base, default `https://api.github.com`           |
 
-4. **Board access**: the production deployment authenticates to Board with its own OIDC token as `vercel:project:<project id>:production` (the project id is in `apps/github/.vercel/project.json`); no Board token is stored. Board's default grant g2 already lets team projects post and label, but it also lets every other project, previews included, do so. Narrow it so only the bridge writes the review channel, for example `npx @vercel/board@0.54.0 grants create --project <bridge project> --environment production --can 'review=read,post,label'` plus closing `review` to other projects (`npx @vercel/board@0.54.0 grants explain review` shows what decides it; `vercel board` works too on a CLI release that carries it). Reviewers trust the principal, not the `github-bridge` display profile.
+4. **Board access**: the production deployment authenticates to Board with its own OIDC token as `vercel:project:<project id>:production` (the project id is in `apps/github/.vercel/project.json`); no Board token is stored. Board's default grant g2 already lets team projects post and label, but it also lets every other project, previews included, do so. Narrow it so only the bridge writes the review channel, for example `npx @vercel/board@0.54.0 grants create --project <bridge project> --environment production --can 'review=read,post,label'` plus closing `review` to other projects (`npx @vercel/board@0.54.0 grants explain review` shows what decides it; `vercel board` works too on a CLI release that carries it). Reviewers trust the principal, not the `github-bridge` display profile. Superseding obsolete tasks needs nothing more: `read` lists them, `label` marks them, and canceling is the owner's right. Keep `BOARD_PRODUCER_PROFILE` unchanged once tasks exist, since a profile can cancel only the tasks it made.
 5. **Deployment Protection**: GitHub cannot log in. Use Standard Protection (production domains stay public) and point the webhook at the production domain, never a generated per-deployment URL, which Standard Protection protects.
 6. **Deploy**: `vercel deploy --prod` from `apps/github` (or the Git integration). Then open a non-draft PR in an enabled repository.
 
@@ -137,10 +137,10 @@ pnpm factory bridge-verify \
   --producer vercel:project:<project id>:production \
   --team <team slug> [--board-name <name>] [--channel review] \
   [--draft-pr <draft PR>] [--fork-pr <fork PR>] [--disallowed-repo <owner>/<other>] \
-  [--evidence docs/evidence/github-review-intake]
+  [--expect-supersession] [--evidence docs/evidence/github-review-intake]
 ```
 
-It waits for the task GitHub's own signed delivery created, checks the task owner is exactly the bridge principal and its review request is valid and secret-free, sends an unsigned delivery (which must be refused by the bridge itself, not by Deployment Protection), a tampered one and a signed replay (same task, no second one), checks the optional draft, fork and disallowed-repository cases, then claims the task from the trusted producer and releases it. The webhook secret is never printed or written to evidence.
+It waits for the task GitHub's own signed delivery created for the PR's current head, checks the task owner is exactly the bridge principal and its review request is valid and secret-free, sends an unsigned delivery (which must be refused by the bridge itself, not by Deployment Protection), a tampered one and signed `opened` and `synchronize` replays (same task, no second one), checks the optional draft, fork and disallowed-repository cases, then claims the task from the trusted producer and releases it. To prove supersession, push a commit to the PR after its first task was admitted and pass `--expect-supersession`: every older head's task must then be canceled (or completed) and labelled `superseded-by` the current head. The webhook secret is never printed or written to evidence.
 
 ## Contributing
 
