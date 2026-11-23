@@ -1,17 +1,18 @@
 # Architecture
 
-Status: factory foundation (first slice). Agreed design is summarized here; the glossary defines terms.
+Status: factory foundation plus GitHub review intake (signed PR events and scheduled reconciliation become Board review tasks). Agreed design is summarized here; the glossary defines terms.
 
 ```text
                  Vercel (public HTTPS)                    Docker host (private)
 GitHub ──webhook──▶ apps/github bridge ──▶ Board ◀──outbound── reviewer (Eve) ──▶ proxy ──▶ provider
-                    (separate deployment)  (tasks)             127.0.0.1:3002     internal   (GPT Sol)
+   ▲                (separate deployment)  (tasks)             127.0.0.1:3002     internal   (GPT Sol)
+   └─ open PRs read by bridge reconciliation ◀── Vercel cron (every 5 min) or operator
 ```
 
 ## Deployment boundaries
 
 - **Self-hosted runtime (root `compose.yaml`)**: upstream CLIProxyAPI and the reviewer Eve agent. Started with `pnpm factory up` after credential bootstrap; plain `docker compose up` would skip the factory's env-override and ownership checks. No inbound public endpoint, tunnel or worker callback: agents reach Board and GitHub outbound only.
-- **GitHub bridge (`apps/github`, Vercel)**: deployed independently from this monorepo. It verifies signed GitHub webhooks, admits review tasks to Board, and publishes accepted results. It is not in Compose and never needs network access to Docker services. It is delivered by the GitHub review intake slice; this foundation only reserves its workspace location and keeps Compose free of it.
+- **GitHub bridge (`apps/github`, Vercel)**: deployed independently from this monorepo as its own Vercel project. It verifies signed GitHub webhooks and admits review tasks to Board, and reconciles enabled repositories' open PRs on a schedule to recover missed deliveries (see [GitHub bridge](#github-bridge)); publishing accepted results arrives with the publication slice. It is not in Compose and never needs network access to Docker services.
 - **Board (Vercel)**: authoritative task, claim and result store. Not self-hosted.
 
 ## Self-hosted runtime
@@ -43,6 +44,101 @@ Local diagnostic evidence lives in a separate `reviewer-evidence` volume. `agent
 
 Retention (`DIAGNOSTIC_RETENTION_DAYS`, default 30, set by bootstrap) runs in the reviewer at startup and hourly, and on demand through `pnpm factory prune`. It removes sessions whose last activity is older than the period, including abandoned ones whose turn never settled, and touches nothing but session evidence files. Board and provider retention are separate policies. Operators read evidence through `pnpm factory sessions|inspect|prune`, which run `src/evidence-cli.ts` in a one-off container from the reviewer image with only the evidence volume mounted (read-only except for prune; no network, resource limits), so evidence stays readable when the reviewer is down. A review attempt maps to every session titled with it.
 
+## GitHub bridge
+
+`apps/github` is two Vercel Node.js functions: `POST /api/github/webhook` (`src/webhook.ts`), the GitHub App's webhook URL, and [reconciliation](#reconciliation) at `/api/github/reconcile`. Both admit through one path (`src/admission.ts`). Per delivery, within an 8 s budget below GitHub's 10 s deadline:
+
+1. Reads the body as bytes and checks `X-Hub-Signature-256` (HMAC-SHA256 of those exact bytes, constant-time) before parsing anything. Missing, malformed or mismatched signatures answer 401.
+2. Handles `pull_request` `opened`, `reopened`, `ready_for_review` and `synchronize` (new commits) alike, each only prompting a read of current PR state, and `issue_comment` `created` carrying a [manual review command](#manual-re-review). Ping answers 200; other events, such as published reviews and review comments, and other actions, including `edited` and `converted_to_draft`, are ignored with 200. Missed deliveries are recovered by [reconciliation](#reconciliation).
+3. Requires the repository in `GITHUB_ALLOWED_REPOSITORIES` (403 otherwise, before any GitHub call), then mints an installation token scoped to that one repository id with `pull_requests: read` (plus `metadata: read` for a manual command); GitHub refusing it (not selected, uninstalled) answers 403. Fork PRs need no access to the contributor fork: the PR is read through the base repository and checked out later via `refs/pull/<n>/head`.
+4. Reads current PR state rather than trusting the delivery: closed PRs are ignored and drafts deferred (200, no task); the head SHA pinned is the one GitHub reports now.
+5. Creates a Board review task in `BOARD_REVIEW_CHANNEL` with labels `kind=review`, `repository`, `pr`, `head`, `trigger` (`automatic` or `manual`), kept off sync (`noSync`). Its text is a one-line summary plus the review request (`packages/contracts`) in a fenced `review-request` block. No PR title, body or credential is copied into it.
+6. Supersedes the PR's review tasks for other heads (see [Supersession](#supersession)), whatever the trigger, also when the PR is a draft.
+7. Answers 202 with the task id only after Board confirmed creation and recorded supersession. Board failing or not answering within the budget answers 503, so GitHub records a failed delivery; there is no local queue. GitHub does not redeliver on its own: the next [reconciliation](#reconciliation) run (or an operator redelivery) retries, and every step is idempotent.
+
+### Review request and idempotency
+
+The request (`access-guild.review-request/v1`) holds `requestId`, `trigger`, `source` (event, action, delivery id, installation id, received time), `repository` (id, full name, URL), `pullRequest` (number, URL, head SHA/ref/repository, base SHA/ref, `fromFork`, `checkoutRef`) and `requirements` (issues the PR closes by GitHub's keywords and links it labels as specifications; at most 10, never fetched here). Reviewers validate it with `parseReviewTaskText`.
+
+`requestId` is the Board idempotency key. It is semantic, not per delivery, so redeliveries and an unacknowledged creation retried later return the existing task.
+
+- Automatic: `github:<repository id>:pr:<number>:head:<sha>:automatic`. Every admitting event for the same head (concurrent ones included) reuses it; `source` records the delivery that created the task. A base-branch change (`edited`) at an unchanged head keeps the same identity, so it creates no new automatic work; a manual re-review covers it.
+- Manual: `github:<repository id>:pr:<number>:manual:<comment id>`, one per command comment. A new command is a new request with a fresh task, even at an unchanged head, and automatic deduplication never suppresses it because the keys differ. A replayed or redelivered command returns its task as it is, even after the head moved: the task stays pinned to the head current when the command was admitted, and once a later head superseded it the replay finds it canceled (200 `ignored`) and never revives it. Reviewing the new head takes a new command.
+
+`trigger` is `{ kind: "automatic" }` or `{ kind: "manual", commentId, commentUrl, requestedBy: { login, id }, authorization }`, where `authorization` is `{ kind: "repository-permission", role }` (the role GitHub reported, e.g. `write`, `maintain`, `admin` or a custom role based on them) or `{ kind: "automation-allowlist" }`. The comment's text is never copied into the request. `source.event` is `pull_request` or `issue_comment`.
+
+### Manual re-review
+
+A maintainer requests a fresh review, for example after a specification or repository rules changed without a new commit, by commenting on the PR conversation. The command grammar: a line of a newly created comment that starts with `@reviewer review` (case-insensitive), optionally followed by a note on that line or others. A mention inside a sentence, a quoted reply (`> @reviewer review`), a line in fenced code and `@reviewer reviewed` are not commands. Edited and deleted comments never request a review (post a new comment instead), nor do comments on plain issues, published reviews or review comments (those are separate events the bridge ignores).
+
+Authority never comes from text in the delivery. After the signature and repository checks, the bridge asks GitHub for the comment author's role with `GET /repos/{owner}/{repo}/collaborators/{login}/permission` (installation token, Metadata read). The legacy base `permission` must be `write` or `admin`; `maintain` maps to write and custom roles to their base, so `triage`, `read`, `none` and unknown accounts (404) are refused with 403 and no task. An account in `GITHUB_REVIEW_AUTOMATION_ALLOWLIST` (logins, set only in the bridge's Vercel environment) is authorized without a role lookup; allowlist App bot accounts (`<app slug>[bot]`), which ordinary accounts cannot register. The author checked is the comment's author as GitHub signed it into the delivery, never a login named in the comment or the PR's author. GitHub failing or rate-limiting the lookup answers 503 for retry.
+
+Loop prevention: a comment posted through the bridge's own App (`performed_via_github_app` matching `GITHUB_APP_ID` by App ID or client ID) is ignored before any GitHub call, even if its bot login is allowlisted, so later bridge status comments or published reviews quoting the command cannot trigger reviews. Reviewer agents in Docker hold no GitHub credentials and cannot comment. Other factory agents are not excluded for being bots: an allowlisted automation account's command is admitted.
+
+The manual task reads current PR state like any admission: closed PRs are ignored and drafts deferred, the head pinned is GitHub's current one and requirement references come from the current PR description. Changed specifications and target-branch rules are therefore reconsidered by the fresh attempt without a code change. References stay references: the command grants no access to sources the reviewer could not already read. A manual task is review work pinned to its head, so the admission runs the same [supersession](#supersession) pass as an automatic one, and a later head supersedes it like any review task.
+
+### Supersession
+
+A new head makes the PR's review tasks for other heads obsolete. After admitting (or deferring a draft), the delivery lists the bridge producer's own review tasks for the PR, automatic and manual alike (labels `kind`, `repository`, `pr`; other producers' tasks are never touched), then reads the PR from GitHub again, and supersedes every listed task whose `head` differs from that head:
+
+- an unfinished task (ready, claimed, blocked, failed) is canceled with reason `superseded by head <sha>`, which ends any claim; a completed task keeps its state and result;
+- each gets the label `superseded-by=<sha>` (`SUPERSEDED_BY_LABEL` in `packages/contracts`). Threads, replies, reports and results are never edited or deleted.
+
+Reading the head only after listing is what makes late and reordered deliveries safe: a task is superseded only for a head that was no longer current after the task existed, so a delivery that read an older head can never supersede newer work. If the head moved during the delivery itself, the task it just admitted is superseded by the same rule and it answers 200 `superseded`; the newer head's own delivery admits that head. A delivery for an older head that arrives late reads the current head, so it converges on the current task, and the idempotency key returns an obsolete task as it is (canceled), never revived. A head that returns after it was superseded (force-pushed back) therefore keeps its canceled task: the delivery answers 200 `ignored` and a manual re-review requests a fresh review of it.
+
+What owners of obsolete work see: a reviewer holding a canceled task gets `claim_lost` on its next renew or completion, and reads the task's `canceled` state, reason and `superseded-by` label. Cancellation does not stop reasoning already running; the reviewer's lease handling stops it. A completed review of an obsolete head carries `superseded-by`; publication must not deliver it as current, and still compares the reviewed head with GitHub's current head before writing, because the label can lag a push and lease fencing does not make GitHub writes exactly-once.
+
+The listing reads at most 500 of the PR's review tasks (10 pages of 50, oldest first). A PR with more fails the delivery with 503 `failed`, reason `more than 500 review tasks on Board for the PR; …`, rather than supersede from a partial list; the task it admitted is named in the response.
+
+Supersession relies on a delivery or reconciliation for each new head. Board lists can trail writes briefly on Vercel; the delivery also considers the task it just created, and a later delivery or reconciliation completes anything a trailing list missed.
+
+### Reconciliation
+
+Webhook delivery is best effort: GitHub does not retry failed deliveries, the App's webhook can be inactive and the bridge can be redeploying or failing. Reconciliation (`src/reconcile.ts`) recovers the review work missed deliveries would have admitted, from GitHub and Board state alone.
+
+**Invocation.** `GET` or `POST /api/github/reconcile` with `Authorization: Bearer <CRON_SECRET>`, compared in constant time; anything else answers 401 before any GitHub or Board call, and an unset or shorter-than-16-character `CRON_SECRET` answers 500 naming the setting. Two callers present it:
+
+- **Schedule**: the build registers a Vercel Cron Job `{ path: "/api/github/reconcile", schedule: "*/5 * * * *" }` in the Build Output API `config.json`. Route, schedule and interval have one source, `apps/github/src/reconcile-schedule.ts` (exported as `@access-guild/github/reconcile-schedule`), shared by the build, the scan window's rotation and `bridge-verify`'s check of the deployed cron. Vercel invokes cron jobs only on the production deployment, with `GET` and the deployment's own `CRON_SECRET`, within the scheduled minute on Pro and Enterprise. Hobby limits cron jobs to once a day and fails the deployment, so five-minute reconciliation needs a Pro or Enterprise team. Vercel does not retry a failed invocation and may occasionally skip or repeat one; the next run covers either. Cron Jobs are Vercel's legacy scheduler, to be migrated to Schedules (public beta; a `path` schedule with `requestMethod: "GET"` calls this route the same way, also with `CRON_SECRET`, but the Build Output API documents only `crons`).
+- **Operator**: `pnpm factory bridge-reconcile` when enabling or recovering the bridge, and `pnpm factory bridge-verify --missed-pr` in acceptance. Runs carrying `x-vercel-cron-schedule` are recorded as `scheduled`, others as `operator`.
+
+**Scan.** For each repository in `GITHUB_ALLOWED_REPOSITORIES` only (other repositories are never listed):
+
+1. `GET /repos/{owner}/{repo}/installation` with the App JWT finds the installation that reaches it; GitHub's 404 (not installed, uninstalled, repository no longer selected) records the repository as `rejected`.
+2. An installation token scoped to that repository (`pull_requests: read`) lists its open PRs, 100 per page, at most 10 pages (more is reported `truncated`).
+3. For each open PR in the run's window, the bridge producer's own review tasks for the PR are read from Board. The PR is `current`, with no write, when no task needs supersession for the listed head and either the head's automatic task exists (in any state: ready, claimed, completed, canceled) or the PR is a draft. A PR with more than 500 review tasks is recorded `failed` with the same reason as a delivery, never judged from a partial list.
+4. Otherwise the PR goes through [admission](#github-bridge) exactly as a delivery: the same repository policy, a repository-id-scoped installation token, a fresh read of current PR state (the listing's head only decides whether to look), the semantic automatic key `github:<repository id>:pr:<number>:head:<sha>:automatic` and supersession. The review request's `source` is `{ kind: "github-reconciliation", run, runId, installationId, receivedAt }`.
+
+Because the key and supersession are shared, reconciliation never duplicates same-head automatic work a delivery admitted (or the reverse), never revives a canceled task for a head that returned, and supersedes older heads' tasks a missed `synchronize` left open. Manual tasks are keyed by their command comment, so manual history neither suppresses automatic recovery nor blocks a later `@reviewer review`. Reconciliation creates only automatic work: a command comment whose delivery was missed is not recovered (comment again). Closed PRs are not listed.
+
+**Bounds and resumption.** A run considers at most 100 PRs, stops starting work after 40 s (the function's `maxDuration` is 60 s) and gives each admission the webhook's 8 s deadline. PRs are ordered by repository and number; a scheduled run's window starts at `floor(now / 5 min) × 100` modulo their count and wraps, so consecutive runs cover every PR whatever happened before. An operator run passes `?from=<index>` and walks to the end of the list; `bridge-reconcile` follows the reported `next` until it wraps. No cursor, lock or progress is kept in function memory or disk: Board tasks are the progress, and concurrent or repeated runs converge on the same idempotency keys.
+
+**Outcomes.** The response, and one structured log line per repository and PR (`event: reconciliation.repository` / `reconciliation.pull_request` with the `runId`) in the deployment's runtime logs, record each outcome: repositories `listed`, `truncated`, `rejected` or `failed`; PRs `current`, `admitted`, `superseded`, `ignored`, `rejected` or `failed` with a reason (and Board's error code). A failure for one repository or PR (GitHub outage or rate limit, Board outage, an unknown acknowledgement, a deadline) never stops the scan. The run answers 200 `reconciled`, or 503 `failed` when anything failed or was left unreached, which the Cron Jobs tab's logs show; the next run retries from the same comparison. An unacknowledged creation is found again by its key (`current` next run). Installation tokens are minted per run, so their one-hour expiry cannot outlive one.
+
+### Identity and credentials
+
+On Vercel the bridge's Board handle uses the deployment's OIDC token, so no Board credential is stored. Tasks are owned by the bridge project's production principal `vercel:project:<project id>:production` and written by its profile `github-bridge` (`<principal>+github-bridge`). The principal is what reviewers trust (`claim --from <principal>`); profiles are attribution only, so the bridge project must contain nothing but the bridge. Board's default grant g2 lets every project on the team, previews included, post and label everywhere, so a display name or channel alone never proves the producer.
+
+The App private key and webhook secret exist only as sensitive environment variables of the bridge's Vercel project, read per request; errors name the setting, never its value. Board payloads and logs carry no credentials.
+
+### Deployment shape
+
+`pnpm --filter @access-guild/github build` bundles each function with esbuild into a Build Output API v3 tree (`apps/github/.vercel/output`, gitignored) with request helpers off, so Vercel hands the webhook the raw body: `functions/api/github/webhook.func` (`maxDuration` 15 s) and `functions/api/github/reconcile.func` (60 s), plus the reconciliation cron in `config.json`. Vercel's static build detects that tree after the build command. Settings: [README](../README.md#deploy-the-github-bridge).
+
+### Hosted acceptance status
+
+Not yet run. Automated tests cover the webhook and reconciliation routes at their HTTP boundary against a GitHub API double and Board's local backend (including Board outage, lost acknowledgement and no answer; repeated, concurrent and reordered deliveries; a push landing mid-delivery; supersession of ready, claimed and completed tasks; missed opening, readiness and head updates recovered by reconciliation; GitHub and Board failures mid-scan; revoked installations; unauthenticated runs; paging and bounded runs over 130 PRs), and rehearse the built functions over HTTP with a local Board that authenticates the bridge as a project principal. They do not prove hosted behavior. Pending, needing the operator's GitHub App, Vercel project and team Board (see [README](../README.md#hosted-acceptance)):
+
+- a real GitHub delivery reaching the production domain through Deployment Protection, and an unsigned/tampered one refused by the bridge itself;
+- Vercel detecting the Build Output API tree from the build command, Node.js 24 runtime, and the deployment's OIDC token authenticating the Board handle inside a Build Output API function;
+- the task's owner on the hosted Board being exactly the bridge's production principal, with the narrowed grants, and the task claimable with `from` that principal;
+- installation-token scoping on the real App (selected repositories, `pull_requests: read`), including a fork PR and a draft PR;
+- a real `@reviewer review` comment delivered as `issue_comment` (Issues read permission), the collaborator-permission lookup with a `metadata: read` installation token, and a read-only caller refused (`bridge-verify --manual`);
+- admission completing within GitHub's 10 s deadline while the Docker reviewer is stopped: `bridge-verify` times its own signed deliveries that admit or find a task and fails at 10 s or more; GitHub's own deliveries are checked by hand in the App's Recent Deliveries;
+- a real push's `synchronize` delivery superseding the older head's automatic and manual tasks: the bridge's own grant canceling and labelling its tasks, and hosted list lag after a push;
+- concurrent same-id task creation converging on one task on the hosted Board (verified only on the local backend);
+- the reconciliation cron registered from the Build Output API `crons` on the team's plan (Pro or Enterprise), firing every five minutes with the deployment's `CRON_SECRET` through Deployment Protection, and recovering a PR opened while the App's webhook was inactive (`bridge-verify --missed-pr`); `vercel crons list --json` output shape, which the check reads loosely;
+- the real `GET /repos/{owner}/{repo}/installation` answer for an uninstalled App or unselected repository, and name-scoped (`repositories`) installation tokens for listing.
+
 ## Not yet present
 
-Shared contracts (`packages/contracts`), the GitHub integration package and the bridge app arrive with their first real consumers. Future agent roles and integrations are added as sibling packages when needed.
+The GitHub integration package (`packages/github`) arrives when publication gives the platform code a second consumer. Future agent roles and integrations are added as sibling packages when needed.

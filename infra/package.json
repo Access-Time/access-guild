@@ -9,5 +9,10 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "@access-guild/contracts": "workspace:*",
+    "@access-guild/github": "workspace:*",
+    "@vercel/board": "0.54.0"
   }
 }

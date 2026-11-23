@@ -9,8 +9,8 @@ Self-hosted AI development factory. Start with [architecture](docs/architecture.
 | `agents/reviewer/` | Reviewer Eve agent: its own package, Dockerfile and runtime. `agent/` is Eve config; `src/` holds tested helpers. |
 | `infra/`           | Operator CLI (`pnpm factory …`): credential bootstrap, provider login, startup, real acceptance checks.           |
 | `compose.yaml`     | Self-hosted runtime: upstream CLIProxyAPI + reviewer.                                                             |
-| `apps/`            | Supporting applications deployed separately (the GitHub bridge on Vercel). Not part of Compose.                   |
-| `packages/`        | Integration packages and shared exchange contracts, added with their first real consumer.                         |
+| `apps/github/`     | GitHub bridge, its own Vercel project (not Compose): signed webhook intake admitting Board review tasks.          |
+| `packages/`        | Shared exchange contracts (`contracts/`: the review request); integration packages arrive with a real consumer.   |
 | `docs/evidence/`   | Recorded run evidence, including preserved prototype proofs.                                                      |
 
 ## Workflow
@@ -18,10 +18,12 @@ Self-hosted AI development factory. Start with [architecture](docs/architecture.
 - Node 24, pnpm 10. `pnpm install`, then `pnpm validate` before committing (format/lint via Biome, `tsc`, Vitest, builds).
 - `pnpm format` fixes formatting. Each package has `typecheck`, `test` and, where relevant, `build`.
 - Runtime changes need the real acceptance run: `pnpm factory up && pnpm factory verify`. Container health alone is not proof.
+- Bridge changes need hosted acceptance on the deployed bridge: `pnpm factory bridge-verify` (see README). Local rehearsal tests do not prove hosted delivery.
 
 ## Hard rules
 
 - Never read, print, log or commit `.state/` contents or `.env` values beyond non-secret settings.
 - Never remove Docker volumes holding provider logins or Eve history (`docker volume rm`, `compose down -v`).
-- Provider credentials belong to the proxy; agents get only a scoped proxy client key.
+- Provider credentials belong to the proxy; agents get only a scoped proxy client key. GitHub App credentials belong to the bridge's Vercel project.
+- Do not register or install the GitHub App, link or deploy the bridge, set its Vercel variables or write to the hosted Board without the operator's explicit request.
 - Do not add placeholder services or packages for future roles or integrations.

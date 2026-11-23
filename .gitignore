@@ -5,6 +5,8 @@
 node_modules/
 .eve/
 .output/
+# Vercel project link and Build Output API tree of the hosted bridge
+.vercel/
 __pycache__/
 
 # Runtime secret state and generated Compose settings (never commit)

@@ -1,0 +1,206 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseReviewTaskText } from "@access-guild/contracts";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { issueCommentEvent, pullRequestEvent, sign } from "./test-support/deliveries.ts";
+import {
+  BRIDGE_PRINCIPAL,
+  CRON_SECRET,
+  type Rehearsal,
+  startRehearsal,
+} from "./test-support/rehearsal.ts";
+
+const HEAD = "d".repeat(40);
+const PR = {
+  owner: "acme",
+  repo: "web",
+  repositoryId: 1001,
+  number: 7,
+  headSha: HEAD,
+  baseSha: "e".repeat(40),
+};
+
+let rehearsal: Rehearsal;
+
+beforeAll(async () => {
+  rehearsal = await startRehearsal();
+  rehearsal.github.install(77, [PR.repositoryId]);
+  rehearsal.github.addPullRequest(PR);
+}, 30_000);
+
+afterAll(() => rehearsal.close());
+
+function post(body: string, headers: Record<string, string>) {
+  return fetch(rehearsal.webhookUrl, {
+    method: "POST",
+    headers: { "x-github-event": "pull_request", "x-github-delivery": "deploy-1", ...headers },
+    body,
+  });
+}
+
+describe("built bridge function", () => {
+  it("is a Node.js 24 function that receives raw request bodies", () => {
+    const config = readFileSync(join(rehearsal.functionDir, ".vc-config.json"), "utf8");
+    expect(JSON.parse(config)).toEqual({
+      runtime: "nodejs24.x",
+      handler: "index.mjs",
+      launcherType: "Nodejs",
+      shouldAddHelpers: false,
+      maxDuration: 15,
+    });
+  });
+
+  it("rejects a tampered delivery over HTTP", async () => {
+    const body = JSON.stringify(pullRequestEvent(PR));
+    const response = await post(body.replace('"number":7', '"number":8'), {
+      "x-hub-signature-256": sign(body),
+    });
+
+    expect(response.status).toBe(401);
+  });
+
+  it("admits a signed delivery as a task from the bridge project's producer profile", async () => {
+    const body = JSON.stringify(pullRequestEvent(PR), null, 1);
+    const response = await post(body, { "x-hub-signature-256": sign(body) });
+
+    expect(response.status).toBe(202);
+    const { tasks } = await rehearsal.team.tasks.list({ channel: "review", state: "all" });
+    expect(tasks).toHaveLength(1);
+    // Owner is the authenticated principal reviewers trust; the profile only attributes it.
+    expect(tasks[0]?.message.task).toMatchObject({
+      owner: BRIDGE_PRINCIPAL,
+      by: `${BRIDGE_PRINCIPAL}+github-bridge`,
+      state: "ready",
+    });
+    expect(parseReviewTaskText(tasks[0]?.message.text ?? "").pullRequest.head.sha).toBe(HEAD);
+  }, 15_000);
+
+  it("takes the automation allowlist from the project environment", async () => {
+    const bot = { login: "release-bot[bot]", id: 650, type: "Bot" as const };
+    const send = (commentId: number) => {
+      const body = JSON.stringify(
+        issueCommentEvent(PR, { commentId, body: "@reviewer review", author: bot }),
+      );
+      return post(body, { "x-github-event": "issue_comment", "x-hub-signature-256": sign(body) });
+    };
+
+    const refused = await send(8001);
+    process.env.GITHUB_REVIEW_AUTOMATION_ALLOWLIST = "renovate[bot], release-bot[bot]";
+    const admitted = await send(8002);
+    delete process.env.GITHUB_REVIEW_AUTOMATION_ALLOWLIST;
+
+    expect([refused.status, admitted.status]).toEqual([403, 202]);
+  }, 15_000);
+
+  it("refuses a malformed automation allowlist by name", async () => {
+    process.env.GITHUB_REVIEW_AUTOMATION_ALLOWLIST = "release bot; <script>";
+    const body = JSON.stringify(pullRequestEvent(PR));
+    const response = await post(body, { "x-hub-signature-256": sign(body) });
+    delete process.env.GITHUB_REVIEW_AUTOMATION_ALLOWLIST;
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      reason: "bridge misconfigured: GITHUB_REVIEW_AUTOMATION_ALLOWLIST must list GitHub logins",
+    });
+  });
+
+  it("supersedes the producer's own task for an older head over HTTP", async () => {
+    const pr = { ...PR, number: 8 };
+    const deliver = async (action: string) => {
+      const body = JSON.stringify(pullRequestEvent(pr, { action }));
+      return post(body, {
+        "x-hub-signature-256": sign(body),
+        "x-github-delivery": `supersede-${action.replaceAll("_", "-")}`,
+      });
+    };
+    const tasksOfPr = async () =>
+      (
+        await rehearsal.team.tasks.list({ channel: "review", state: "all", label: { pr: "8" } })
+      ).tasks.map((task) => task.message);
+    rehearsal.github.addPullRequest(pr);
+    expect((await deliver("opened")).status).toBe(202);
+
+    // Commits land while the PR is a draft: no new task, and the old head is obsolete.
+    rehearsal.github.addPullRequest({ ...pr, headSha: "f".repeat(40), draft: true });
+    expect((await deliver("synchronize")).status).toBe(200);
+    const [obsolete] = await tasksOfPr();
+    expect(obsolete?.task).toMatchObject({
+      state: "canceled",
+      by: `${BRIDGE_PRINCIPAL}+github-bridge`,
+    });
+    expect(obsolete?.labels?.["superseded-by"]).toBe("f".repeat(40));
+
+    rehearsal.github.addPullRequest({ ...pr, headSha: "f".repeat(40) });
+    expect((await deliver("ready_for_review")).status).toBe(202);
+    expect((await tasksOfPr()).map((task) => task.task?.state)).toEqual(["canceled", "ready"]);
+  }, 15_000);
+
+  it("registers reconciliation every five minutes on the production deployment", () => {
+    const config = JSON.parse(readFileSync(join(rehearsal.outputDir, "config.json"), "utf8"));
+
+    expect(config).toEqual({
+      version: 3,
+      crons: [{ path: "/api/github/reconcile", schedule: "*/5 * * * *" }],
+    });
+  });
+
+  it("builds reconciliation as its own Node.js 24 function with room for a bounded run", () => {
+    const config = readFileSync(join(rehearsal.reconcileFunctionDir, ".vc-config.json"), "utf8");
+
+    expect(JSON.parse(config)).toEqual({
+      runtime: "nodejs24.x",
+      handler: "index.mjs",
+      launcherType: "Nodejs",
+      shouldAddHelpers: false,
+      maxDuration: 60,
+    });
+  });
+
+  it("refuses a reconciliation run without the project's CRON_SECRET over HTTP", async () => {
+    const response = await fetch(rehearsal.reconcileUrl, {
+      headers: { "user-agent": "vercel-cron/1.0", authorization: "Bearer guessed-secret-value" },
+    });
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ outcome: "rejected" });
+  });
+
+  it("recovers a PR whose delivery never arrived when the schedule invokes it", async () => {
+    const missed = { ...PR, number: 30, headSha: "3".repeat(40) };
+    rehearsal.github.addPullRequest(missed);
+
+    const response = await fetch(rehearsal.reconcileUrl, {
+      headers: {
+        "user-agent": "vercel-cron/1.0",
+        "x-vercel-cron-schedule": "*/5 * * * *",
+        authorization: `Bearer ${CRON_SECRET}`,
+      },
+    });
+
+    expect(response.status).toBe(200);
+    const { tasks } = await rehearsal.team.tasks.list({
+      channel: "review",
+      state: "all",
+      label: { pr: "30" },
+    });
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.message.task?.owner).toBe(BRIDGE_PRINCIPAL);
+    expect(parseReviewTaskText(tasks[0]?.message.text ?? "").source).toMatchObject({
+      kind: "github-reconciliation",
+      run: "scheduled",
+    });
+  }, 15_000);
+
+  it("reports missing configuration by name", async () => {
+    const appId = process.env.GITHUB_APP_ID;
+    delete process.env.GITHUB_APP_ID;
+    const body = JSON.stringify(pullRequestEvent(PR));
+    const response = await post(body, { "x-hub-signature-256": sign(body) });
+    process.env.GITHUB_APP_ID = appId;
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      reason: "bridge misconfigured: GITHUB_APP_ID is not set",
+    });
+  });
+});
