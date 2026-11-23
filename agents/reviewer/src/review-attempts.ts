@@ -84,22 +84,26 @@ export interface StoredReport {
   confirmed: boolean;
 }
 
-const BLOCK =
-  /```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-incomplete|review-blocked)\n([\s\S]*?)\n```/g;
+/**
+ * The record that ends a reply: its fence opens a line, and no line of its body opens another.
+ * The runtime writes exactly one record per reply, always last, as pretty-printed JSON whose
+ * strings escape newlines; text before it (a report's summary, a question, a cause) may quote
+ * anything, fences included, and is never read as a record.
+ */
+const RECORD =
+  /(?:^|\n)```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-incomplete|review-blocked)\n((?:(?!```)[^\n]*\n)*?)```$/;
 const PAGE = 200;
 
 function blocks(text: string): { kind: string; data: Record<string, unknown> }[] {
-  const found: { kind: string; data: Record<string, unknown> }[] = [];
-  for (const [, kind, body] of text.matchAll(BLOCK)) {
-    try {
-      const data = JSON.parse(body ?? "") as unknown;
-      if (data && typeof data === "object")
-        found.push({ kind: kind as string, data: data as never });
-    } catch {
-      // Not a record this reviewer wrote: ignored.
-    }
+  const [, kind, body] = text.match(RECORD) ?? [];
+  if (!kind) return [];
+  try {
+    const data = JSON.parse(body ?? "") as unknown;
+    if (data && typeof data === "object") return [{ kind, data: data as never }];
+  } catch {
+    // Not a record this reviewer wrote: ignored.
   }
-  return found;
+  return [];
 }
 
 const text = (value: unknown) => (typeof value === "string" ? value : null);
