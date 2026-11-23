@@ -88,6 +88,8 @@ Reading the head only after listing is what makes late and reordered deliveries 
 
 What owners of obsolete work see: a reviewer holding a canceled task gets `claim_lost` on its next renew or completion, and reads the task's `canceled` state, reason and `superseded-by` label. Cancellation does not stop reasoning already running; the reviewer's lease handling stops it. A completed review of an obsolete head carries `superseded-by`; publication must not deliver it as current, and still compares the reviewed head with GitHub's current head before writing, because the label can lag a push and lease fencing does not make GitHub writes exactly-once.
 
+The listing reads at most 500 of the PR's review tasks (10 pages of 50, oldest first). A PR with more fails the delivery with 503 `failed`, reason `more than 500 review tasks on Board for the PR; …`, rather than supersede from a partial list; the task it admitted is named in the response.
+
 Supersession relies on a delivery or reconciliation for each new head. Board lists can trail writes briefly on Vercel; the delivery also considers the task it just created, and a later delivery or reconciliation completes anything a trailing list missed.
 
 ### Reconciliation
@@ -103,7 +105,7 @@ Webhook delivery is best effort: GitHub does not retry failed deliveries, the Ap
 
 1. `GET /repos/{owner}/{repo}/installation` with the App JWT finds the installation that reaches it; GitHub's 404 (not installed, uninstalled, repository no longer selected) records the repository as `rejected`.
 2. An installation token scoped to that repository (`pull_requests: read`) lists its open PRs, 100 per page, at most 10 pages (more is reported `truncated`).
-3. For each open PR in the run's window, the bridge producer's own review tasks for the PR are read from Board. The PR is `current`, with no write, when no task needs supersession for the listed head and either the head's automatic task exists (in any state: ready, claimed, completed, canceled) or the PR is a draft.
+3. For each open PR in the run's window, the bridge producer's own review tasks for the PR are read from Board. The PR is `current`, with no write, when no task needs supersession for the listed head and either the head's automatic task exists (in any state: ready, claimed, completed, canceled) or the PR is a draft. A PR with more than 500 review tasks is recorded `failed` with the same reason as a delivery, never judged from a partial list.
 4. Otherwise the PR goes through [admission](#github-bridge) exactly as a delivery: the same repository policy, a repository-id-scoped installation token, a fresh read of current PR state (the listing's head only decides whether to look), the semantic automatic key `github:<repository id>:pr:<number>:head:<sha>:automatic` and supersession. The review request's `source` is `{ kind: "github-reconciliation", run, runId, installationId, receivedAt }`.
 
 Because the key and supersession are shared, reconciliation never duplicates same-head automatic work a delivery admitted (or the reverse), never revives a canceled task for a head that returned, and supersedes older heads' tasks a missed `synchronize` left open. Manual tasks are keyed by their command comment, so manual history neither suppresses automatic recovery nor blocks a later `@reviewer review`. Reconciliation creates only automatic work: a command comment whose delivery was missed is not recovered (comment again). Closed PRs are not listed.

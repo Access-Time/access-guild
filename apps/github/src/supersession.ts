@@ -17,21 +17,46 @@ export interface PullRequestTasks {
 
 const PAGE = 50;
 const MAX_PAGES = 10;
+/** Review tasks of one PR that supersession and reconciliation read at most. */
+export const MAX_REVIEW_TASKS = PAGE * MAX_PAGES;
 /** Task states nothing more happens in; a superseded one is only labelled. */
 const FINISHED = new Set(["completed", "canceled"]);
 
-/** Every review task the bridge made for one PR, in any state. */
+/**
+ * The PR has more review tasks than {@link reviewTasksOf} reads. Board lists them oldest first,
+ * so the newest work, which supersession and reconciliation must see, is the part left unread.
+ */
+export class ReviewTasksTruncated extends Error {
+  constructor() {
+    super(
+      `more than ${MAX_REVIEW_TASKS} review tasks on Board for the PR; only the oldest ${MAX_REVIEW_TASKS} are read, so newer work cannot be superseded or reconciled`,
+    );
+    this.name = "ReviewTasksTruncated";
+  }
+}
+
+/**
+ * Every review task the bridge made for one PR, in any state. Throws `ReviewTasksTruncated`
+ * rather than answer with only part of them.
+ */
 export async function reviewTasksOf(board: SupersessionBoard, of: PullRequestTasks) {
   const found: MessageView[] = [];
   let after: string | undefined;
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const { tasks, cursor } = await board.tasks.list({
+  const page = (limit: number) =>
+    board.tasks.list({
       channel: of.channel,
       state: "all",
       label: { kind: "review", repository: of.repository, pr: String(of.pr) },
-      limit: PAGE,
+      limit,
       ...(after === undefined ? {} : { after }),
     });
+  for (let read = 0; ; read++) {
+    if (read === MAX_PAGES) {
+      // Every page was full: one more read tells a PR at the limit from one past it.
+      if ((await page(1)).tasks.length > 0) throw new ReviewTasksTruncated();
+      break;
+    }
+    const { tasks, cursor } = await page(PAGE);
     found.push(...tasks.map((task) => task.message));
     if (tasks.length < PAGE) break;
     after = cursor;

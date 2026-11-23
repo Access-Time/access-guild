@@ -4,6 +4,7 @@ import { type Board, BoardError, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { delivery, pullRequestEvent, sign, WEBHOOK_SECRET } from "./test-support/deliveries.ts";
+import { seedManualReviews } from "./test-support/review-tasks.ts";
 import {
   type GitHubDouble,
   type PullRequestFixture,
@@ -516,6 +517,28 @@ describe("following the latest PR snapshot", () => {
     expect((await taskFor(HEAD))?.task?.state).toBe("canceled");
     expect(await reviewTasks()).toHaveLength(2);
   });
+
+  it("fails the delivery visibly when the PR has more review tasks than supersession reads", async () => {
+    const handler = bridge();
+    // Earlier manual reviews of this head; at 500 tasks with the admitted one, every page is read.
+    await seedManualReviews(team.as("github-bridge"), OPENED, 499);
+
+    const atLimit = await handler(delivery(pullRequestEvent(OPENED)));
+
+    expect(atLimit.status).toBe(202);
+    const admitted = (await atLimit.json()) as { taskId: string };
+
+    await seedManualReviews(team.as("github-bridge"), OPENED, 1);
+    const overLimit = await handler(delivery(pullRequestEvent(OPENED)));
+
+    expect(overLimit.status).toBe(503);
+    expect(await overLimit.json()).toMatchObject({
+      outcome: "failed",
+      reason:
+        "more than 500 review tasks on Board for the PR; only the oldest 500 are read, so newer work cannot be superseded or reconciled",
+      taskId: admitted.taskId,
+    });
+  }, 30_000);
 
   it("does not silently reopen a head that returns after it was superseded", async () => {
     const handler = bridge();

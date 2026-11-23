@@ -14,7 +14,11 @@ import {
 } from "./github-app.ts";
 import { type CommentDelivery, MANUAL_TOKEN_PERMISSIONS, manualTrigger } from "./manual-review.ts";
 import { requirementReferences } from "./requirements.ts";
-import { type SupersessionBoard, supersedeObsoleteTasks } from "./supersession.ts";
+import {
+  ReviewTasksTruncated,
+  type SupersessionBoard,
+  supersedeObsoleteTasks,
+} from "./supersession.ts";
 
 /** Settings read per request, so rotated secrets apply without keeping them in module state. */
 export interface BridgeConfig {
@@ -287,6 +291,9 @@ export async function admitPullRequest(
     const admission = admitted
       ? { taskId: admitted.task.id, requestId: admitted.requestId }
       : undefined;
+    if (error instanceof ReviewTasksTruncated) {
+      return result(503, "failed", { reason: error.message, ...admission });
+    }
     if (error instanceof DeadlineExceeded || error instanceof BoardError) {
       return boardFailure(error, "Board did not record superseded work", admission);
     }

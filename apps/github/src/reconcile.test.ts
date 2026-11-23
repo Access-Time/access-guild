@@ -15,6 +15,7 @@ import {
   type PullRequestFixture,
   startGitHubDouble,
 } from "./test-support/github-double.ts";
+import { seedManualReviews } from "./test-support/review-tasks.ts";
 import { createWebhookHandler } from "./webhook.ts";
 
 const CHANNEL = "review";
@@ -408,6 +409,32 @@ describe("partial failures leave recoverable state", () => {
       "acme/web",
     ]);
   });
+
+  it("records a PR with more review tasks than it reads as failed, naming why", async () => {
+    github.addPullRequest(OPENED);
+    await seedManualReviews(team.as("github-bridge"), OPENED, 499);
+
+    const atLimit = await reconciler()(scheduledRun());
+
+    expect(atLimit.status).toBe(200);
+    expect(((await atLimit.json()) as RunReport).pullRequests).toEqual([
+      expect.objectContaining({ pr: 12, outcome: "admitted" }),
+    ]);
+
+    await seedManualReviews(team.as("github-bridge"), OPENED, 1);
+    const overLimit = await reconciler()(scheduledRun());
+
+    expect(overLimit.status).toBe(503);
+    expect(((await overLimit.json()) as RunReport).pullRequests).toEqual([
+      expect.objectContaining({
+        pr: 12,
+        outcome: "failed",
+        status: 503,
+        reason:
+          "more than 500 review tasks on Board for the PR; only the oldest 500 are read, so newer work cannot be superseded or reconciled",
+      }),
+    ]);
+  }, 30_000);
 
   it("records a PR whose current state GitHub fails to read and retries it next run", async () => {
     for (const number of [1, 2]) github.addPullRequest({ ...OPENED, number });

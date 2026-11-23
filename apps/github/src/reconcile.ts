@@ -16,7 +16,7 @@ import {
   GitHubUnavailable,
   type OpenPullRequest,
 } from "./github-app.ts";
-import { obsoleteTasks, reviewTasksOf } from "./supersession.ts";
+import { obsoleteTasks, ReviewTasksTruncated, reviewTasksOf } from "./supersession.ts";
 
 /** How often the deployment's schedule runs reconciliation (`*\/5 * * * *`). */
 export const RECONCILE_INTERVAL_MS = 5 * 60_000;
@@ -248,6 +248,9 @@ export function createReconcileHandler(
           }
         }
       } catch (error) {
+        if (error instanceof ReviewTasksTruncated) {
+          return { ...subject, outcome: "failed", status: 503, reason: error.message };
+        }
         return {
           ...subject,
           outcome: "failed",
