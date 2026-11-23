@@ -1,0 +1,9 @@
+# Allowlist: everything else in the repository root context is excluded.
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!agents/reviewer/package.json
+!agents/reviewer/agent/**
+!agents/reviewer/src/**
+agents/reviewer/src/**/*.test.ts

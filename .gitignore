@@ -1,7 +1,16 @@
+# Planning records (local only)
 .james/
-prototype/proxy/.state/
+
+# Dependencies and build output
+node_modules/
+.eve/
+.output/
 __pycache__/
+
+# Runtime secret state and generated Compose settings (never commit)
+.state/
+.env
+
+# Legacy prototype secret state retained in the operator's original checkout
+prototype/proxy/.state/
 prototype/eve/.state/
-prototype/eve/node_modules/
-prototype/eve/.eve/
-prototype/eve/.output/

@@ -1,0 +1,199 @@
+{
+  "generatedAt": "2026-11-23T05:44:58.846Z",
+  "model": "gpt-6.1-sol",
+  "proxyAuthVolume": "access-guild-proxy-poc_auth",
+  "reviewerImage": "sha256:068e5e699355eb6a0df523110732c54e31fe8bc15ddfb2aaa91097f4144809b3",
+  "dockerServer": "28.5.1",
+  "checks": [
+    {
+      "name": "reviewer runs unprivileged with narrow mounts and limits",
+      "status": "PASS",
+      "detail": {
+        "user": "node",
+        "readOnly": true,
+        "mounts": [
+          "/app/agents/reviewer/.eve/.workflow-data",
+          "/run/secrets/reviewer_eve_key",
+          "/run/secrets/reviewer_proxy_key"
+        ],
+        "forbidden": 0
+      }
+    },
+    {
+      "name": "only the reviewer operator API is published, on loopback",
+      "status": "PASS",
+      "detail": {
+        "exposures": [
+          "reviewer:127.0.0.1:3002"
+        ]
+      }
+    },
+    {
+      "name": "reviewer rejects missing operator credential",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "reviewer rejects non-bearer operator credential",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "reviewer rejects malformed operator credential",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "reviewer rejects truncated operator credential",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy rejects missing client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy rejects malformed client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy has authenticated provider route for selected model",
+      "status": "PASS",
+      "detail": {
+        "status": 200,
+        "model": "gpt-6.1-sol",
+        "owner": "openai"
+      }
+    },
+    {
+      "name": "authenticated Eve turn through proxy",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83EYBHQSBY7ZZQF8WW3MSKS",
+        "outcome": "completed",
+        "reply": "Hello world",
+        "modelIds": [
+          "local-proxy/gpt-6.1-sol"
+        ]
+      }
+    },
+    {
+      "name": "session history readable after restart",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83EYBHQSBY7ZZQF8WW3MSKS",
+        "outcome": "completed",
+        "reply": "Hello world"
+      }
+    },
+    {
+      "name": "proxy rejects missing client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy rejects malformed client key",
+      "status": "PASS",
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "proxy has authenticated provider route for selected model",
+      "status": "PASS",
+      "detail": {
+        "status": 200,
+        "model": "gpt-6.1-sol",
+        "owner": "openai"
+      }
+    },
+    {
+      "name": "authenticated inference after restart",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83EYGE8CR7TX8ZXWWYT9G0N",
+        "outcome": "completed",
+        "reply": "Hello world",
+        "modelIds": [
+          "local-proxy/gpt-6.1-sol"
+        ]
+      }
+    },
+    {
+      "name": "unavailable model fails visibly without fallback",
+      "status": "PASS",
+      "detail": {
+        "sessionId": "wrun_01M83EYV157ERYTDRMRNZPA7XH",
+        "outcome": "cancelled",
+        "modelIds": [
+          "local-proxy/gpt-unavailable-factory-check"
+        ],
+        "failures": [
+          {
+            "type": "model.settled",
+            "message": "MODEL_CALL_FAILED: unknown provider for model gpt-unavailable-factory-check"
+          },
+          {
+            "type": "session.ended",
+            "message": "MODEL_CALL_FAILED: unknown provider for model gpt-unavailable-factory-check"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reviewer build context excludes state, env and unrelated files",
+      "status": "PASS",
+      "detail": {
+        "files": 9,
+        "unexpected": []
+      }
+    },
+    {
+      "name": "reviewer image filesystem contains no runtime secrets",
+      "status": "PASS",
+      "detail": {
+        "found": []
+      }
+    },
+    {
+      "name": "evidence contains no runtime secrets",
+      "status": "PASS",
+      "detail": {
+        "found": []
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "file": "session-1.ndjson",
+      "sessionId": "wrun_01M83EYBHQSBY7ZZQF8WW3MSKS",
+      "outcome": "completed"
+    },
+    {
+      "file": "session-2.ndjson",
+      "sessionId": "wrun_01M83EYGE8CR7TX8ZXWWYT9G0N",
+      "outcome": "completed"
+    },
+    {
+      "file": "session-3.ndjson",
+      "sessionId": "wrun_01M83EYV157ERYTDRMRNZPA7XH",
+      "outcome": "cancelled"
+    }
+  ]
+}
