@@ -17,6 +17,7 @@ import {
   type Binding,
   type Budget,
   blockedEvidence,
+  confirmedReportRecord,
   incompleteEvidence,
   readAttemptHistory,
   reconciledRecord,
@@ -255,14 +256,18 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   let halted: string | null = null;
   /** Aborts the active attempt's analysis on shutdown. */
   let active: { abort: AbortController; claim: ClaimedTask } | null = null;
-  let queue: Promise<unknown> = Promise.resolve();
+  /**
+   * The consideration in progress, which the next one waits for: in-process ordering only, never
+   * a queue of work. Ready tasks on Board stay the only record of what is left to do.
+   */
+  let lastTurn: Promise<unknown> = Promise.resolve();
   const pending = new Set<string>();
   const denied = new Set<string>();
 
   /** One task at a time: every consideration waits for the one before it. */
   function serially<T>(work: () => Promise<T>): Promise<T> {
-    const next = queue.then(work, work);
-    queue = next.catch(() => {});
+    const next = lastTurn.then(work, work);
+    lastTurn = next.catch(() => {});
     return next;
   }
 
@@ -592,7 +597,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
           continue;
         }
 
-        const accepted = await accept(claim, report, asOwner);
+        const accepted = await accept(claim, report, signal, asOwner);
         if (!accepted) return lost(run.attemptId);
         run.outcome = "completed";
         return { outcome: "completed", attemptId: run.attemptId };
@@ -603,16 +608,22 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     }
   }
 
-  /** Stores the report on the task and completes it naming that report, as the claim's owner. */
+  /**
+   * Stores the report on the task and completes it naming that report, as the claim's owner.
+   * Nothing is stored once the attempt stopped, and a stored report counts for recovery only once
+   * the claim proved it still held the task after the report landed.
+   */
   async function accept(
     claim: ClaimedTask,
     report: ReviewReport,
+    signal: AbortSignal,
     asOwner: <T>(write: () => Promise<T>) => Promise<T | null>,
   ): Promise<boolean> {
     const taskId = claim.task.id;
+    const attemptId = report.binding.attemptId;
     // Establish ownership again right before storing output: a stale owner stores nothing.
     const owned = await asOwner(() => claim.renew(leaseSeconds));
-    if (!owned) return false;
+    if (!owned || signal.aborted) return false;
     log(`task ${taskId} lease renewed before storing the report (until ${owned.until})`);
     const bytes = new TextEncoder().encode(`${JSON.stringify(report, null, 2)}\n`);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -621,9 +632,17 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       name: "review-report.json",
       type: "application/json",
     });
+    if (signal.aborted) return false;
     const reply = await board.reply(taskId, {
-      text: `${reportSummary(report)}\n\n${storedReportRecord(report.binding.attemptId, sha256, { epoch: claim.epoch, until: owned.until })}`,
+      text: `${reportSummary(report)}\n\n${storedReportRecord(attemptId, sha256, { epoch: claim.epoch, until: owned.until })}`,
       attachments: [file],
+      noSync: true,
+    });
+    // The claim may have ended while the reply was on its way: only a renewal after it proves not.
+    const held = signal.aborted ? null : await asOwner(() => claim.renew(leaseSeconds));
+    if (!held || signal.aborted) return false;
+    await board.reply(taskId, {
+      text: confirmedReportRecord(attemptId, reply.id, { epoch: claim.epoch, until: held.until }),
       noSync: true,
     });
     // Completion under the claim accepts exactly this report; without it the reply is inert.
@@ -655,9 +674,10 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   /**
    * Checks a report an earlier claim stored without completing the task. It answers the report
    * only when it is a complete, contract-valid review of exactly this task and snapshot, by an
-   * attempt recorded in the current budget, stored while its owner's lease still ran (Board grants
-   * a new claim only after a lease ends, so such a report cannot come from a stale owner) and
-   * unchanged since. Otherwise it answers why the report must never be accepted.
+   * attempt recorded in the current budget, stored while its owner's lease still ran and confirmed
+   * by that claim renewing after it landed (a claim ends for good, by expiry, release, hold, cancel
+   * or another owner, so such a report cannot come from a stale owner), and unchanged since.
+   * Otherwise it answers why the report must never be accepted.
    */
   async function storedReportProblem(
     stored: StoredReport,
@@ -669,6 +689,12 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     if (!sameSnapshot(run, task)) return { problem: "its attempt reviewed another PR snapshot" };
     if (!(Date.parse(stored.storedAt) < Date.parse(stored.leaseUntil))) {
       return { problem: "it was stored after its claim's lease ended, by a stale owner" };
+    }
+    if (!stored.confirmed) {
+      return {
+        problem:
+          "its claim never confirmed holding the task after storing it, so it may have been stored by a stale owner after the claim was released, held, canceled or taken over",
+      };
     }
     const bytes = new Uint8Array(await (await board.download(stored.attachment)).arrayBuffer());
     if (createHash("sha256").update(bytes).digest("hex") !== stored.sha256) {
@@ -752,7 +778,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       pending.add(task.id);
       void consider(task.id).finally(() => pending.delete(task.id));
     }
-    await queue;
+    await lastTurn;
   }
 
   /** Keeps the processed feed position; a store that fails only costs replay, never work. */
@@ -829,7 +855,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         held.abort.abort(new AttemptStopped("stopping", "worker stopping"));
         await held.claim.release().catch(() => {});
       }
-      await queue;
+      await lastTurn;
     },
   };
 }

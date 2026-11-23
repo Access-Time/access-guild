@@ -302,11 +302,14 @@ describe("a report stored before the task was completed", () => {
   it("never accepts a report stored after its owner's lease ended; a fresh attempt reviews instead", async () => {
     vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
     const { id } = await admitReviewTask(board.bridge);
+    let storing = false;
     const stalled = await board.killableProcess(({ method, path }) => {
       // The process stalls past its lease between renewing and storing, then dies.
-      if (method === "POST" && path === "/attachments")
+      if (method === "POST" && path === "/attachments") {
         vi.setSystemTime(Date.now() + PAST_LEASE_MS);
-      return path.endsWith(`/tasks/${id}/complete`);
+        storing = true;
+      }
+      return storing && path.startsWith(`/tasks/${id}/`);
     });
     const stale = recordingAnalysis(board.bridge);
     await start(stale.analysis, { board: stalled.board, scanIntervalMs: 3_600_000 }).consider(id);
@@ -359,6 +362,20 @@ describe("a report stored before the task was completed", () => {
         "```",
       ].join("\n"),
       attachments: [file],
+      noSync: true,
+    });
+    // Its claim confirmed holding the task afterwards: only the binding is wrong.
+    await board.reviewer.reply(id, {
+      text: [
+        "```review-report-confirmed",
+        JSON.stringify({
+          attemptId: record.attemptId,
+          message: swapped.id,
+          claimEpoch: record.claimEpoch,
+          leaseUntil: record.leaseUntil,
+        }),
+        "```",
+      ].join("\n"),
       noSync: true,
     });
 

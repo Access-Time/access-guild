@@ -80,10 +80,12 @@ export interface StoredReport {
   /** The claim the storing process held: its epoch and the lease it renewed just before storing. */
   claimEpoch: number;
   leaseUntil: string;
+  /** Whether the storing claim renewed after the report landed, so it still held the task then. */
+  confirmed: boolean;
 }
 
 const BLOCK =
-  /```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-rejected|review-incomplete|review-blocked)\n([\s\S]*?)\n```/g;
+  /```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-incomplete|review-blocked)\n([\s\S]*?)\n```/g;
 const PAGE = 200;
 
 function blocks(text: string): { kind: string; data: Record<string, unknown> }[] {
@@ -141,7 +143,14 @@ export async function readAttemptHistory(
           storedAt: reply.createdAt,
           claimEpoch,
           leaseUntil,
+          confirmed: false,
         });
+      } else if (kind === "review-report-confirmed") {
+        for (const stored of history.reports) {
+          if (stored.message === data.message && stored.claimEpoch === data.claimEpoch) {
+            stored.confirmed = true;
+          }
+        }
       } else if (kind === "review-report-rejected") {
         history.reports = history.reports.filter((stored) => stored.message !== data.message);
       } else if (kind === "review-attempt") {
@@ -311,6 +320,28 @@ export function storedReportRecord(
     claimEpoch: claim.epoch,
     leaseUntil: claim.until,
   });
+}
+
+/**
+ * Proof that the claim which stored a report still held the task after the report landed: it
+ * renewed successfully afterwards. Board ends a claim for good (release, hold, cancel, failure,
+ * expiry, another owner), so a report stored after its claim ended never gets one.
+ */
+export function confirmedReportRecord(
+  attemptId: string,
+  message: string,
+  claim: { epoch: number; until: string },
+): string {
+  return [
+    `Review report ${message} of attempt ${attemptId} was stored under claim epoch ${claim.epoch}, which still held the task afterwards (lease until ${claim.until}).`,
+    "",
+    fenced("review-report-confirmed", {
+      attemptId,
+      message,
+      claimEpoch: claim.epoch,
+      leaseUntil: claim.until,
+    }),
+  ].join("\n");
 }
 
 /**

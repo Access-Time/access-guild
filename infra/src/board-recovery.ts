@@ -173,7 +173,7 @@ async function crashedProcess(
       name: "review-report.json",
       type: "application/json",
     });
-    await handle.reply(task.id, {
+    const stored = await handle.reply(task.id, {
       text: [
         `board-verify: stand-in report of attempt ${attemptId}, stored but never completed.`,
         "",
@@ -187,6 +187,19 @@ async function crashedProcess(
       attachments: [file],
       noSync: true,
     });
+    if (crash.report !== "after-lease") {
+      // As the reviewer does, the claim proves it still held the task after the report landed.
+      const held = await claim.renew(60);
+      await handle.reply(task.id, {
+        text: fenced("review-report-confirmed", {
+          attemptId,
+          message: stored.id,
+          claimEpoch: claim.epoch,
+          leaseUntil: held.until,
+        }),
+        noSync: true,
+      });
+    }
   }
   return { claim, attemptId };
 }

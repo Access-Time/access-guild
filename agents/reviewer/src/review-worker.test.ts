@@ -55,6 +55,11 @@ function start(
 }
 
 const taskOf = async (id: string) => (await board.bridge.thread(id)).message.task;
+const settled = (id: string, state: string) =>
+  until(
+    () => taskOf(id),
+    (task) => task?.state === state,
+  );
 
 describe("reviewer working trusted review tasks from Board", () => {
   it("claims a trusted review task, accepts a validated report on it and completes it", async () => {
@@ -374,6 +379,57 @@ describe("losing the claim", () => {
     expect(result.attemptId).toBe(stale.calls[0]?.input.attemptId);
     expect(result.report.message).toBe(storedByStale[0]?.id);
     expect(later.calls).toHaveLength(0);
+  });
+
+  it("stores no report once the worker stops between renewing and storing", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis } = recordingAnalysis(board.bridge);
+    let stopping: Promise<void> | undefined;
+    board.intercept(async ({ method, path }) => {
+      if (method !== "POST" || path !== "/attachments") return undefined;
+      board.intercept(null);
+      // Shutdown releases the claim while the report upload is in flight.
+      stopping = reviewer.stop();
+      await settled(id, "ready");
+      return undefined;
+    });
+    const reviewer = start(analysis, { scanIntervalMs: 3_600_000 });
+    const outcome = await reviewer.consider(id);
+    await stopping;
+
+    expect(outcome.outcome).toBe("claim-lost");
+    expect((await taskOf(id))?.state).toBe("ready");
+    expect((await reviewerReplies(id)).some((reply) => reply.attachments.length > 0)).toBe(false);
+  });
+
+  it("never accepts a report that landed after its claim was released, even before the lease ran out", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const stale = recordingAnalysis(board.bridge);
+    let uploaded = false;
+    board.intercept(async ({ method, path }) => {
+      if (method === "POST" && path === "/attachments") uploaded = true;
+      if (!uploaded || method !== "POST" || path !== "/messages") return undefined;
+      board.intercept(null);
+      // The report's reply is on its way when shutdown releases the claim; it lands right after.
+      void staleWorker.stop();
+      await settled(id, "ready");
+      return undefined;
+    });
+    const staleWorker = start(stale.analysis, { scanIntervalMs: 3_600_000 });
+    expect((await staleWorker.consider(id)).outcome).toBe("claim-lost");
+    await staleWorker.stop();
+    const [late] = (await reviewerReplies(id)).filter((reply) => reply.attachments.length > 0);
+    expect(late).toBeDefined();
+
+    // Within the stale claim's lease: only the end of that claim says the report is stale.
+    const recovered = recordingAnalysis(board.bridge);
+    start(recovered.analysis, { board: board.reviewerProcess() });
+    const task = await settled(id, "completed");
+
+    expect(recovered.calls).toHaveLength(1);
+    const result = parseReviewResult(task?.result ?? "");
+    expect(result.attemptId).toBe(recovered.calls[0]?.input.attemptId);
+    expect(result.report.message).not.toBe(late?.id);
   });
 
   it("gives racing reviewer processes one owner: one attempt reasons, one report is accepted", async () => {
