@@ -54,6 +54,7 @@ export interface RecoveryEvidence {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const settledStates = ["completed", "failed", "canceled", "blocked"];
+const UNSETTLED = "failed without its settlement record, then reopened";
 
 function admit(producer: Board, channel: string, request: ReviewRequest) {
   return producer.tasks.create(channel, {
@@ -94,7 +95,12 @@ async function crashedProcess(
   handle: Board,
   task: MessageView,
   request: ReviewRequest,
-  crash: { session?: string; report?: "valid" | "other-snapshot" | "after-lease" },
+  crash: {
+    session?: string;
+    report?: "valid" | "other-snapshot" | "after-lease";
+    /** Fails the task on a spent budget without the record that ends the budget. */
+    unsettled?: boolean;
+  },
 ) {
   const claim = await claimShort(handle, task.id);
   const attemptId = `review-${task.id}-e${claim.epoch}-a1`;
@@ -109,7 +115,10 @@ async function crashedProcess(
       baseSha: request.pullRequest.base.sha,
     },
   };
-  const now = new Date().toISOString();
+  // A budget whose deadline already passed, for the stand-in that settles it.
+  const started = Date.now() - (crash.unsettled ? 30 * 60_000 : 0);
+  const now = new Date(started).toISOString();
+  const deadlineAt = new Date(started + 20 * 60_000).toISOString();
   await handle.reply(task.id, {
     text: [
       `board-verify: stand-in for a reviewer process that crashes during attempt ${attemptId}.`,
@@ -119,13 +128,37 @@ async function crashedProcess(
         attempt: 1,
         startedAt: now,
         budgetStartedAt: now,
-        deadlineAt: new Date(Date.now() + 20 * 60_000).toISOString(),
+        deadlineAt,
         claimEpoch: claim.epoch,
         leaseUntil: claim.until,
       }),
     ].join("\n"),
     noSync: true,
   });
+  if (crash.unsettled) {
+    // As the reviewer settles a spent budget, but its review-settled record never lands.
+    const reason = "review deadline of 20 minutes passed after 1 attempt(s); review INCOMPLETE";
+    const { attemptId: _, ...target } = binding;
+    const feedCursor = (await handle.poll({ re: task.id, last: 1 })).cursor;
+    await handle.reply(task.id, {
+      text: [
+        `board-verify: stand-in INCOMPLETE evidence of ${attemptId}; the task is failed next, and the record ending its budget never lands.`,
+        "",
+        fenced("review-incomplete", {
+          ...target,
+          verdict: "INCOMPLETE",
+          cause: "deadline",
+          reason,
+          budgetStartedAt: now,
+          deadlineAt,
+          attempts: [{ attemptId, attempt: 1, outcome: "interrupted", sessions: [] }],
+          feedCursor,
+        }),
+      ].join("\n"),
+      noSync: true,
+    });
+    await claim.fail(reason);
+  }
   if (crash.session) {
     await handle.reply(task.id, {
       text: fenced("review-session", { attemptId, sessionId: crash.session }),
@@ -234,11 +267,14 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
     ["stored report of another snapshot", { report: "other-snapshot" }],
     ["report stored after its lease ended", { report: "after-lease" }],
     ["recorded Eve session unavailable", { session: missingSession }],
+    [UNSETTLED, { unsettled: true }],
   ] as const) {
     const request = ctx.request(`recovery-${scenario.split(" ").slice(0, 3).join("-")}`);
     const { task } = await admit(producer, channel, request);
     try {
       const { claim, attemptId } = await crashedProcess(crashedAs, task, request, crash);
+      // A person reopens the failed task to have it reviewed again.
+      if ("unsettled" in crash) await producer.tasks.reopen(task.id);
       standIns.push({ scenario, task, claim, attemptId, raced: null });
     } catch (error) {
       standIns.push({
@@ -382,6 +418,26 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
         "stored-report/completion gap: the crashed claim cannot complete the task afterwards",
         completeAs === "claim_lost" && after?.result === v.task?.result,
         { task: task.id, complete: completeAs },
+      );
+    } else if (scenario === UNSETTLED) {
+      record(
+        "settlement record missing: after a person reopened the failed task, the reviewer reviewed it in a new execution budget",
+        v.task?.state === "completed" &&
+          (v.task.epoch ?? 0) >= 2 &&
+          fresh.length === 1 &&
+          fresh[0]?.attempt === 1 &&
+          fresh[0]?.budgetStartedAt !== v.mine("review-attempt")[0]?.budgetStartedAt &&
+          v.result?.attemptId === fresh[0]?.attemptId &&
+          freshSessions.length === 1 &&
+          v.mine("review-settled").length === 0,
+        {
+          task: task.id,
+          state: v.task?.state,
+          epoch: v.task?.epoch,
+          freshAttempt: fresh[0],
+          resultAttempt: v.result?.attemptId,
+          sessions: v.sessions,
+        },
       );
     } else if (scenario === "recorded Eve session unavailable") {
       const ended = v.mine("review-attempt-ended").find((r) => r.attemptId === attemptId);
