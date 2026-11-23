@@ -23,6 +23,19 @@ export interface PullRequestFixture {
   body?: string | null;
 }
 
+/** GitHub's repository roles; `none` is an existing account without access. */
+export type RepositoryRole = "admin" | "maintain" | "write" | "triage" | "read" | "none";
+
+/** GitHub's legacy base permission for a role: maintain reads as write, triage as read. */
+const BASE_PERMISSION: Record<RepositoryRole, string> = {
+  admin: "admin",
+  maintain: "write",
+  write: "write",
+  triage: "read",
+  read: "read",
+  none: "none",
+};
+
 export interface RecordedCall {
   method: string;
   path: string;
@@ -37,6 +50,8 @@ export interface GitHubDouble {
   /** Grants an installation access to repositories, as selecting them in the App's settings does. */
   install(installationId: number, repositoryIds: number[]): void;
   addPullRequest(pr: PullRequestFixture): void;
+  /** Gives an account a role on a repository, as adding a collaborator or team does. */
+  grantRole(repositoryId: number, login: string, role: RepositoryRole): void;
   /** Every request answers this status until cleared, as during a GitHub outage. */
   outage: number | null;
   /** Every request answers GitHub's rate-limit 403 until cleared. */
@@ -51,6 +66,8 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
   const appId = "424242";
   const installations = new Map<number, Set<number>>();
   const pulls = new Map<string, PullRequestFixture>();
+  const repositoryIds = new Map<string, number>();
+  const roles = new Map<string, RepositoryRole>();
   const tokens = new Map<string, { installationId: number; repositoryIds: Set<number> }>();
   const calls: RecordedCall[] = [];
   const mintedTokens: string[] = [];
@@ -68,6 +85,10 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     },
     addPullRequest(pr) {
       pulls.set(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase(), pr);
+      repositoryIds.set(`${pr.owner}/${pr.repo}`.toLowerCase(), pr.repositoryId);
+    },
+    grantRole(repositoryId, login, role) {
+      roles.set(`${repositoryId}:${login.toLowerCase()}`, role);
     },
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
@@ -164,6 +185,26 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
           ref: pr.baseRef ?? "main",
           repo: { id: pr.repositoryId, full_name: baseFullName, fork: false },
         },
+      });
+    }
+    const permissionRoute = path.match(
+      /^\/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)\/permission$/,
+    );
+    if (req.method === "GET" && permissionRoute) {
+      const [, owner = "", repo = "", login = ""] = permissionRoute;
+      const repositoryId = repositoryIds.get(`${owner}/${repo}`.toLowerCase());
+      const grant = tokens.get(req.headers.authorization?.replace(/^(token|Bearer) /, "") ?? "");
+      if (!grant) return send(res, 401, { message: "Bad credentials" });
+      if (repositoryId === undefined || !grant.repositoryIds.has(repositoryId)) {
+        return send(res, 404, { message: "Not Found" });
+      }
+      const role = roles.get(`${repositoryId}:${decodeURIComponent(login).toLowerCase()}`);
+      // GitHub answers 404 for an account it does not know.
+      if (!role) return send(res, 404, { message: "Not Found" });
+      return send(res, 200, {
+        permission: BASE_PERMISSION[role],
+        role_name: role,
+        user: { login: decodeURIComponent(login), id: 1, type: "User" },
       });
     }
     send(res, 404, { message: "Not Found" });

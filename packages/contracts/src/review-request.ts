@@ -36,21 +36,47 @@ export const requirementReference = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("link"), url: httpsUrl }).strict(),
 ]);
 
+/**
+ * Why the review was requested. Automatic requests follow PR events. A manual request is an
+ * authorized `@reviewer review` command in the PR conversation: it records the command comment,
+ * the GitHub account that wrote it and how that account was authorized, never the comment text.
+ */
+export const reviewTrigger = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("automatic") }).strict(),
+  z
+    .object({
+      kind: z.literal("manual"),
+      commentId: positiveId,
+      commentUrl: httpsUrl,
+      requestedBy: z.object({ login: z.string().min(1).max(100), id: positiveId }).strict(),
+      authorization: z.discriminatedUnion("kind", [
+        /** The caller's repository role as GitHub reported it at admission; write or higher. */
+        z
+          .object({ kind: z.literal("repository-permission"), role: z.string().min(1).max(100) })
+          .strict(),
+        /** The caller is automation the bridge's trusted configuration allowlists. */
+        z.object({ kind: z.literal("automation-allowlist") }).strict(),
+      ]),
+    })
+    .strict(),
+]);
+
 export const reviewRequest = z
   .object({
     schema: z.literal(REVIEW_REQUEST_SCHEMA),
     /**
      * Stable identity of this request, also the Board idempotency key. Automatic requests are
      * keyed by repository, PR and head, so every delivery describing the same snapshot maps to
-     * one task.
+     * one task. Manual requests are keyed by their command comment, so a replayed command maps
+     * to its task and each new command is a fresh request, even at an unchanged head.
      */
     requestId: z.string().min(1).max(200),
-    trigger: z.object({ kind: z.literal("automatic") }).strict(),
+    trigger: reviewTrigger,
     /** Where admission came from, for tracing; never authority on its own. */
     source: z
       .object({
         kind: z.literal("github-webhook"),
-        event: z.literal("pull_request"),
+        event: z.enum(["pull_request", "issue_comment"]),
         action: z.string().min(1).max(64),
         deliveryId: z.string().min(1).max(100),
         installationId: positiveId,
@@ -83,6 +109,7 @@ export const reviewRequest = z
 
 export type ReviewRequest = z.infer<typeof reviewRequest>;
 export type RequirementReference = z.infer<typeof requirementReference>;
+export type ReviewTrigger = z.infer<typeof reviewTrigger>;
 
 const FENCE = "```review-request";
 

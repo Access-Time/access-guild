@@ -2,6 +2,7 @@ import {
   formatReviewTaskText,
   REVIEW_REQUEST_SCHEMA,
   type ReviewRequest,
+  type ReviewTrigger,
 } from "@access-guild/contracts";
 import { BoardError, type MessageView, type NewTaskOptions } from "@vercel/board";
 import { z } from "zod";
@@ -11,6 +12,14 @@ import {
   GitHubAppRejected,
   GitHubUnavailable,
 } from "./github-app.ts";
+import {
+  type CommentDelivery,
+  commentDelivery,
+  hasReviewCommand,
+  MANUAL_TOKEN_PERMISSIONS,
+  manualTrigger,
+  postedByThisApp,
+} from "./manual-review.ts";
 import { requirementReferences } from "./requirements.ts";
 import { verifyWebhookSignature } from "./signature.ts";
 
@@ -23,6 +32,11 @@ export interface BridgeConfig {
   allowedRepositories: readonly string[];
   reviewChannel: string;
   githubApiUrl: string;
+  /**
+   * GitHub logins of automation that may request a manual re-review without a repository role,
+   * compared case-insensitively. Trusted configuration only; empty by default.
+   */
+  automationAllowlist?: readonly string[];
 }
 
 /** The part of a Board handle admission uses: a handle acting as the bridge producer profile. */
@@ -82,6 +96,76 @@ function automaticRequestId(repositoryId: number, pr: number, headSha: string): 
 }
 
 /**
+ * Board idempotency key for a manual re-review: one per command comment, so a replayed command
+ * finds its task, even after the head moved, and every new command is a fresh request.
+ */
+function manualRequestId(repositoryId: number, pr: number, commentId: number): string {
+  return `github:${repositoryId}:pr:${pr}:manual:${commentId}`;
+}
+
+/** What an authenticated delivery asks the bridge to consider, before GitHub is consulted. */
+interface Intake {
+  event: "pull_request" | "issue_comment";
+  action: string;
+  number: number;
+  repository: { id: number; full_name: string; html_url: string };
+  installationId: number;
+  /** A manual review command whose author is still to be authorized. */
+  command?: CommentDelivery["comment"];
+}
+
+/** A delivery the bridge answers without admitting work. */
+interface Decision {
+  status: number;
+  outcome: Outcome;
+  reason: string;
+}
+
+function pullRequestIntake(json: unknown): Intake | Decision {
+  const parsed = pullRequestDelivery.safeParse(json);
+  if (!parsed.success) {
+    return { status: 400, outcome: "rejected", reason: "malformed pull_request payload" };
+  }
+  const payload = parsed.data;
+  if (payload.action !== "opened") {
+    return { status: 200, outcome: "ignored", reason: `action ${payload.action} not handled` };
+  }
+  return {
+    event: "pull_request",
+    action: payload.action,
+    number: payload.number,
+    repository: payload.repository,
+    installationId: payload.installation.id,
+  };
+}
+
+/**
+ * A PR conversation comment is a manual review request only when it is newly created, carries
+ * the agreed command and was not posted through this bridge's own App; everything else is
+ * ignored before any GitHub call. Edits and deletions never request a review.
+ */
+function commentIntake(json: unknown, config: BridgeConfig): Intake | Decision {
+  const parsed = commentDelivery.safeParse(json);
+  if (!parsed.success) {
+    return { status: 400, outcome: "rejected", reason: "malformed issue_comment payload" };
+  }
+  const { action, issue, comment, repository, installation } = parsed.data;
+  const ignore = (reason: string): Decision => ({ status: 200, outcome: "ignored", reason });
+  if (action !== "created") return ignore(`comment ${action}: only new comments are commands`);
+  if (!issue.pull_request) return ignore("comment is not on a pull request");
+  if (!hasReviewCommand(comment.body ?? "")) return ignore("no review command");
+  if (postedByThisApp(comment, config.appId)) return ignore("comment posted by this bridge");
+  return {
+    event: "issue_comment",
+    action,
+    number: issue.number,
+    repository,
+    installationId: installation.id,
+    command: comment,
+  };
+}
+
+/**
  * The bridge's webhook route: verifies the delivery, applies repository and installation
  * policy, reads current PR state and admits a review task to Board. A 2xx is returned only
  * after Board confirmed the task, or when nothing is to be admitted.
@@ -130,22 +214,23 @@ export function createWebhookHandler(
     }
 
     if (event === "ping") return finish(200, "ignored", { reason: "ping" });
-    if (event !== "pull_request") return finish(200, "ignored", { reason: "event not handled" });
+    if (event !== "pull_request" && event !== "issue_comment") {
+      return finish(200, "ignored", { reason: "event not handled" });
+    }
     if (!/^[A-Za-z0-9-]{1,100}$/.test(deliveryId)) {
       return finish(400, "rejected", { reason: "missing delivery id" });
     }
 
-    let payload: z.infer<typeof pullRequestDelivery>;
+    let json: unknown;
     try {
-      payload = pullRequestDelivery.parse(JSON.parse(new TextDecoder().decode(body)));
+      json = JSON.parse(new TextDecoder().decode(body));
     } catch {
-      return finish(400, "rejected", { reason: "malformed pull_request payload" });
+      return finish(400, "rejected", { reason: `malformed ${event} payload` });
     }
-    if (payload.action !== "opened") {
-      return finish(200, "ignored", { reason: `action ${payload.action} not handled` });
-    }
+    const intake = event === "pull_request" ? pullRequestIntake(json) : commentIntake(json, config);
+    if ("status" in intake) return finish(intake.status, intake.outcome, { reason: intake.reason });
 
-    const repository = payload.repository;
+    const repository = intake.repository;
     const allowed = config.allowedRepositories.some(
       (name) => name.toLowerCase() === repository.full_name.toLowerCase(),
     );
@@ -160,8 +245,31 @@ export function createWebhookHandler(
     });
     let request_: ReviewRequest;
     try {
-      const token = await github.installationToken(payload.installation.id, repository.id);
-      const pr = await github.pullRequest(token, repository.full_name, payload.number);
+      const { command } = intake;
+      const token = await github.installationToken(
+        intake.installationId,
+        repository.id,
+        command ? MANUAL_TOKEN_PERMISSIONS : undefined,
+      );
+      let trigger: ReviewTrigger = { kind: "automatic" };
+      if (command) {
+        const manual = await manualTrigger(
+          github,
+          token,
+          repository.full_name,
+          command,
+          config.automationAllowlist ?? [],
+        );
+        if (!manual) {
+          return finish(403, "rejected", {
+            reason:
+              "caller may not request a review: needs write access or the automation allowlist",
+            caller: command.user.login,
+          });
+        }
+        trigger = manual;
+      }
+      const pr = await github.pullRequest(token, repository.full_name, intake.number);
       if (pr.base.repositoryId !== repository.id) {
         return finish(403, "rejected", { reason: "pull request does not target this repository" });
       }
@@ -169,14 +277,17 @@ export function createWebhookHandler(
       if (pr.draft) return finish(200, "ignored", { reason: "draft deferred until ready" });
       request_ = {
         schema: REVIEW_REQUEST_SCHEMA,
-        requestId: automaticRequestId(repository.id, pr.number, pr.head.sha),
-        trigger: { kind: "automatic" },
+        requestId:
+          trigger.kind === "manual"
+            ? manualRequestId(repository.id, pr.number, trigger.commentId)
+            : automaticRequestId(repository.id, pr.number, pr.head.sha),
+        trigger,
         source: {
           kind: "github-webhook",
-          event: "pull_request",
-          action: payload.action,
+          event: intake.event,
+          action: intake.action,
           deliveryId,
-          installationId: payload.installation.id,
+          installationId: intake.installationId,
           receivedAt: receivedAt.toISOString(),
         },
         repository: {
