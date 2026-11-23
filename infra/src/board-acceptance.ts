@@ -40,6 +40,12 @@ const LEASE_CAP_MS = 5 * 60_000 + 15_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const hex = (bytes: number) => randomBytes(bytes).toString("hex");
 
+/** Whether the reviewer logged stopping an attempt of `task` because its claim was lost. */
+const stoppedByClaimLoss = (logs: string, task: string) =>
+  logs
+    .split("\n")
+    .some((line) => line.includes(`task ${task} `) && line.includes("stopped (claim lost"));
+
 /** A synthetic review request: it names no real repository, and the placeholder reads no code. */
 function syntheticRequest(run: string, number: number, label: string): ReviewRequest {
   return {
@@ -251,7 +257,7 @@ export async function boardAcceptance(
       "attempt recorded on the task by the reviewer before its report",
       !!attempt &&
         !!reportReply &&
-        Number(attempt.id) < Number(reportReply.id) &&
+        replies.indexOf(attempt) < replies.indexOf(reportReply) &&
         attempt.text.includes(result.attemptId) &&
         attempt.text.includes(request.pullRequest.head.sha),
       { attempt: attempt?.id, report: reportReply?.id, attemptId: result.attemptId },
@@ -324,10 +330,11 @@ export async function boardAcceptance(
     });
     const logsAfter = reviewerLogs();
     record(
-      "reviewer logs the claim, a renewal-backed acceptance and the completion, without claim loss",
+      "reviewer logs the claim, a lease renewal before storing the report and the completion, without claim loss",
       logsAfter.includes(`task ${created.id} claimed`) &&
+        logsAfter.includes(`task ${created.id} lease renewed before storing the report`) &&
         logsAfter.includes(`task ${created.id} completed with report ${result.report.message}`) &&
-        !logsAfter.includes(`task ${created.id} claim lost`),
+        !stoppedByClaimLoss(logsAfter, created.id),
     );
     const written = [
       task?.task?.result ?? "",
@@ -343,6 +350,52 @@ export async function boardAcceptance(
     record("task thread, report and reviewer logs carry no credentials", leaked.length === 0, {
       leaked,
     });
+
+    // Claim loss while reasoning: the producer cancels a trusted task (as supersession does) as
+    // soon as its attempt starts. The stale owner must store no report and cannot complete it.
+    const lossTask = await admit(
+      producer,
+      channel,
+      syntheticRequest(run, number + 4, "claim-loss"),
+    );
+    let canceledDuringAttempt = false;
+    for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
+      const { message, replies: so } = await operator.thread(lossTask.id);
+      if (message.task?.state === "completed") break;
+      if (so.some((reply) => reply.by.actor === reviewerActor)) {
+        await operator.tasks.cancel(lossTask.id, "board-verify: superseded while reviewing");
+        canceledDuringAttempt = true;
+        break;
+      }
+      await sleep(250);
+    }
+    let lossLogged = false;
+    for (const deadline = Date.now() + 120_000; canceledDuringAttempt && Date.now() < deadline; ) {
+      lossLogged = stoppedByClaimLoss(reviewerLogs(), lossTask.id);
+      if (lossLogged) break;
+      await sleep(2000);
+    }
+    const loss = await operator.thread(lossTask.id);
+    const lossLogs = reviewerLogs();
+    record(
+      "claim lost during the attempt: the stale owner stored no report and did not complete the task",
+      canceledDuringAttempt &&
+        lossLogged &&
+        loss.message.task?.state === "canceled" &&
+        loss.message.task.result === null &&
+        !loss.replies.some((reply) => reply.attachments.length > 0) &&
+        !lossLogs.includes(`task ${lossTask.id} completed`),
+      {
+        task: lossTask.id,
+        canceledDuringAttempt,
+        hint: canceledDuringAttempt ? undefined : "the review finished before the cancel; rerun",
+        state: loss.message.task?.state,
+        reviewerLog: lossLogs
+          .split("\n")
+          .filter((line) => line.includes(lossTask.id))
+          .map((line) => line.replace(/^.*\[board-worker\] /, "")),
+      },
+    );
     return finish({ task: created.id, request, result, report, replies, attemptSessions });
   } finally {
     for (const task of cleanup) {

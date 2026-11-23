@@ -212,7 +212,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     let until = Date.parse(claim.until);
     let timer: NodeJS.Timeout | undefined;
     const lose = (reason: string) => {
-      log(`task ${claim.task.id} claim lost: ${reason}`);
+      log(`task ${claim.task.id} claim lost while working: ${reason}; stopping the attempt`);
       abort.abort(new Error(`claim lost: ${reason}`));
     };
     const schedule = () => {
@@ -222,8 +222,8 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     const renew = async () => {
       if (abort.signal.aborted) return;
       try {
-        await claim.renew(leaseSeconds);
-        until = Date.parse(claim.until);
+        // Board answers the lease it granted, which may be shorter than asked.
+        until = Date.parse((await claim.renew(leaseSeconds)).until);
       } catch (error) {
         if (error instanceof BoardError && error.code === "claim_lost") return lose(error.message);
         if (Date.now() >= until) return lose("lease expired while renewal failed");
@@ -241,20 +241,19 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     const abort = new AbortController();
     active = { abort, claim };
     const stopRenewing = keepLease(claim, abort);
-    const lost = (): Consideration => ({
-      outcome: "claim-lost",
-      attemptId,
-      reason: errorText(abort.signal.reason),
-    });
-    /** A Board write as the claim's owner; a lost claim aborts the attempt instead of throwing. */
-    const asOwner = async (write: () => Promise<unknown>): Promise<boolean> => {
+    const lost = (): Consideration => {
+      const reason = errorText(abort.signal.reason);
+      log(`task ${taskId} ${attemptId} stopped (${reason}); nothing accepted`);
+      return { outcome: "claim-lost", attemptId, reason };
+    };
+    /** A Board write as the claim's owner; a lost claim aborts the attempt and answers null. */
+    const asOwner = async <T>(write: () => Promise<T>): Promise<T | null> => {
       try {
-        await write();
-        return true;
+        return await write();
       } catch (error) {
         if (!(error instanceof BoardError && error.code === "claim_lost")) throw error;
         abort.abort(new Error(`claim lost: ${error.message}`));
-        return false;
+        return null;
       }
     };
     const failAttempt = async (reason: string): Promise<Consideration> => {
@@ -294,7 +293,9 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       }
 
       // Establish ownership again right before storing output: a stale owner stores nothing.
-      if (!(await asOwner(() => claim.renew(leaseSeconds)))) return lost();
+      const owned = await asOwner(() => claim.renew(leaseSeconds));
+      if (!owned) return lost();
+      log(`task ${taskId} lease renewed before storing the report (until ${owned.until})`);
       const bytes = new TextEncoder().encode(`${JSON.stringify(report, null, 2)}\n`);
       const file = await board.upload({
         data: bytes,
