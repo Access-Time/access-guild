@@ -16,10 +16,8 @@ import {
   GitHubUnavailable,
   type OpenPullRequest,
 } from "./github-app.ts";
+import { RECONCILE_INTERVAL_MS } from "./reconcile-schedule.ts";
 import { obsoleteTasks, ReviewTasksTruncated, reviewTasksOf } from "./supersession.ts";
-
-/** How often the deployment's schedule runs reconciliation (`*\/5 * * * *`). */
-export const RECONCILE_INTERVAL_MS = 5 * 60_000;
 
 export interface ReconcileOptions {
   /** Throws a `BridgeConfigError` naming what is missing; never echoes values. */

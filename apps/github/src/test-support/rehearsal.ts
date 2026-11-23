@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
-import { buildOutput, RECONCILE_ROUTE, WEBHOOK_ROUTE } from "../../scripts/build.ts";
+import { buildOutput, WEBHOOK_ROUTE } from "../../scripts/build.ts";
+import { RECONCILE_ROUTE } from "../reconcile-schedule.ts";
 import { WEBHOOK_SECRET } from "./deliveries.ts";
 import { type GitHubDouble, startGitHubDouble } from "./github-double.ts";
 

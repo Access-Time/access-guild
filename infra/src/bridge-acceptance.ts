@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
 import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
+import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import type { Board, ThreadSummaryView } from "@vercel/board";
 
 /**
@@ -59,9 +60,6 @@ export interface RecoveryOptions {
   /** Seconds to wait for a scheduled run to recover it; runs come every five minutes. */
   scheduleWaitSeconds: number;
 }
-
-/** Path and schedule of the reconciliation cron the build registers. */
-export const RECONCILE_CRON = { path: "/api/github/reconcile", schedule: "*/5 * * * *" };
 
 /** One PR as a reconciliation run reports it. */
 export interface ReconciledPullRequest {

@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { board } from "@vercel/board";
-import { bridgeAcceptance, RECONCILE_CRON, reconcileOnDemand } from "./bridge-acceptance.ts";
+import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
+import { bridgeAcceptance, reconcileOnDemand } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
   compose,

@@ -12,9 +12,7 @@
   },
   "dependencies": {
     "@access-guild/contracts": "workspace:*",
+    "@access-guild/github": "workspace:*",
     "@vercel/board": "0.54.0"
-  },
-  "devDependencies": {
-    "@access-guild/github": "workspace:*"
   }
 }

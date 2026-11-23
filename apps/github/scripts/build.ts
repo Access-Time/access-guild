@@ -1,19 +1,12 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
+import { RECONCILE_CRON, RECONCILE_ROUTE } from "../src/reconcile-schedule.ts";
 
 const APP = resolve(import.meta.dirname, "..");
 
 /** Route of the webhook function in the deployment, also its directory under `functions/`. */
 export const WEBHOOK_ROUTE = "api/github/webhook";
-/** Route of the reconciliation function, invoked by the cron below and by the operator. */
-export const RECONCILE_ROUTE = "api/github/reconcile";
-/**
- * Every five minutes, in UTC. Vercel registers `crons` from the Build Output API config for the
- * production deployment only; Hobby refuses any schedule more frequent than daily at deploy time,
- * so this needs a Pro or Enterprise team.
- */
-export const RECONCILE_SCHEDULE = "*/5 * * * *";
 
 const FUNCTIONS = [
   // Webhook admission answers within GitHub's 10 s deadline; 15 s leaves room past its budget.
@@ -65,7 +58,7 @@ export async function buildOutput(outputDir = join(APP, ".vercel/output")): Prom
   writeFileSync(
     join(outputDir, "config.json"),
     `${JSON.stringify(
-      { version: 3, crons: [{ path: `/${RECONCILE_ROUTE}`, schedule: RECONCILE_SCHEDULE }] },
+      { version: 3, crons: [{ path: RECONCILE_CRON.path, schedule: RECONCILE_CRON.schedule }] },
       null,
       2,
     )}\n`,

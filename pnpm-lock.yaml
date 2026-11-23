@@ -54,13 +54,12 @@ importers:
       '@access-guild/contracts':
         specifier: workspace:*
         version: link:../packages/contracts
-      '@vercel/board':
-        specifier: 0.54.0
-        version: 0.54.0
-    devDependencies:
       '@access-guild/github':
         specifier: workspace:*
         version: link:../apps/github
+      '@vercel/board':
+        specifier: 0.54.0
+        version: 0.54.0
 
   packages/contracts:
     dependencies:
