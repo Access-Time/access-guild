@@ -1,6 +1,7 @@
 import { formatReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
 import { parseReviewResult } from "@access-guild/contracts/review-report";
 import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
+import { fenced, records } from "./board-records.ts";
 import type { SessionReference } from "./evidence.ts";
 
 /** What the ownership scenarios need from the surrounding hosted acceptance run. */
@@ -64,22 +65,9 @@ function crashedAttempt(
   return [
     `board-verify: stand-in for a reviewer process that crashed during attempt ${record.attemptId}.`,
     "",
-    "```review-attempt",
-    JSON.stringify(record, null, 2),
-    "```",
+    fenced("review-attempt", record),
   ].join("\n");
 }
-
-const records = (text: string, kind: string): Record<string, unknown>[] =>
-  [...text.matchAll(new RegExp(`\`\`\`${kind}\\n([\\s\\S]*?)\\n\`\`\``, "g"))].flatMap(
-    ([, body]) => {
-      try {
-        return [JSON.parse(body ?? "") as Record<string, unknown>];
-      } catch {
-        return [];
-      }
-    },
-  );
 
 /** Claims a task as the reviewer's own actor with the shortest lease the board grants. */
 async function claimShort(handle: Board, id: string): Promise<ClaimedTask> {

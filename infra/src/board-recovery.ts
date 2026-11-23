@@ -7,6 +7,7 @@ import {
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
 import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
+import { fenced, records } from "./board-records.ts";
 import type { SessionEvidence, SessionReference } from "./evidence.ts";
 
 /** What the recovery scenarios need from the surrounding hosted acceptance run. */
@@ -52,18 +53,6 @@ export interface RecoveryEvidence {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const fenced = (kind: string, data: unknown) =>
-  ["```" + kind, JSON.stringify(data, null, 2), "```"].join("\n");
-const records = (text: string, kind: string): Record<string, unknown>[] =>
-  [...text.matchAll(new RegExp(`\`\`\`${kind}\\n([\\s\\S]*?)\\n\`\`\``, "g"))].flatMap(
-    ([, body]) => {
-      try {
-        return [JSON.parse(body ?? "") as Record<string, unknown>];
-      } catch {
-        return [];
-      }
-    },
-  );
 const settledStates = ["completed", "failed", "canceled", "blocked"];
 
 function admit(producer: Board, channel: string, request: ReviewRequest) {
