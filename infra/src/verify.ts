@@ -21,7 +21,12 @@ import {
   showSessions,
 } from "./evidence.ts";
 import { scanForSecrets } from "./secret-scan.ts";
-import { type ComposeSettings, runningReviewerUserProblem, SECRET_FILES } from "./state.ts";
+import {
+  BOARD_TOKEN_FILE,
+  type ComposeSettings,
+  runningReviewerUserProblem,
+  SECRET_FILES,
+} from "./state.ts";
 
 const HELLO = "hello world";
 const PROXY_OWNERS = new Set(["openai", "codex"]);
@@ -119,9 +124,11 @@ export class Acceptance {
     const read = (file: string) =>
       readFileSync(join(settings.FACTORY_STATE_DIR, file), "utf8").trim();
     const eveKey = read(SECRET_FILES.reviewerEveKey);
+    const boardToken = read(BOARD_TOKEN_FILE);
     this.secrets = {
       "reviewer operator key": eveKey,
       "proxy client key": read(SECRET_FILES.reviewerProxyKey),
+      ...(boardToken ? { "Board credential": boardToken } : {}),
     };
     this.operator = new EveClient(this.baseUrl, `Bearer ${eveKey}`);
   }
@@ -498,9 +505,9 @@ export class Acceptance {
     const files = buildContextFiles(this.ctx, "agents/reviewer/Dockerfile", REVIEWER_BASE_IMAGE);
     const leaked = files.filter(
       (file) =>
-        !/^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|agents\/reviewer\/(package\.json|agent\/.+|src\/.+))$/.test(
+        !/^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|agents\/reviewer\/(package\.json|agent\/.+|src\/.+)|packages\/contracts\/(package\.json|src\/.+))$/.test(
           file,
-        ) || /\.test\.ts$/.test(file),
+        ) || /\.test\.ts$|\/test-support\//.test(file),
     );
     this.record(
       "reviewer build context excludes state, env and unrelated files",
