@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { parseReviewTaskText } from "@access-guild/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { issueCommentEvent, pullRequestEvent, sign } from "./test-support/deliveries.ts";
-import { BRIDGE_PRINCIPAL, type Rehearsal, startRehearsal } from "./test-support/rehearsal.ts";
+import {
+  BRIDGE_PRINCIPAL,
+  CRON_SECRET,
+  type Rehearsal,
+  startRehearsal,
+} from "./test-support/rehearsal.ts";
 
 const HEAD = "d".repeat(40);
 const PR = {
@@ -128,6 +133,62 @@ describe("built bridge function", () => {
     rehearsal.github.addPullRequest({ ...pr, headSha: "f".repeat(40) });
     expect((await deliver("ready_for_review")).status).toBe(202);
     expect((await tasksOfPr()).map((task) => task.task?.state)).toEqual(["canceled", "ready"]);
+  }, 15_000);
+
+  it("registers reconciliation every five minutes on the production deployment", () => {
+    const config = JSON.parse(readFileSync(join(rehearsal.outputDir, "config.json"), "utf8"));
+
+    expect(config).toEqual({
+      version: 3,
+      crons: [{ path: "/api/github/reconcile", schedule: "*/5 * * * *" }],
+    });
+  });
+
+  it("builds reconciliation as its own Node.js 24 function with room for a bounded run", () => {
+    const config = readFileSync(join(rehearsal.reconcileFunctionDir, ".vc-config.json"), "utf8");
+
+    expect(JSON.parse(config)).toEqual({
+      runtime: "nodejs24.x",
+      handler: "index.mjs",
+      launcherType: "Nodejs",
+      shouldAddHelpers: false,
+      maxDuration: 60,
+    });
+  });
+
+  it("refuses a reconciliation run without the project's CRON_SECRET over HTTP", async () => {
+    const response = await fetch(rehearsal.reconcileUrl, {
+      headers: { "user-agent": "vercel-cron/1.0", authorization: "Bearer guessed-secret-value" },
+    });
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ outcome: "rejected" });
+  });
+
+  it("recovers a PR whose delivery never arrived when the schedule invokes it", async () => {
+    const missed = { ...PR, number: 30, headSha: "3".repeat(40) };
+    rehearsal.github.addPullRequest(missed);
+
+    const response = await fetch(rehearsal.reconcileUrl, {
+      headers: {
+        "user-agent": "vercel-cron/1.0",
+        "x-vercel-cron-schedule": "*/5 * * * *",
+        authorization: `Bearer ${CRON_SECRET}`,
+      },
+    });
+
+    expect(response.status).toBe(200);
+    const { tasks } = await rehearsal.team.tasks.list({
+      channel: "review",
+      state: "all",
+      label: { pr: "30" },
+    });
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.message.task?.owner).toBe(BRIDGE_PRINCIPAL);
+    expect(parseReviewTaskText(tasks[0]?.message.text ?? "").source).toMatchObject({
+      kind: "github-reconciliation",
+      run: "scheduled",
+    });
   }, 15_000);
 
   it("reports missing configuration by name", async () => {
