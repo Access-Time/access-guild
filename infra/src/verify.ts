@@ -7,6 +7,8 @@ import {
   docker,
   execInReviewer,
   exportImageFilesystem,
+  REVIEWER_IMAGE,
+  runningReviewerModel,
 } from "./docker.ts";
 import { EveClient, type Turn } from "./eve-client.ts";
 import {
@@ -14,12 +16,11 @@ import {
   type EvidenceEvent,
   listSessions,
   type SessionReference,
-  showSession,
+  showSessions,
 } from "./evidence.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 import { type ComposeSettings, SECRET_FILES } from "./state.ts";
 
-export const REVIEWER_IMAGE = "access-guild/reviewer:local";
 const NODE_IMAGE =
   "node:24-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54";
 const HELLO = "hello world";
@@ -79,7 +80,8 @@ const seed = (sessionId, ageDays, settled) => {
 };
 seed("${run}_expired", days + 1, true);
 seed("${run}_unexpired", days - 0.5, true);
-seed("${run}_active", days + 10, false);
+seed("${run}_active", 0, false);
+seed("${run}_abandoned", days + 1, false);
 writeFileSync(join(root, "${run}-unrelated.txt"), "not session evidence");
 console.log(JSON.stringify({ days }));
 `;
@@ -93,7 +95,7 @@ const unrelated = join(root, "${run}-unrelated.txt");
 const unrelatedKept = existsSync(unrelated);
 rmSync(unrelated, { force: true });
 const store = new EvidenceStore({ root });
-const cleaned = ["${run}_expired", "${run}_unexpired", "${run}_active"].filter((id) => store.remove(id));
+const cleaned = ["expired", "unexpired", "active", "abandoned"].filter((suffix) => store.remove("${run}_" + suffix));
 console.log(JSON.stringify({ unrelatedKept, cleaned }));
 `;
 
@@ -201,17 +203,20 @@ export class Acceptance {
   ): boolean {
     let session: SessionReference | undefined;
     let events: EvidenceEvent[] = [];
+    let linked = 0;
     try {
-      session = listSessions(this.ctx).find((entry) => entry.attempt === turn.attempt);
-      if (session) events = showSession(this.ctx, session.sessionId).events;
+      const found = showSessions(this.ctx, turn.attempt ?? turn.sessionId);
+      linked = found.length;
+      ({ session, events } = found[0] ?? { session: undefined, events: [] });
     } catch (error) {
       return this.record(name, false, { error: (error as Error).message });
     }
     return this.record(
       name,
-      !!session && session.sessionId === turn.sessionId && expect(session, events),
+      linked === 1 && session?.sessionId === turn.sessionId && expect(session, events),
       {
         attempt: turn.attempt,
+        linkedSessions: linked,
         sessionId: session?.sessionId ?? null,
         outcome: session?.outcome ?? null,
         models: session?.models ?? [],
@@ -249,7 +254,40 @@ export class Acceptance {
     this.helloEvidence(`diagnostic evidence readable after ${label}`, previous, model);
   }
 
+  /** Operators can still read evidence when the reviewer service is down. */
+  evidenceReadableWhileStopped(previous: Turn): void {
+    compose(this.ctx, ["stop", "reviewer"]);
+    try {
+      const running = compose(this.ctx, ["ps", "-q", "--status", "running", "reviewer"]).trim();
+      let detail: Record<string, unknown> = { reviewerRunning: running !== "" };
+      let pass = running === "";
+      try {
+        const listed = listSessions(this.ctx).some((s) => s.sessionId === previous.sessionId);
+        const shown = showSessions(this.ctx, previous.attempt ?? previous.sessionId);
+        detail = { ...detail, listed, inspected: shown.map(({ session }) => session.sessionId) };
+        pass &&= listed && shown.some(({ session }) => session.sessionId === previous.sessionId);
+      } catch (error) {
+        detail = { ...detail, error: (error as Error).message };
+        pass = false;
+      }
+      this.record("sessions and inspect work while the reviewer is stopped", pass, detail);
+    } finally {
+      compose(this.ctx, ["up", "-d", "--wait", "reviewer"]);
+    }
+  }
+
+  /** The running reviewer image was built for the selected model, not a stale one. */
+  runningModel(model: string): void {
+    const running = runningReviewerModel(this.ctx);
+    this.record("running reviewer image built for selected model", running === model, {
+      selected: model,
+      running: running ?? null,
+    });
+  }
+
   async restartPreservesState(previous: Turn, model: string): Promise<Turn> {
+    this.evidenceReadableWhileStopped(previous);
+    await this.operator.waitReady();
     compose(this.ctx, ["restart", "proxy", "reviewer"]);
     await this.historyAndEvidenceSurvive("restart", previous, model);
     // Replacement: a new reviewer container from the image, reattached to the volumes.
@@ -272,7 +310,8 @@ export class Acceptance {
 
   /**
    * Local retention with controlled timestamps on test-scoped synthetic evidence: the
-   * operator prune keeps unexpired and active sessions, removes the expired one, and
+   * operator prune keeps unexpired and active sessions, removes the expired one and an
+   * abandoned unsettled one, and
    * leaves real sessions, unrelated files, Eve history and provider login untouched.
    */
   async retention(real: Turn, model: string): Promise<void> {
@@ -287,10 +326,10 @@ export class Acceptance {
     const before = present();
     this.record(
       "synthetic evidence with controlled timestamps recorded",
-      ["expired", "unexpired", "active"].every((suffix) => before.has(ids(suffix))),
+      ["expired", "unexpired", "active", "abandoned"].every((suffix) => before.has(ids(suffix))),
       { run: this.run },
     );
-    const report = applyRetention(this.ctx);
+    const report = applyRetention(this.ctx, this.settings.DIAGNOSTIC_RETENTION_DAYS);
     const after = present();
     this.record(
       "expired evidence removed by retention",
@@ -298,6 +337,11 @@ export class Acceptance {
       {
         removed: report.removed.filter((id) => id.startsWith(this.run)),
       },
+    );
+    this.record(
+      "abandoned unsettled evidence removed after the retention period",
+      report.abandoned.includes(ids("abandoned")) && !after.has(ids("abandoned")),
+      { abandoned: report.abandoned.filter((id) => id.startsWith(this.run)) },
     );
     this.record(
       "unexpired and active evidence kept by retention",
@@ -495,7 +539,7 @@ export class Acceptance {
         [`session-${index + 1}.ndjson`, `${turn.records.join("\n")}\n`],
         [
           `diagnostics-${index + 1}.json`,
-          `${JSON.stringify(showSession(this.ctx, turn.sessionId), null, 2)}\n`,
+          `${JSON.stringify(showSessions(this.ctx, turn.sessionId), null, 2)}\n`,
         ],
       ]),
     ];
@@ -529,6 +573,7 @@ export async function verify(
   console.log(`Reviewer ${acceptance.baseUrl}; selected model local-proxy/${model}`);
   await new EveClient(acceptance.baseUrl, undefined).waitReady();
   const turns: Turn[] = [];
+  acceptance.runningModel(model);
   acceptance.runtimeHardening();
   await acceptance.operatorAccess();
   if (await acceptance.proxyAccess(model)) {

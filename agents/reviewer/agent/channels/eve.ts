@@ -1,7 +1,8 @@
 import { defaultEveAuth, type EveAuthFn, eveChannel } from "eve/channels/eve";
 import { authenticateOperator } from "../../src/bearer-auth.ts";
+import { DEFAULT_SECRET_FILES } from "../../src/credentials.ts";
 
-const keyFile = process.env.EVE_KEY_FILE ?? "/run/secrets/reviewer_eve_key";
+const keyFile = process.env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey;
 
 const authenticate: EveAuthFn = (request) => authenticateOperator(request, keyFile);
 

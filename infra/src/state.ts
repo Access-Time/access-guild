@@ -10,9 +10,62 @@ export interface ComposeSettings {
   REVIEWER_PORT: string;
   /** Local diagnostic evidence retention in days. Board and provider retention are separate. */
   DIAGNOSTIC_RETENTION_DAYS: string;
+  /** Host uid/gid the reviewer's `node` user is built with, so it can read its 0400 secrets. */
+  REVIEWER_UID: string;
+  REVIEWER_GID: string;
 }
 
 export const DEFAULT_RETENTION_DAYS = "30";
+/** The `node` user's ids in the reviewer base image. */
+export const IMAGE_NODE_ID = "1000";
+
+/** The operator's host account, which owns the bootstrapped secret files. */
+export interface HostUser {
+  platform: NodeJS.Platform;
+  uid: number;
+  gid: number;
+}
+
+export function currentHost(): HostUser {
+  return {
+    platform: process.platform,
+    uid: process.getuid?.() ?? -1,
+    gid: process.getgid?.() ?? -1,
+  };
+}
+
+/**
+ * Container user ids for the reviewer. On Linux, bind-mounted secrets keep host ownership,
+ * so the reviewer runs as the operator's uid/gid to read its 0400 files without widening
+ * their mode. Docker Desktop (macOS, Windows) maps ownership itself, so the image default stays.
+ */
+function reviewerIds(host: HostUser): { uid: string; gid: string } {
+  if (host.platform !== "linux") return { uid: IMAGE_NODE_ID, gid: IMAGE_NODE_ID };
+  if (host.uid === 0) {
+    throw new Error(
+      "Run bootstrap as the non-root user that operates the factory: the reviewer runs as that user's uid to read its secrets, and must never run as root.",
+    );
+  }
+  return { uid: String(host.uid), gid: String(host.gid) };
+}
+
+/**
+ * Preflight for Linux hosts: the reviewer container must be able to read its 0400 secret
+ * files as the uid it runs with. Fails with the fix instead of a later unreadable-key error.
+ */
+export function checkReviewerSecretAccess(settings: ComposeSettings, host: HostUser): void {
+  if (host.platform !== "linux") return;
+  for (const file of [SECRET_FILES.reviewerProxyKey, SECRET_FILES.reviewerEveKey]) {
+    const path = join(settings.FACTORY_STATE_DIR, file);
+    const owner = statSync(path).uid;
+    if (String(owner) !== settings.REVIEWER_UID) {
+      throw new Error(
+        `Reviewer secret ${path} is owned by uid ${owner}, but the reviewer container runs as uid ${settings.REVIEWER_UID} and cannot read it (mode 0400). ` +
+          "Run `pnpm factory bootstrap` as the user that owns the state directory, then `pnpm factory up`.",
+      );
+    }
+  }
+}
 
 export interface BootstrapOptions {
   stateDir: string;
@@ -21,6 +74,8 @@ export interface BootstrapOptions {
   reviewerModel?: string;
   reviewerPort?: string;
   retentionDays?: string;
+  /** Defaults to the current process's host account. */
+  host?: HostUser;
 }
 
 export interface BootstrapResult {
@@ -101,6 +156,7 @@ function writeComposeSettings(envFile: string, settings: ComposeSettings): void 
  */
 export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   const { stateDir, envFile } = options;
+  const ids = reviewerIds(options.host ?? currentHost());
   if (options.retentionDays !== undefined && !/^[1-9]\d*$/.test(options.retentionDays)) {
     throw new Error(
       `Diagnostic retention must be a positive whole number of days (got "${options.retentionDays}").`,
@@ -135,6 +191,8 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
     REVIEWER_PORT: options.reviewerPort ?? previous.REVIEWER_PORT ?? "3002",
     DIAGNOSTIC_RETENTION_DAYS:
       options.retentionDays ?? previous.DIAGNOSTIC_RETENTION_DAYS ?? DEFAULT_RETENTION_DAYS,
+    REVIEWER_UID: ids.uid,
+    REVIEWER_GID: ids.gid,
   };
   writeComposeSettings(envFile, settings);
   return { created, stateDir, envFile, settings };

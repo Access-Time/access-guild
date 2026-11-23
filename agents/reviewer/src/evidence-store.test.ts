@@ -59,8 +59,12 @@ describe("diagnostic evidence store", () => {
         failures: [],
       },
     ]);
-    expect(store().find("att-1")?.sessionId).toBe("wrun_A");
-    expect(store().find("wrun_A")?.attempt).toBe("att-1");
+    expect(
+      store()
+        .find("att-1")
+        .map((s) => s.sessionId),
+    ).toEqual(["wrun_A"]);
+    expect(store().find("wrun_A")[0]?.attempt).toBe("att-1");
     expect(
       store()
         .events("wrun_A")
@@ -117,17 +121,56 @@ describe("diagnostic evidence store", () => {
 
   it("never removes an active session's evidence or files it does not own", () => {
     const evidence = store();
-    clock = new Date("2026-08-01T00:00:00.000Z");
+    clock = new Date("2026-10-01T00:00:00.000Z");
     evidence.record({ type: "turn.started", sessionId: "wrun_active", turnId: "turn_0" });
+    clock = new Date("2026-10-25T00:00:00.000Z");
+    evidence.record({ type: "model.started", sessionId: "wrun_active", turnId: "turn_0" });
     writeFileSync(join(root, "operator-notes.txt"), "keep");
     writeFileSync(join(root, "sessions", "README"), "keep");
 
     const result = evidence.prune({ now: new Date("2026-11-01T00:00:00.000Z"), retentionDays: 30 });
 
     expect(result.removed).toEqual([]);
-    expect(store().find("wrun_active")?.openTurns).toBe(1);
+    expect(store().find("wrun_active")[0]?.openTurns).toBe(1);
     expect(readFileSync(join(root, "operator-notes.txt"), "utf8")).toBe("keep");
     expect(readFileSync(join(root, "sessions", "README"), "utf8")).toBe("keep");
+  });
+
+  it("treats an unsettled session without activity for the retention period as abandoned", () => {
+    const evidence = store();
+    // A turn interrupted by a crash never records turn.settled.
+    clock = new Date("2026-09-01T00:00:00.000Z");
+    evidence.record({ type: "turn.started", sessionId: "wrun_crashed", turnId: "turn_0" });
+    clock = new Date("2026-10-15T00:00:00.000Z");
+    evidence.record({ type: "turn.started", sessionId: "wrun_running", turnId: "turn_0" });
+
+    const result = evidence.prune({ now: new Date("2026-11-01T00:00:00.000Z"), retentionDays: 30 });
+
+    expect(result).toEqual({ removed: ["wrun_crashed"], abandoned: ["wrun_crashed"], kept: 1 });
+    expect(
+      store()
+        .sessions()
+        .map((s) => s.sessionId),
+    ).toEqual(["wrun_running"]);
+  });
+
+  it("finds every session linked to a review attempt", () => {
+    const evidence = store();
+    evidence.record({ type: "session.started", sessionId: "wrun_1", data: { attempt: "att-9" } });
+    clock = new Date("2026-11-01T11:00:00.000Z");
+    evidence.record({ type: "session.started", sessionId: "wrun_2", data: { attempt: "att-9" } });
+    evidence.record({
+      type: "session.started",
+      sessionId: "wrun_3",
+      data: { attempt: "att-other" },
+    });
+
+    expect(
+      store()
+        .find("att-9")
+        .map((s) => s.sessionId),
+    ).toEqual(["wrun_1", "wrun_2"]);
+    expect(store().find("missing")).toEqual([]);
   });
 
   it("removes one session's evidence on request and leaves the others", () => {
@@ -147,7 +190,7 @@ describe("diagnostic evidence store", () => {
     store().record({ type: "turn.started", sessionId: "wrun_cut", turnId: "turn_0" });
     appendFileSync(join(root, "sessions", "wrun_cut.ndjson"), '{"at":"2026-11-01T10:');
 
-    expect(store().find("wrun_cut")).toMatchObject({ turns: 1, openTurns: 1 });
+    expect(store().find("wrun_cut")[0]).toMatchObject({ turns: 1, openTurns: 1 });
     expect(store().prune({ now: clock, retentionDays: 30 }).kept).toBe(1);
   });
 
@@ -219,7 +262,7 @@ describe("local diagnostic retention setting", () => {
   });
 
   it("rejects unusable values as a configuration error", () => {
-    for (const value of ["0", "-3", "1.5", "thirty", "30d"]) {
+    for (const value of ["0", "01", "-3", "1.5", "thirty", "30d"]) {
       expect(() => retentionDays(value)).toThrow(
         /DIAGNOSTIC_RETENTION_DAYS .*whole number of days/,
       );

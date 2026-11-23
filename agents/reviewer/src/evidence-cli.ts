@@ -1,7 +1,8 @@
 /**
- * Operator evidence commands, run inside the reviewer container where the evidence
- * volume and secret mounts live (`pnpm factory sessions|inspect|prune` call this).
- * Prints JSON only; evidence is already redacted when it is written.
+ * Operator evidence commands (`pnpm factory sessions|inspect|prune` call this). They run in a
+ * one-off container from the reviewer image on the evidence volume, so evidence stays
+ * readable when the reviewer service is stopped or failing to start. Prints JSON only;
+ * evidence is already redacted when it is written.
  */
 import { configuredRetentionDays, openEvidenceStore } from "./evidence-runtime.ts";
 
@@ -11,9 +12,11 @@ function run(command: string | undefined, reference: string | undefined): unknow
     case "list":
       return store.sessions();
     case "show": {
-      const session = reference ? store.find(reference) : undefined;
-      if (!session) throw new Error(`No evidence for session or attempt "${reference ?? ""}".`);
-      return { session, events: store.events(session.sessionId) };
+      const sessions = reference ? store.find(reference) : [];
+      if (sessions.length === 0) {
+        throw new Error(`No evidence for session or attempt "${reference ?? ""}".`);
+      }
+      return sessions.map((session) => ({ session, events: store.events(session.sessionId) }));
     }
     case "prune": {
       const retentionDays = configuredRetentionDays();

@@ -13,6 +13,14 @@ WORKDIR /app/agents/reviewer
 # a build argument: reported and requested model always agree. Change it by rebuilding.
 ARG REVIEWER_MODEL=gpt-6.1-sol
 ENV REVIEWER_MODEL=${REVIEWER_MODEL}
+# Operators read the model the running reviewer was built with from this label.
+LABEL io.access-guild.reviewer.model=${REVIEWER_MODEL}
+# On Linux hosts bootstrap passes the operator's uid/gid: bind-mounted 0400 secrets keep
+# host ownership, so `node` takes those ids to read them. 1000 is the image default.
+ARG REVIEWER_UID=1000
+ARG REVIEWER_GID=1000
+RUN if [ "$REVIEWER_GID" != 1000 ]; then groupmod -o -g "$REVIEWER_GID" node; fi \
+  && if [ "$REVIEWER_UID" != 1000 ]; then usermod -o -u "$REVIEWER_UID" -g "$REVIEWER_GID" node; fi
 # Mount points for the persistent volumes: Eve workflow storage and diagnostic evidence.
 RUN pnpm build \
   && mkdir -p .eve/.workflow-data /var/lib/reviewer/evidence \

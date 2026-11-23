@@ -27,28 +27,30 @@ pnpm factory verify
 
 `verify` checks that missing/malformed credentials are rejected by both the reviewer and the proxy, runs a real authenticated Eve turn through the proxy to GPT Sol, checks that the turn left a traceable session reference and diagnostic evidence, checks container hardening and published ports, and scans the reviewer image and service logs for runtime secrets. Options:
 
-- `--restart`: restarts proxy and reviewer, then replaces the reviewer container, and proves Eve session history and diagnostic evidence survive both before running a new turn.
+- `--restart`: stops the reviewer and proves `sessions`/`inspect` still read its evidence, restarts proxy and reviewer, then replaces the reviewer container, and proves Eve session history and diagnostic evidence survive both before running a new turn.
 - `--provider-failure`: an unavailable model fails visibly, without fallback, and its evidence classifies it as an inference failure (not auth/config).
 - `--retention`: proves local retention with controlled timestamps (see below).
 - `--evidence DIR`: writes run evidence (`acceptance.json`, Eve session streams, per-session diagnostics), after scanning it for secrets.
 
-Other commands: `pnpm factory status`, `pnpm factory down` (stops services; never removes volumes or credentials). Never run `docker compose down -v` or remove the proxy auth volume: it holds provider logins.
+`verify` also checks that the running reviewer image was built for the model selected in `.env`. Other commands: `pnpm factory status` (service state, health and the model the running reviewer was built with), `pnpm factory down` (stops services; never removes volumes or credentials). Never run `docker compose down -v` or remove the proxy auth volume: it holds provider logins.
 
 ### What bootstrap creates
 
-| Item                             | Location                      | Notes                                                      |
-| -------------------------------- | ----------------------------- | ---------------------------------------------------------- |
-| Proxy config with client API key | `.state/proxy/config.yaml`    | mode 0400, directory 0700                                  |
-| Reviewer proxy client key        | `.state/reviewer/proxy-key`   | same key; mounted as a Compose secret                      |
-| Reviewer operator key            | `.state/reviewer/eve-key`     | bearer key for the reviewer API                            |
-| Compose settings                 | `.env`                        | non-secret: state dir, auth volume, model, port, retention |
-| Provider auth volume             | Docker volume named in `.env` | external to Compose; reused, never deleted                 |
+| Item                             | Location                      | Notes                                                                        |
+| -------------------------------- | ----------------------------- | ---------------------------------------------------------------------------- |
+| Proxy config with client API key | `.state/proxy/config.yaml`    | mode 0400, directory 0700                                                    |
+| Reviewer proxy client key        | `.state/reviewer/proxy-key`   | same key; mounted as a Compose secret                                        |
+| Reviewer operator key            | `.state/reviewer/eve-key`     | bearer key for the reviewer API                                              |
+| Compose settings                 | `.env`                        | non-secret: state dir, auth volume, model, port, retention, reviewer uid/gid |
+| Provider auth volume             | Docker volume named in `.env` | external to Compose; reused, never deleted                                   |
 
-`.state/` and `.env` are gitignored and excluded from image builds. Set `--state-dir` to keep state elsewhere. On Linux hosts, the reviewer runs as uid 1000, so the reviewer secret files must be readable by that uid.
+`.state/` and `.env` are gitignored and excluded from image builds. Set `--state-dir` to keep state elsewhere.
+
+On Linux hosts, Compose secrets keep their host owner and 0400 mode, so bootstrap records your uid/gid (`REVIEWER_UID`/`REVIEWER_GID`) and the reviewer image's `node` user is built with them. Run bootstrap and `up` as the non-root user that owns `.state/`: bootstrap refuses root, and `bootstrap`/`up` stop with the fix if the secret files are owned by a different uid than the reviewer runs as. On macOS, Docker Desktop maps file ownership, so the reviewer keeps the image's uid 1000.
 
 ### Model selection
 
-The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve compiles the model into the image, so change it with `pnpm factory bootstrap --model <id>` followed by `pnpm factory up` (rebuild). There is no fallback provider: an unavailable model fails the turn with `MODEL_CALL_FAILED`.
+The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve compiles the model into the image (and records it as the image label `io.access-guild.reviewer.model`), so change it with `pnpm factory bootstrap --model <id>` followed by `pnpm factory up` (rebuild). `status` and `up` report the model of the running image; `status` flags an image that no longer matches `.env`, and `up` refuses a `REVIEWER_MODEL` exported in your shell that disagrees with `.env`. There is no fallback provider: an unavailable model fails the turn with `MODEL_CALL_FAILED`.
 
 ## Diagnostics
 
@@ -68,9 +70,11 @@ Both reviewer volumes survive `restart`, `down`/`up` and container replacement. 
 ```sh
 pnpm factory sessions                   # session references: id, attempt, outcome, models, failure categories
 pnpm factory sessions --attempt <ref>   # sessions for one review attempt
-pnpm factory inspect <session-or-attempt>           # evidence timeline and classified failures
+pnpm factory inspect <session-or-attempt>           # evidence timeline and classified failures (every session of an attempt)
 pnpm factory inspect <session-or-attempt> --stream  # also replay Eve's stored session event stream
 ```
+
+`sessions`, `inspect` and `prune` run in a one-off container from the reviewer image attached only to the evidence volume (read-only except for `prune`, no network, no secrets), so they work while the reviewer is stopped or failing to start. Only `inspect --stream` needs the running reviewer. A review attempt can span several sessions; `inspect <attempt>` shows all of them.
 
 A caller tags a session with its review attempt by sending `clientContext: { "attempt": "<ref>" }` with the first message; the reviewer records it as the session title and evidence attempt reference. Later slices use Board attempt ids here.
 
@@ -78,9 +82,9 @@ The reviewer API listens on `http://127.0.0.1:3002` (loopback only) and needs th
 
 ### Retention
 
-Local diagnostic retention defaults to 30 days. Change it with `pnpm factory bootstrap --retention-days N` followed by `pnpm factory up`. The reviewer applies it at startup and hourly; `pnpm factory prune` applies it immediately. A session's evidence expires when its last recorded activity is older than the retention period and it has no unsettled turn; active sessions are kept regardless of age. Retention removes only session evidence files in the evidence volume: never Eve history, provider logins, Board data or other files.
+Local diagnostic retention defaults to 30 days. Change it with `pnpm factory bootstrap --retention-days N` followed by `pnpm factory up`. The reviewer applies it at startup and hourly; `pnpm factory prune` applies it immediately. A session's evidence expires when its last recorded activity is older than the retention period. Active sessions keep recording activity, so they stay within it; a session with an unsettled turn that has been silent for the whole period (for example a turn interrupted by a crash) is treated as abandoned and expires too. `prune` reports abandoned sessions separately. Retention removes only session evidence files in the evidence volume: never Eve history, provider logins, Board data or other files.
 
-`pnpm factory verify --retention` proves this without waiting real days: it writes test-scoped synthetic evidence with controlled timestamps (expired, unexpired and an old but active session) plus an unrelated file, runs the real prune, checks that only the expired session went and that real session evidence, Eve history and the provider login still work, then removes its synthetic leftovers.
+`pnpm factory verify --retention` proves this without waiting real days: it writes test-scoped synthetic evidence with controlled timestamps (expired, unexpired, a recent active session and an old abandoned unsettled one) plus an unrelated file, runs the real prune, checks that only the expired and abandoned sessions went and that real session evidence, Eve history and the provider login still work, then removes its synthetic leftovers.
 
 ## Contributing
 

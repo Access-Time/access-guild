@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
-import type { DockerContext } from "./docker.ts";
+import { compose, type DockerContext, REVIEWER_IMAGE, volumeExists } from "./docker.ts";
 
 /** Session reference as the reviewer's evidence store reports it (`evidence-cli.ts list`). */
 export interface SessionReference {
@@ -33,24 +32,60 @@ export interface EvidenceEvent {
 export interface PruneReport {
   retentionDays: number;
   removed: string[];
+  /** Removed sessions that still had an unsettled turn (abandoned, e.g. by a crash). */
+  abandoned: string[];
   kept: number;
 }
 
+export interface SessionEvidence {
+  session: SessionReference;
+  events: EvidenceEvent[];
+}
+
+const EVIDENCE_MOUNT = "/var/lib/reviewer/evidence";
+
+/** The Compose-managed evidence volume's real name, as Compose resolves it. */
+function evidenceVolume(ctx: DockerContext): string {
+  const config = JSON.parse(compose(ctx, ["config", "--format", "json"])) as {
+    volumes?: Record<string, { name?: string }>;
+  };
+  const name = config.volumes?.["reviewer-evidence"]?.name;
+  if (!name) throw new Error("compose.yaml declares no reviewer-evidence volume.");
+  return name;
+}
+
 /**
- * Runs the reviewer's evidence command inside its container, where the evidence volume is
- * mounted. Output is JSON that the reviewer already redacted.
+ * Runs the reviewer's evidence command in a one-off container from the reviewer image,
+ * attached only to the evidence volume: no network, no secrets, read-only root filesystem,
+ * and a read-only volume unless the command prunes. It works whether the reviewer service
+ * is running, stopped or failing to start. Output is JSON the reviewer already redacted.
  */
-export function reviewerEvidence<T>(ctx: DockerContext, args: string[]): T {
+function reviewerEvidence(
+  ctx: DockerContext,
+  args: string[],
+  options: { write?: boolean; retentionDays?: string } = {},
+): unknown {
+  const volume = evidenceVolume(ctx);
+  // Never create the volume here: Compose owns it. No volume yet means no evidence yet.
+  if (!volumeExists(volume)) return undefined;
   const result = spawnSync(
     "docker",
     [
-      "compose",
-      "-f",
-      join(ctx.root, "compose.yaml"),
-      "exec",
-      "-T",
-      "reviewer",
-      "node",
+      "run",
+      "--rm",
+      "--network=none",
+      "--read-only",
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges:true",
+      "--no-healthcheck",
+      "--user=node",
+      "--entrypoint=node",
+      `--env=EVIDENCE_DIR=${EVIDENCE_MOUNT}`,
+      ...(options.retentionDays
+        ? [`--env=DIAGNOSTIC_RETENTION_DAYS=${options.retentionDays}`]
+        : []),
+      `--volume=${volume}:${EVIDENCE_MOUNT}${options.write ? "" : ":ro"}`,
+      REVIEWER_IMAGE,
       "src/evidence-cli.ts",
       ...args,
     ],
@@ -62,25 +97,74 @@ export function reviewerEvidence<T>(ctx: DockerContext, args: string[]): T {
     output = JSON.parse(result.stdout);
   } catch {
     throw new Error(
-      `Evidence command failed (exit ${result.status}); is the reviewer running? ${result.stderr.trim()}`,
+      `Evidence command failed (exit ${result.status}); is the reviewer image built (\`pnpm factory up\`)? ${result.stderr.trim()}`,
     );
   }
-  if (output && typeof output === "object" && "error" in output) {
-    throw new Error(String((output as { error: unknown }).error));
-  }
-  return output as T;
+  if (isRecord(output) && "error" in output) throw new Error(String(output.error));
+  return output;
 }
 
-export const listSessions = (ctx: DockerContext) =>
-  reviewerEvidence<SessionReference[]>(ctx, ["list"]);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
 
-export const showSession = (ctx: DockerContext, reference: string) =>
-  reviewerEvidence<{ session: SessionReference; events: EvidenceEvent[] }>(ctx, [
-    "show",
-    reference,
-  ]);
+/** Boundary check on the reviewer's evidence output before the CLI trusts its shape. */
+function isSessionReference(value: unknown): value is SessionReference {
+  return (
+    isRecord(value) &&
+    typeof value.sessionId === "string" &&
+    (value.attempt === null || typeof value.attempt === "string") &&
+    typeof value.lastActivityAt === "string" &&
+    typeof value.openTurns === "number" &&
+    Array.isArray(value.models) &&
+    Array.isArray(value.failures)
+  );
+}
 
-export const applyRetention = (ctx: DockerContext) => reviewerEvidence<PruneReport>(ctx, ["prune"]);
+function unexpected(command: string): Error {
+  return new Error(`Evidence command "${command}" returned an unexpected result.`);
+}
+
+export function listSessions(ctx: DockerContext): SessionReference[] {
+  const output = reviewerEvidence(ctx, ["list"]) ?? [];
+  if (!Array.isArray(output) || !output.every(isSessionReference)) throw unexpected("list");
+  return output;
+}
+
+/** Every session matching a session id or linked to a review-attempt reference. */
+export function showSessions(ctx: DockerContext, reference: string): SessionEvidence[] {
+  const output = reviewerEvidence(ctx, ["show", reference]);
+  if (output === undefined) throw new Error(`No evidence for session or attempt "${reference}".`);
+  if (
+    !Array.isArray(output) ||
+    !output.every(
+      (entry) =>
+        isRecord(entry) && isSessionReference(entry.session) && Array.isArray(entry.events),
+    )
+  ) {
+    throw unexpected("show");
+  }
+  return output as SessionEvidence[];
+}
+
+export function applyRetention(ctx: DockerContext, retentionDays: string): PruneReport {
+  const output = reviewerEvidence(ctx, ["prune"], { write: true, retentionDays }) ?? {
+    retentionDays: Number(retentionDays),
+    removed: [],
+    abandoned: [],
+    kept: 0,
+  };
+  if (
+    !isRecord(output) ||
+    typeof output.retentionDays !== "number" ||
+    !Array.isArray(output.removed) ||
+    !Array.isArray(output.abandoned) ||
+    typeof output.kept !== "number"
+  ) {
+    throw unexpected("prune");
+  }
+  return output as unknown as PruneReport;
+}
 
 /** One-line operator view of a session reference. */
 export function describeSession(session: SessionReference): string {

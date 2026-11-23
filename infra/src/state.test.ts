@@ -2,7 +2,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { bootstrapState, readComposeSettings } from "./state.ts";
+import {
+  bootstrapState,
+  type ComposeSettings,
+  checkReviewerSecretAccess,
+  type HostUser,
+  readComposeSettings,
+} from "./state.ts";
 
 let root: string;
 let stateDir: string;
@@ -15,11 +21,19 @@ beforeEach(() => {
 });
 
 const mode = (path: string) => statSync(path).mode & 0o777;
+const operator = { uid: process.getuid?.() ?? 501, gid: process.getgid?.() ?? 20 };
+const mac: HostUser = { platform: "darwin", ...operator };
+const linux: HostUser = { platform: "linux", ...operator };
 const read = (path: string) => readFileSync(path, "utf8");
 
 describe("credential bootstrap", () => {
   it("provisions proxy config and reviewer secrets with private permissions", () => {
-    const result = bootstrapState({ stateDir, envFile, proxyAuthVolume: "existing-auth" });
+    const result = bootstrapState({
+      stateDir,
+      envFile,
+      proxyAuthVolume: "existing-auth",
+      host: mac,
+    });
 
     const config = JSON.parse(read(join(stateDir, "proxy/config.yaml")));
     const proxyKey = read(join(stateDir, "reviewer/proxy-key")).trim();
@@ -50,6 +64,7 @@ describe("credential bootstrap", () => {
       envFile,
       proxyAuthVolume: "existing-auth",
       reviewerModel: "gpt-6.1-sol",
+      host: mac,
     });
 
     expect(readComposeSettings(envFile)).toEqual({
@@ -58,6 +73,8 @@ describe("credential bootstrap", () => {
       REVIEWER_MODEL: "gpt-6.1-sol",
       REVIEWER_PORT: "3002",
       DIAGNOSTIC_RETENTION_DAYS: "30",
+      REVIEWER_UID: "1000",
+      REVIEWER_GID: "1000",
     });
     const env = read(envFile);
     for (const secret of ["reviewer/proxy-key", "reviewer/eve-key"]) {
@@ -93,11 +110,42 @@ describe("credential bootstrap", () => {
   });
 
   it("rejects a retention that is not a positive whole number of days", () => {
-    for (const retentionDays of ["0", "-1", "2.5", "month"]) {
+    for (const retentionDays of ["0", "01", "-1", "2.5", "month"]) {
       expect(() => bootstrapState({ stateDir, envFile, retentionDays })).toThrow(
         /retention .*whole number of days/i,
       );
     }
+  });
+
+  it("runs the reviewer as the Linux operator's uid so it can read the 0400 secrets", () => {
+    bootstrapState({ stateDir, envFile, host: linux });
+    const settings = readComposeSettings(envFile) as ComposeSettings;
+
+    expect(settings).toMatchObject({
+      REVIEWER_UID: String(operator.uid),
+      REVIEWER_GID: String(operator.gid),
+    });
+    expect(() => checkReviewerSecretAccess(settings, linux)).not.toThrow();
+  });
+
+  it("refuses to bootstrap as root on Linux instead of running the reviewer as root", () => {
+    expect(() => bootstrapState({ stateDir, envFile, host: { ...linux, uid: 0, gid: 0 } })).toThrow(
+      /non-root/i,
+    );
+  });
+
+  it("reports Linux reviewer secrets the container user cannot read, with a fix", () => {
+    bootstrapState({ stateDir, envFile, host: linux });
+    const settings = {
+      ...(readComposeSettings(envFile) as ComposeSettings),
+      REVIEWER_UID: String(operator.uid + 1),
+    };
+
+    expect(() => checkReviewerSecretAccess(settings, linux)).toThrow(
+      new RegExp(`owned by uid ${operator.uid}.*runs as uid ${operator.uid + 1}.*bootstrap`, "s"),
+    );
+    // Docker Desktop maps file ownership into containers, so macOS needs no uid match.
+    expect(() => checkReviewerSecretAccess(settings, mac)).not.toThrow();
   });
 
   it("refuses to guess when credential state is partial", () => {

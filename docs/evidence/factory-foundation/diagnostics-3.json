@@ -1,119 +1,121 @@
-{
-  "session": {
-    "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
-    "attempt": "verify_20261123060301_pxzw1t-attempt-3",
-    "startedAt": "2026-11-23T06:03:30.247Z",
-    "lastActivityAt": "2026-11-23T06:03:30.289Z",
-    "turns": 1,
-    "openTurns": 0,
-    "outcome": "failed",
-    "models": [
-      "local-proxy/gpt-unavailable-factory-check"
-    ],
-    "calls": 0,
-    "failures": [
-      {
-        "type": "model.call.settled",
-        "category": "inference",
-        "name": "AI_APICallError",
-        "message": "unknown provider for model gpt-unavailable-factory-check",
-        "statusCode": 400
-      }
-    ]
-  },
-  "events": [
-    {
-      "at": "2026-11-23T06:03:30.247Z",
-      "type": "session.started",
-      "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
-      "data": {
-        "attempt": "verify_20261123060301_pxzw1t-attempt-3",
-        "channel": "channel:eve",
-        "audience": "private"
-      }
-    },
-    {
-      "at": "2026-11-23T06:03:30.251Z",
-      "type": "turn.started",
-      "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
-      "turnId": "turn_0",
-      "data": {
-        "sequence": 0
-      }
-    },
-    {
-      "at": "2026-11-23T06:03:30.252Z",
-      "type": "delivery.consumed",
-      "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
-      "turnId": "turn_0",
-      "data": {
-        "deliveryId": "05e3b10e-5267-4c8c-8a3d-3fa78f1c2828",
-        "message": "hello world"
-      }
-    },
-    {
-      "at": "2026-11-23T06:03:30.262Z",
-      "type": "model.started",
-      "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
-      "turnId": "turn_0",
-      "data": {
-        "runId": "run_0",
-        "modelId": "local-proxy/gpt-unavailable-factory-check"
-      }
-    },
-    {
-      "at": "2026-11-23T06:03:30.279Z",
-      "type": "model.call.settled",
-      "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
-      "turnId": "turn_0",
-      "data": {
-        "runId": "run_0",
-        "outcome": "failed",
-        "failure": {
+[
+  {
+    "session": {
+      "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+      "attempt": "verify_20261123061436_snifib-attempt-3",
+      "startedAt": "2026-11-23T06:15:15.584Z",
+      "lastActivityAt": "2026-11-23T06:15:15.616Z",
+      "turns": 1,
+      "openTurns": 0,
+      "outcome": "failed",
+      "models": [
+        "local-proxy/gpt-unavailable-factory-check"
+      ],
+      "calls": 0,
+      "failures": [
+        {
+          "type": "model.call.settled",
           "category": "inference",
           "name": "AI_APICallError",
           "message": "unknown provider for model gpt-unavailable-factory-check",
           "statusCode": 400
         }
-      }
+      ]
     },
-    {
-      "at": "2026-11-23T06:03:30.288Z",
-      "type": "model.settled",
-      "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
-      "turnId": "turn_0",
-      "data": {
-        "runId": "run_0",
-        "outcome": "failed",
-        "failure": {
-          "category": "inference",
-          "name": "Error",
-          "message": "unknown provider for model gpt-unavailable-factory-check"
+    "events": [
+      {
+        "at": "2026-11-23T06:15:15.584Z",
+        "type": "session.started",
+        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "data": {
+          "attempt": "verify_20261123061436_snifib-attempt-3",
+          "channel": "channel:eve",
+          "audience": "private"
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:15.587Z",
+        "type": "turn.started",
+        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "turnId": "turn_0",
+        "data": {
+          "sequence": 0
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:15.588Z",
+        "type": "delivery.consumed",
+        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "turnId": "turn_0",
+        "data": {
+          "deliveryId": "5653a285-052b-4f37-804a-23a397580ea8",
+          "message": "hello world"
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:15.596Z",
+        "type": "model.started",
+        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "turnId": "turn_0",
+        "data": {
+          "runId": "run_0",
+          "modelId": "local-proxy/gpt-unavailable-factory-check"
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:15.608Z",
+        "type": "model.call.settled",
+        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "turnId": "turn_0",
+        "data": {
+          "runId": "run_0",
+          "outcome": "failed",
+          "failure": {
+            "category": "inference",
+            "name": "AI_APICallError",
+            "message": "unknown provider for model gpt-unavailable-factory-check",
+            "statusCode": 400
+          }
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:15.615Z",
+        "type": "model.settled",
+        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "turnId": "turn_0",
+        "data": {
+          "runId": "run_0",
+          "outcome": "failed",
+          "failure": {
+            "category": "inference",
+            "name": "Error",
+            "message": "unknown provider for model gpt-unavailable-factory-check"
+          }
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:15.615Z",
+        "type": "turn.settled",
+        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "turnId": "turn_0",
+        "data": {
+          "outcome": "cancelled"
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:15.616Z",
+        "type": "session.ended",
+        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "turnId": "turn_0",
+        "data": {
+          "outcome": "failed",
+          "failure": {
+            "category": "inference",
+            "name": "Error",
+            "message": "unknown provider for model gpt-unavailable-factory-check"
+          }
         }
       }
-    },
-    {
-      "at": "2026-11-23T06:03:30.289Z",
-      "type": "turn.settled",
-      "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
-      "turnId": "turn_0",
-      "data": {
-        "outcome": "cancelled"
-      }
-    },
-    {
-      "at": "2026-11-23T06:03:30.289Z",
-      "type": "session.ended",
-      "sessionId": "wrun_01M83G1713K5VBWQ9C8XHBC00F",
-      "turnId": "turn_0",
-      "data": {
-        "outcome": "failed",
-        "failure": {
-          "category": "inference",
-          "name": "Error",
-          "message": "unknown provider for model gpt-unavailable-factory-check"
-        }
-      }
-    }
-  ]
-}
+    ]
+  }
+]

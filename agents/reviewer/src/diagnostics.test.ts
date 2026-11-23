@@ -84,7 +84,7 @@ describe("reviewer diagnostics from Eve lifecycle events", () => {
   it("records a completed turn as a session reference traceable by attempt", async () => {
     await completedTurn();
 
-    expect(store.find("attempt-7")).toMatchObject({
+    expect(store.find("attempt-7")[0]).toMatchObject({
       sessionId: SESSION,
       attempt: "attempt-7",
       turns: 1,
@@ -163,7 +163,7 @@ describe("reviewer diagnostics from Eve lifecycle events", () => {
         failure: { category: "tool", name: "Error", message: "file not found: missing.py" },
       },
     ]);
-    expect(store.find(SESSION)).toMatchObject({
+    expect(store.find(SESSION)[0]).toMatchObject({
       calls: 2,
       failures: [{ type: "call.settled", category: "tool", message: "file not found: missing.py" }],
     });
@@ -226,14 +226,14 @@ describe("failure diagnostics", () => {
     await failedTurn("wrun_inference", await modelError(url, "good-key"));
 
     const failures = (id: string) =>
-      store.find(id)?.failures.map(({ category, statusCode }) => ({ category, statusCode }));
+      store.find(id)[0]?.failures.map(({ category, statusCode }) => ({ category, statusCode }));
     expect(failures("wrun_auth")).toEqual([{ category: "auth", statusCode: 401 }]);
     expect(failures("wrun_config")).toEqual([{ category: "config", statusCode: undefined }]);
     expect(failures("wrun_inference")).toEqual([{ category: "inference", statusCode: 404 }]);
-    expect(store.find("wrun_inference")?.failures[0]?.message).toBe(
+    expect(store.find("wrun_inference")[0]?.failures[0]?.message).toBe(
       "unknown provider for model gpt-unavailable",
     );
-    expect(store.find("wrun_inference")?.outcome).toBe("failed");
+    expect(store.find("wrun_inference")[0]?.outcome).toBe("failed");
   });
 
   it("reports the session as failed when Eve cancels the turn and ends the session", async () => {
@@ -255,7 +255,7 @@ describe("failure diagnostics", () => {
     });
     await deliver({ type: "session.ended", outcome: "failed", error, sessionId: "wrun_cancel" });
 
-    expect(store.find("wrun_cancel")).toMatchObject({
+    expect(store.find("wrun_cancel")[0]).toMatchObject({
       outcome: "failed",
       openTurns: 0,
       failures: [{ category: "auth" }],

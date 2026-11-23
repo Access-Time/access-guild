@@ -3,6 +3,9 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+/** Image Compose builds for the reviewer service. */
+export const REVIEWER_IMAGE = "access-guild/reviewer:local";
+
 export interface DockerContext {
   /** Repository root holding compose.yaml and the generated .env. */
   root: string;
@@ -63,6 +66,23 @@ export function execInReviewer<T>(ctx: DockerContext, script: string): T {
     script,
   );
   return JSON.parse(output) as T;
+}
+
+/** Image label holding the model the reviewer image was built with. */
+const MODEL_LABEL = "io.access-guild.reviewer.model";
+
+/**
+ * The model the running reviewer container was built with, read from its image label, or
+ * undefined when no reviewer container is running. Eve compiles the model into the image,
+ * so this, not `.env`, is what the reviewer actually requests.
+ */
+export function runningReviewerModel(ctx: DockerContext): string | undefined {
+  const id = compose(ctx, ["ps", "-q", "--status", "running", "reviewer"]).trim();
+  if (!id) return undefined;
+  const labels = JSON.parse(
+    docker(ctx, ["inspect", id, "--format", "{{json .Config.Labels}}"]),
+  ) as Record<string, string> | null;
+  return labels?.[MODEL_LABEL] ?? "unknown (image predates model label; run `pnpm factory up`)";
 }
 
 /** Streams `docker export` of a fresh container from the image (filesystem only, no volumes). */

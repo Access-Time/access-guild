@@ -1,19 +1,29 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { compose, composeInteractive, type DockerContext, docker, volumeExists } from "./docker.ts";
+import {
+  compose,
+  composeInteractive,
+  type DockerContext,
+  docker,
+  runningReviewerModel,
+  volumeExists,
+} from "./docker.ts";
 import { EveClient } from "./eve-client.ts";
 import {
   applyRetention,
   describeEvent,
   describeSession,
   listSessions,
-  showSession,
+  showSessions,
 } from "./evidence.ts";
 import {
   bootstrapState,
   type ComposeSettings,
+  checkReviewerSecretAccess,
+  currentHost,
   DEFAULT_RETENTION_DAYS,
+  IMAGE_NODE_ID,
   readComposeSettings,
   SECRET_FILES,
 } from "./state.ts";
@@ -32,10 +42,12 @@ const USAGE = `Usage: pnpm factory <command> [options]
   sessions [--attempt REF]
                  List reviewer sessions from local diagnostic evidence.
   inspect <session-or-attempt> [--json] [--stream]
-                 Show a session's evidence (lifecycle, model runs, tool calls,
-                 replies, classified failures). --stream also replays Eve's own
-                 stored session event stream.
+                 Show the evidence of a session, or of every session linked to a
+                 review attempt (lifecycle, model runs, tool calls, replies,
+                 classified failures). --stream also replays Eve's own stored
+                 session event stream (needs the running reviewer).
   prune          Apply the configured local diagnostic retention now.
+                 sessions, inspect and prune work while the reviewer is stopped.
   verify [--restart] [--provider-failure] [--retention] [--evidence DIR]
                  Real acceptance: rejected credentials, authenticated Eve turn
                  through the proxy, diagnostic evidence, hardening and secret checks.`;
@@ -49,8 +61,26 @@ function settings(): ComposeSettings {
   if (!values.FACTORY_STATE_DIR || !values.PROXY_AUTH_VOLUME) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
   }
-  // Settings written before retention was configurable get the 30-day default.
-  return { DIAGNOSTIC_RETENTION_DAYS: DEFAULT_RETENTION_DAYS, ...values } as ComposeSettings;
+  // Settings written before these were configurable get their defaults.
+  return {
+    DIAGNOSTIC_RETENTION_DAYS: DEFAULT_RETENTION_DAYS,
+    REVIEWER_UID: IMAGE_NODE_ID,
+    REVIEWER_GID: IMAGE_NODE_ID,
+    ...values,
+  } as ComposeSettings;
+}
+
+/** Selected vs. running model; Eve compiles the model into the image at build time. */
+function modelReport(current: ComposeSettings): { running?: string; line: string } {
+  const running = runningReviewerModel(ctx);
+  if (running === undefined) {
+    return { line: `reviewer not running (selected local-proxy/${current.REVIEWER_MODEL})` };
+  }
+  const mismatch =
+    running === current.REVIEWER_MODEL
+      ? ""
+      : `; .env selects local-proxy/${current.REVIEWER_MODEL}, run \`pnpm factory up\` to rebuild`;
+  return { running, line: `model local-proxy/${running}${mismatch}` };
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -92,6 +122,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.port ? { reviewerPort: values.port } : {}),
         ...(values["retention-days"] ? { retentionDays: values["retention-days"] } : {}),
       });
+      checkReviewerSecretAccess(result.settings, currentHost());
       const volume = result.settings.PROXY_AUTH_VOLUME;
       const reused = volumeExists(volume);
       if (!reused) docker(ctx, ["volume", "create", volume]);
@@ -132,10 +163,24 @@ async function main(argv: string[]): Promise<number> {
     }
     case "up": {
       const current = settings();
+      checkReviewerSecretAccess(current, currentHost());
+      // Compose prefers exported variables over .env; refuse before building the wrong model.
+      const exported = process.env.REVIEWER_MODEL;
+      if (exported !== undefined && exported !== current.REVIEWER_MODEL) {
+        throw new Error(
+          `REVIEWER_MODEL=${exported} in your shell overrides .env (${current.REVIEWER_MODEL}); unset it, or select the model with \`pnpm factory bootstrap --model\`.`,
+        );
+      }
       await composeInteractive(ctx, ["up", "-d", "--build", "--wait"]);
       await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, undefined).waitReady();
+      const running = runningReviewerModel(ctx);
+      if (running !== current.REVIEWER_MODEL) {
+        throw new Error(
+          `Reviewer runs local-proxy/${running ?? "nothing"} but .env selects local-proxy/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
+        );
+      }
       console.log(
-        `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model local-proxy/${current.REVIEWER_MODEL}).`,
+        `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model local-proxy/${running}).`,
       );
       return 0;
     }
@@ -146,9 +191,7 @@ async function main(argv: string[]): Promise<number> {
         `http://127.0.0.1:${current.REVIEWER_PORT}`,
         undefined,
       ).health();
-      console.log(
-        `Reviewer health: ${health ?? "unreachable"}; model local-proxy/${current.REVIEWER_MODEL}`,
-      );
+      console.log(`Reviewer health: ${health ?? "unreachable"}; ${modelReport(current).line}`);
       return 0;
     }
     case "down":
@@ -168,36 +211,41 @@ async function main(argv: string[]): Promise<number> {
     case "inspect": {
       const current = settings();
       if (!argument) throw new Error("Usage: pnpm factory inspect <session-or-attempt>");
-      const { session, events } = showSession(ctx, argument);
-      if (values.json) {
-        console.log(JSON.stringify({ session, events }, null, 2));
-      } else {
-        console.log(describeSession(session));
-        for (const failure of session.failures) {
-          console.log(`failure  ${failure.category}  ${failure.name}: ${failure.message}`);
+      const found = showSessions(ctx, argument);
+      if (values.json) console.log(JSON.stringify(found, null, 2));
+      else if (found.length > 1) console.log(`${found.length} sessions linked to ${argument}.`);
+      for (const { session, events } of found) {
+        if (!values.json) {
+          console.log(describeSession(session));
+          for (const failure of session.failures) {
+            console.log(`failure  ${failure.category}  ${failure.name}: ${failure.message}`);
+          }
+          for (const event of events) console.log(describeEvent(event));
         }
-        for (const event of events) console.log(describeEvent(event));
-      }
-      if (values.stream) {
-        const key = readFileSync(
-          join(current.FACTORY_STATE_DIR, SECRET_FILES.reviewerEveKey),
-          "utf8",
-        ).trim();
-        console.log(`--- Eve session stream ${session.sessionId}`);
-        await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, `Bearer ${key}`).replay(
-          session.sessionId,
-          (line) => console.log(line),
-        );
+        if (values.stream) {
+          const key = readFileSync(
+            join(current.FACTORY_STATE_DIR, SECRET_FILES.reviewerEveKey),
+            "utf8",
+          ).trim();
+          console.log(`--- Eve session stream ${session.sessionId}`);
+          await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, `Bearer ${key}`).replay(
+            session.sessionId,
+            (line) => console.log(line),
+          );
+        }
       }
       return 0;
     }
     case "prune": {
-      settings();
-      const report = applyRetention(ctx);
+      const report = applyRetention(ctx, settings().DIAGNOSTIC_RETENTION_DAYS);
       console.log(
-        `Local diagnostic retention ${report.retentionDays} days: removed ${report.removed.length} expired session(s), kept ${report.kept}.`,
+        `Local diagnostic retention ${report.retentionDays} days: removed ${report.removed.length} expired session(s) (${report.abandoned.length} abandoned unsettled), kept ${report.kept}.`,
       );
-      for (const sessionId of report.removed) console.log(`removed ${sessionId}`);
+      for (const sessionId of report.removed) {
+        console.log(
+          `removed ${sessionId}${report.abandoned.includes(sessionId) ? " (abandoned)" : ""}`,
+        );
+      }
       return 0;
     }
     case "verify":

@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
+import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { EvidenceStore, retentionDays } from "./evidence-store.ts";
 
 /** Runtime secrets the evidence store redacts, by label, with their mounted files. */
 function secretFiles(env: NodeJS.ProcessEnv): Record<string, string> {
   return {
-    "proxy client key": env.PROXY_KEY_FILE ?? "/run/secrets/reviewer_proxy_key",
-    "reviewer operator key": env.EVE_KEY_FILE ?? "/run/secrets/reviewer_eve_key",
+    "proxy client key": env.PROXY_KEY_FILE ?? DEFAULT_SECRET_FILES.proxyKey,
+    "reviewer operator key": env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey,
   };
 }
 

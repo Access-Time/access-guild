@@ -46,6 +46,8 @@ export interface PruneOptions {
 
 export interface PruneResult {
   removed: string[];
+  /** Removed sessions that still had an unsettled turn, e.g. one interrupted by a crash. */
+  abandoned: string[];
   kept: number;
 }
 
@@ -71,7 +73,7 @@ export const DEFAULT_RETENTION_DAYS = 30;
 /** Parses the `DIAGNOSTIC_RETENTION_DAYS` setting; unset means the 30-day default. */
 export function retentionDays(value: string | undefined): number {
   if (value === undefined || value.trim() === "") return DEFAULT_RETENTION_DAYS;
-  if (!/^\d+$/.test(value.trim()) || Number(value) < 1) {
+  if (!/^[1-9]\d*$/.test(value.trim())) {
     throw new Error(
       `DIAGNOSTIC_RETENTION_DAYS must be a positive whole number of days (got "${value}").`,
     );
@@ -157,17 +159,20 @@ export class EvidenceStore {
   }
 
   /**
-   * Applies local diagnostic retention: removes evidence of settled sessions whose last
-   * recorded activity is older than the retention period. Only session evidence files are touched.
+   * Applies local diagnostic retention: removes evidence of sessions whose last recorded
+   * activity is older than the retention period. Active sessions keep recording activity, so
+   * they are always within it; an unsettled session that has been silent that long was
+   * abandoned (a turn interrupted by a crash never settles) and expires like a settled one.
+   * Only session evidence files are touched.
    */
   prune(options: PruneOptions): PruneResult {
     const cutoff = options.now.getTime() - options.retentionDays * DAY_MS;
-    const result: PruneResult = { removed: [], kept: 0 };
+    const result: PruneResult = { removed: [], abandoned: [], kept: 0 };
     for (const session of this.sessions()) {
-      // A session with an unsettled turn may still be doing work; keep it whatever its age.
-      if (session.openTurns === 0 && Date.parse(session.lastActivityAt) < cutoff) {
+      if (Date.parse(session.lastActivityAt) < cutoff) {
         this.remove(session.sessionId);
         result.removed.push(session.sessionId);
+        if (session.openTurns > 0) result.abandoned.push(session.sessionId);
       } else {
         result.kept += 1;
       }
@@ -175,9 +180,12 @@ export class EvidenceStore {
     return result;
   }
 
-  /** Finds a session by its session id or by the review-attempt reference that started it. */
-  find(reference: string): SessionReference | undefined {
-    return this.sessions().find(
+  /**
+   * Sessions matching a session id, or every session linked to a review-attempt reference
+   * (a review attempt can span several sessions), oldest first.
+   */
+  find(reference: string): SessionReference[] {
+    return this.sessions().filter(
       (session) => session.sessionId === reference || session.attempt === reference,
     );
   }

@@ -40,13 +40,17 @@ describe("operator authentication for Eve sessions", () => {
     expect(authenticateOperator(request(header), file)).toBeNull();
   });
 
-  it("rejects everyone when the configured key is empty", () => {
-    expect(authenticateOperator(request("Bearer "), keyFile("\n"))).toBeNull();
+  it("fails closed with a configuration error when the configured key is empty", () => {
+    for (const header of ["Bearer ", `Bearer ${KEY}`]) {
+      expect(() => authenticateOperator(request(header), keyFile("\n"))).toThrow(
+        /reviewer operator key is empty; run credential bootstrap/i,
+      );
+    }
   });
 
   it("fails loudly when the key file is missing instead of admitting requests", () => {
     expect(() => authenticateOperator(request(`Bearer ${KEY}`), "/nonexistent/eve-key")).toThrow(
-      /operator key/i,
+      /reviewer operator key is unreadable \(ENOENT\)/i,
     );
   });
 });

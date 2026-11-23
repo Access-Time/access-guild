@@ -1,101 +1,103 @@
-{
-  "session": {
-    "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
-    "attempt": "verify_20261123060301_pxzw1t-attempt-2",
-    "startedAt": "2026-11-23T06:03:15.690Z",
-    "lastActivityAt": "2026-11-23T06:03:18.333Z",
-    "turns": 1,
-    "openTurns": 0,
-    "outcome": "completed",
-    "models": [
-      "local-proxy/gpt-6.1-sol"
-    ],
-    "calls": 0,
-    "failures": []
-  },
-  "events": [
-    {
-      "at": "2026-11-23T06:03:15.690Z",
-      "type": "session.started",
-      "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
-      "data": {
-        "attempt": "verify_20261123060301_pxzw1t-attempt-2",
-        "channel": "channel:eve",
-        "audience": "private"
-      }
+[
+  {
+    "session": {
+      "sessionId": "wrun_01M83GP9BMG4EZ25SF9D91MZG3",
+      "attempt": "verify_20261123061436_snifib-attempt-2",
+      "startedAt": "2026-11-23T06:15:00.755Z",
+      "lastActivityAt": "2026-11-23T06:15:03.956Z",
+      "turns": 1,
+      "openTurns": 0,
+      "outcome": "completed",
+      "models": [
+        "local-proxy/gpt-6.1-sol"
+      ],
+      "calls": 0,
+      "failures": []
     },
-    {
-      "at": "2026-11-23T06:03:15.694Z",
-      "type": "turn.started",
-      "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
-      "turnId": "turn_0",
-      "data": {
-        "sequence": 0
+    "events": [
+      {
+        "at": "2026-11-23T06:15:00.755Z",
+        "type": "session.started",
+        "sessionId": "wrun_01M83GP9BMG4EZ25SF9D91MZG3",
+        "data": {
+          "attempt": "verify_20261123061436_snifib-attempt-2",
+          "channel": "channel:eve",
+          "audience": "private"
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:00.760Z",
+        "type": "turn.started",
+        "sessionId": "wrun_01M83GP9BMG4EZ25SF9D91MZG3",
+        "turnId": "turn_0",
+        "data": {
+          "sequence": 0
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:00.761Z",
+        "type": "delivery.consumed",
+        "sessionId": "wrun_01M83GP9BMG4EZ25SF9D91MZG3",
+        "turnId": "turn_0",
+        "data": {
+          "deliveryId": "6fe3df57-94d5-407a-ae4f-282b3c3a9476",
+          "message": "hello world"
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:00.770Z",
+        "type": "model.started",
+        "sessionId": "wrun_01M83GP9BMG4EZ25SF9D91MZG3",
+        "turnId": "turn_0",
+        "data": {
+          "runId": "run_0",
+          "modelId": "local-proxy/gpt-6.1-sol"
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:03.943Z",
+        "type": "model.call.settled",
+        "sessionId": "wrun_01M83GP9BMG4EZ25SF9D91MZG3",
+        "turnId": "turn_0",
+        "data": {
+          "runId": "run_0",
+          "outcome": "completed",
+          "finishReason": "stop",
+          "responseModelId": "gpt-6.1-sol",
+          "usage": {
+            "inputTokens": 79,
+            "outputTokens": 6,
+            "inputTokenDetails": {
+              "cacheReadTokens": 0
+            }
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Hello world"
+            }
+          ]
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:03.952Z",
+        "type": "model.settled",
+        "sessionId": "wrun_01M83GP9BMG4EZ25SF9D91MZG3",
+        "turnId": "turn_0",
+        "data": {
+          "runId": "run_0",
+          "outcome": "completed"
+        }
+      },
+      {
+        "at": "2026-11-23T06:15:03.956Z",
+        "type": "turn.settled",
+        "sessionId": "wrun_01M83GP9BMG4EZ25SF9D91MZG3",
+        "turnId": "turn_0",
+        "data": {
+          "outcome": "completed"
+        }
       }
-    },
-    {
-      "at": "2026-11-23T06:03:15.694Z",
-      "type": "delivery.consumed",
-      "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
-      "turnId": "turn_0",
-      "data": {
-        "deliveryId": "9f806c07-8607-4720-8bdd-316105b00b4c",
-        "message": "hello world"
-      }
-    },
-    {
-      "at": "2026-11-23T06:03:15.705Z",
-      "type": "model.started",
-      "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
-      "turnId": "turn_0",
-      "data": {
-        "runId": "run_0",
-        "modelId": "local-proxy/gpt-6.1-sol"
-      }
-    },
-    {
-      "at": "2026-11-23T06:03:18.320Z",
-      "type": "model.call.settled",
-      "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
-      "turnId": "turn_0",
-      "data": {
-        "runId": "run_0",
-        "outcome": "completed",
-        "finishReason": "stop",
-        "responseModelId": "gpt-6.1-sol",
-        "usage": {
-          "inputTokens": 80,
-          "outputTokens": 6,
-          "inputTokenDetails": {
-            "cacheReadTokens": 0
-          }
-        },
-        "content": [
-          {
-            "type": "text",
-            "text": "Hello world"
-          }
-        ]
-      }
-    },
-    {
-      "at": "2026-11-23T06:03:18.329Z",
-      "type": "model.settled",
-      "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
-      "turnId": "turn_0",
-      "data": {
-        "runId": "run_0",
-        "outcome": "completed"
-      }
-    },
-    {
-      "at": "2026-11-23T06:03:18.333Z",
-      "type": "turn.settled",
-      "sessionId": "wrun_01M83G0RTJ2RAS4Q3AX7SWDD95",
-      "turnId": "turn_0",
-      "data": {
-        "outcome": "completed"
-      }
-    }
-  ]
-}
+    ]
+  }
+]
