@@ -53,6 +53,10 @@ _Avoid_: Rerun mention, retrigger
 **Automation allowlist**:
 GitHub accounts, named only in the bridge's trusted configuration, that may request a manual re-review without a repository role. A comment's text, author label or bot status never puts an account on it.
 
+**Reconciliation**:
+The GitHub bridge comparing enabled repositories' open PRs with Board, on a five-minute schedule or on demand, and admitting through the same admission as webhook deliveries wherever a PR's current head lacks its automatic review task. It recovers missed deliveries without duplicating work, reviving obsolete heads or creating manual requests; Board tasks are its only progress record.
+_Avoid_: Backfill, sync, polling
+
 **Superseded review task**:
 A review task, automatic or manual, whose pinned head is no longer the PR's head. The bridge labels it with the head that replaced it and cancels it unless it already completed; its history and any report stay. Its result is never published as the current review.
 _Avoid_: Stale task, deleted task

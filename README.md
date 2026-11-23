@@ -104,10 +104,10 @@ Local diagnostic retention defaults to 30 days. Change it with `pnpm factory boo
 
 ## Deploy the GitHub bridge
 
-The bridge (`apps/github`) is its own Vercel project and never part of Compose. It admits eligible newly opened, non-draft PRs of enabled repositories as review tasks on Board ([how](docs/architecture.md#github-bridge)), and a fresh review when a collaborator with write access or allowlisted automation comments `@reviewer review` on its own line in the PR conversation ([manual re-review](docs/architecture.md#manual-re-review)). Setting it up is an explicit operator step: nothing in `pnpm validate` or tests touches GitHub, Vercel or the hosted Board.
+The bridge (`apps/github`) is its own Vercel project and never part of Compose. It admits eligible newly opened, non-draft PRs of enabled repositories as review tasks on Board ([how](docs/architecture.md#github-bridge)), and a fresh review when a collaborator with write access or allowlisted automation comments `@reviewer review` on its own line in the PR conversation ([manual re-review](docs/architecture.md#manual-re-review)). Every five minutes it [reconciles](docs/architecture.md#reconciliation) enabled repositories' open PRs with Board, so missed deliveries are recovered without duplicate work. The five-minute schedule is a Vercel Cron Job, which needs a **Pro or Enterprise** team: Hobby allows cron jobs at most daily and fails the deployment. Setting it up is an explicit operator step: nothing in `pnpm validate` or tests touches GitHub, Vercel or the hosted Board.
 
 1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permissions **Pull requests: Read-only**, **Issues: Read-only** (GitHub requires it to subscribe to comment events, which include PR conversation comments) and **Metadata: Read-only** (always granted; the bridge uses it to read a commenter's repository role), event subscriptions **Pull request** and **Issue comment**. Install it on **selected repositories** only. An App that was already installed asks each installation owner to approve the added permission; until they do, commands are not delivered. Note the App ID and generate a private key.
-2. **Vercel project**: from `apps/github`, `vercel link` a new project with Root Directory `apps/github` and Framework Preset "Other"; keep "Include files outside the root directory" on (the bridge uses the workspace's `packages/contracts`). `vercel.json` sets install and build; the build writes a Build Output API function with Node.js 24.
+2. **Vercel project**: from `apps/github`, `vercel link` a new project with Root Directory `apps/github` and Framework Preset "Other"; keep "Include files outside the root directory" on (the bridge uses the workspace's `packages/contracts`). `vercel.json` sets install and build; the build writes Build Output API functions with Node.js 24 and the reconciliation cron job.
 3. **Production environment variables** (mark secrets sensitive):
 
    | Variable                             | Value                                                                         |
@@ -121,10 +121,21 @@ The bridge (`apps/github`) is its own Vercel project and never part of Compose. 
    | `BOARD_PRODUCER_PROFILE`             | optional: producer profile, default `github-bridge`                           |
    | `GITHUB_API_URL`                     | optional: GitHub API base, default `https://api.github.com`                   |
    | `GITHUB_REVIEW_AUTOMATION_ALLOWLIST` | optional: automation logins (prefer `<slug>[bot]`) allowed `@reviewer review` |
+   | `CRON_SECRET`                        | secret: random letters and digits, at least 16; authenticates reconciliation  |
+
+   Vercel sends `CRON_SECRET` to scheduled runs as `Authorization: Bearer <value>`; keep a copy in a private file outside the repository for `bridge-reconcile` and acceptance. A deployment keeps the value it was built with, so redeploy after changing it.
 
 4. **Board access**: the production deployment authenticates to Board with its own OIDC token as `vercel:project:<project id>:production` (the project id is in `apps/github/.vercel/project.json`); no Board token is stored. Board's default grant g2 already lets team projects post and label, but it also lets every other project, previews included, do so. Narrow it so only the bridge writes the review channel, for example `npx @vercel/board@0.54.0 grants create --project <bridge project> --environment production --can 'review=read,post,label'` plus closing `review` to other projects (`npx @vercel/board@0.54.0 grants explain review` shows what decides it; `vercel board` works too on a CLI release that carries it). Reviewers trust the principal, not the `github-bridge` display profile. Superseding obsolete tasks needs nothing more: `read` lists them, `label` marks them, and canceling is the owner's right. Keep `BOARD_PRODUCER_PROFILE` unchanged once tasks exist, since a profile can cancel only the tasks it made.
-5. **Deployment Protection**: GitHub cannot log in. Use Standard Protection (production domains stay public) and point the webhook at the production domain, never a generated per-deployment URL, which Standard Protection protects.
-6. **Deploy**: `vercel deploy --prod` from `apps/github` (or the Git integration). Then open a non-draft PR in an enabled repository.
+5. **Deployment Protection**: GitHub cannot log in. Use Standard Protection (production domains stay public) and point the webhook at the production domain, never a generated per-deployment URL, which Standard Protection protects. Cron jobs invoke the production deployment.
+6. **Deploy**: `vercel deploy --prod` from `apps/github` (or the Git integration). The build registers the cron job `/api/github/reconcile` every five minutes (`*/5 * * * *`, UTC); check it on the project's **Schedules → Cron Jobs** tab or with `vercel crons list`. Keep cron jobs enabled there.
+7. **Enable or recover**: reconcile once now instead of waiting for the schedule, for example after enabling the bridge or an outage. It admits whatever eligible open PRs lack their review task and duplicates nothing:
+
+   ```sh
+   pnpm factory bridge-reconcile --url https://<production domain>/api/github/reconcile \
+     --cron-secret-file <private copy of CRON_SECRET>
+   ```
+
+   It prints each repository's and PR's outcome and exits non-zero if anything failed (rerun it, or let the schedule retry). Scheduled runs log the same outcomes in the deployment's runtime logs (**Cron Jobs → View Logs**); a run answers 503 when something was not reconciled.
 
 ### Hosted acceptance
 
@@ -139,12 +150,16 @@ pnpm factory bridge-verify \
   --team <team slug> [--board-name <name>] [--channel review] \
   [--draft-pr <draft PR>] [--fork-pr <fork PR>] [--disallowed-repo <owner>/<other>] \
   [--expect-supersession] [--manual [--read-only-caller <login with read access>]] \
+  [--missed-pr <PR opened while the webhook was inactive> \
+   --cron-secret-file <private copy of CRON_SECRET> [--schedule-wait 660]] \
   [--evidence docs/evidence/github-review-intake]
 ```
 
 It waits for the task GitHub's own signed delivery created for the PR's current head, checks the task owner is exactly the bridge principal and its review request is valid and secret-free, sends an unsigned delivery (which must be refused by the bridge itself, not by Deployment Protection), a tampered one and signed `opened` and `synchronize` replays (same task, no second one), checks the optional draft, fork and disallowed-repository cases, then claims the task from the trusted producer and releases it. To prove supersession, push a commit to the PR after its first task was admitted and pass `--expect-supersession`: every older head's task, automatic or manual, must then be canceled (or completed) and labelled `superseded-by` the current head. The webhook secret is never printed or written to evidence.
 
 With `--manual`, first comment `@reviewer review` on the PR from an account with write access (after any push for `--expect-supersession`, so the command reviews the current head). The run then checks that GitHub's own comment delivery admitted a manual task for the current head from the bridge principal next to the automatic one, that a signed replay of the command returns the same task, that replaying a command made before the latest push finds its superseded task without reopening it, and that a synthetic unrelated comment and (with `--read-only-caller`, an existing account with at most read access to the repository) a synthetic command from that account admit nothing. The manual task stays on Board like any review request.
+
+With `--missed-pr`, first prove recovery of a delivery GitHub never made: in the App's settings uncheck **Webhook → Active**, open a non-draft PR in the repository, check **Active** again (optionally redeploy the bridge too), then run the command right away. It checks the deployment's registered cron jobs (via `vercel crons list --json` in the linked `apps/github`), that reconciliation without or with a wrong `CRON_SECRET` is refused by the bridge itself, then waits up to `--schedule-wait` seconds (default 11 minutes, two scheduled runs) for a scheduled run to admit the missed PR as the bridge principal, with no webhook-sourced task for it. Finally it runs reconciliation on demand and checks that it finds the recovered task and the PR's delivered task as `current`, leaving one automatic task per head.
 
 ## Contributing
 

@@ -7,18 +7,19 @@ import {
 } from "./review-request.ts";
 
 const HEAD = "1".repeat(40);
+const webhookSource = {
+  kind: "github-webhook",
+  event: "pull_request",
+  action: "opened",
+  deliveryId: "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+  installationId: 3,
+  receivedAt: "2026-11-23T10:00:00.000Z",
+} as const;
 const request: ReviewRequest = {
   schema: REVIEW_REQUEST_SCHEMA,
   requestId: `github:1:pr:2:head:${HEAD}:automatic`,
   trigger: { kind: "automatic" },
-  source: {
-    kind: "github-webhook",
-    event: "pull_request",
-    action: "opened",
-    deliveryId: "72d3162e-cc78-11e3-81ab-4c9367dc0958",
-    installationId: 3,
-    receivedAt: "2026-11-23T10:00:00.000Z",
-  },
+  source: webhookSource,
   repository: { id: 1, fullName: "acme/web", url: "https://github.com/acme/web" },
   pullRequest: {
     number: 2,
@@ -52,7 +53,7 @@ describe("review request exchanged through a review task", () => {
         requestedBy: { login: "maintainer", id: 501 },
         authorization: { kind: "repository-permission", role: "maintain" },
       },
-      source: { ...request.source, event: "issue_comment", action: "created" },
+      source: { ...webhookSource, event: "issue_comment", action: "created" },
     };
 
     const text = formatReviewTaskText(manual);

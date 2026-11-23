@@ -199,12 +199,11 @@ export function createReconcileHandler(
         a.number - b.number,
     );
     const total = candidates.length;
-    const from =
-      total === 0
-        ? 0
-        : (fromParam === null
-            ? Math.floor(receivedAt.getTime() / RECONCILE_INTERVAL_MS) * perRun
-            : Number(fromParam)) % total;
+    let from = 0;
+    if (fromParam !== null) from = Number(fromParam) % Math.max(total, 1);
+    else if (total > perRun) {
+      from = (Math.floor(receivedAt.getTime() / RECONCILE_INTERVAL_MS) * perRun) % total;
+    }
     const window = fromParam === null ? Math.min(perRun, total) : Math.min(perRun, total - from);
 
     // 3. Compare each with Board; admit through the webhook's admission where they differ.
