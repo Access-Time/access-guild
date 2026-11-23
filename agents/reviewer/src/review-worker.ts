@@ -33,6 +33,11 @@ import {
 /** What review analysis gets: a verified request, under a claim the runtime holds. */
 export interface ReviewAnalysisInput {
   request: ReviewRequest;
+  /**
+   * The task's thread root. When an earlier attempt held the task with a `needs-input` question,
+   * a person's answer is a reply in this thread: the runtime passes nothing else for it, and the
+   * new execution budget that follows the unblock starts with this attempt.
+   */
   taskId: string;
   /** This review attempt; tag every Eve session of the attempt with it. */
   attemptId: string;
@@ -395,7 +400,19 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     };
     log(`task ${taskId} claimed (epoch ${claim.epoch}, lease until ${claim.until})`);
     // Elapsed time and retries carry over from earlier attempts on Board, by any process.
-    const history = await readAttemptHistory(board, taskId, actor);
+    let history: Awaited<ReturnType<typeof readAttemptHistory>>;
+    try {
+      history = await readAttemptHistory(board, channel, taskId, actor);
+    } catch (error) {
+      // Nothing is decided on a history Board could not answer: the task waits for a later look.
+      await claim.release().catch(() => {});
+      throw error;
+    }
+    if (history.attempts.length === 0 && history.previousBudget) {
+      log(
+        `task ${taskId} new execution budget: the previous one ended with ${history.previousBudget.endedBy}`,
+      );
+    }
     const budgetStartedAt = history.startedAt ?? Date.now();
     const deadlineAt = budgetStartedAt + deadlineMs;
     const budget: Budget = {
@@ -537,7 +554,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         } else {
           attempts.push(run);
           await board.reply(taskId, {
-            text: attemptRecord(binding, run, budget, claim),
+            text: attemptRecord(binding, run, budget, claim, history.previousBudget),
             noSync: true,
           });
           log(`task ${taskId} ${run.attemptId} started (attempt ${run.attempt} of ${maxAttempts})`);
@@ -793,7 +810,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
    * there whether a person later reopened or unblocked the task.
    */
   async function feedEnd(taskId: string): Promise<string> {
-    return (await board.poll({ re: taskId, last: 1 })).cursor;
+    return (await board.poll({ channel, re: taskId, last: 1 })).cursor;
   }
 
   /**

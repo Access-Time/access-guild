@@ -477,9 +477,14 @@ describe("questions for a person", () => {
 });
 
 describe("a settlement whose review-settled record never landed", () => {
-  /** Once Board took `verb` (block or fail), every reviewer reply is refused, as in an outage. */
+  /**
+   * Once Board took `verb` (block or fail), every reviewer reply is refused, as in an outage,
+   * until the worker gives up writing review-settled. Pass `log` to the worker.
+   */
   function repliesDownAfter(id: string, verb: "block" | "fail") {
     let settledOnBoard = false;
+    let gaveUp: () => void = () => {};
+    const givenUp = new Promise<void>((resolve) => (gaveUp = resolve));
     board.intercept(({ method, path }) => {
       if (method === "POST" && path === `/tasks/${id}/${verb}`) settledOnBoard = true;
       else if (settledOnBoard && method === "POST" && path === "/messages") {
@@ -487,9 +492,41 @@ describe("a settlement whose review-settled record never landed", () => {
       }
       return undefined;
     });
+    return {
+      log: (line: string) => {
+        if (process.env.DEBUG_WORKER) console.log(line);
+        if (line.includes("settlement not recorded")) gaveUp();
+      },
+      /** Resolves once the worker gave up on review-settled; replies work again from then. */
+      restored: givenUp.then(() => board.intercept(null)),
+    };
   }
   const settledRecords = async (id: string) =>
     (await reviewerReplies(id)).filter((reply) => reply.text.includes("```review-settled"));
+  /** The reviewer's `review-attempt` records, oldest first. */
+  async function attemptRecords(id: string) {
+    return (await reviewerReplies(id))
+      .map((reply) => reply.text.match(/```review-attempt\n([\s\S]*?)\n```$/)?.[1])
+      .filter((body) => body !== undefined)
+      .map((body) => JSON.parse(body as string));
+  }
+  /** The next fail Board refuses: the process stalls past its lease right before it. */
+  function nextFailRefused(id: string) {
+    board.intercept(({ method, path }) => {
+      if (method !== "POST" || path !== `/tasks/${id}/fail`) return undefined;
+      board.intercept(null);
+      vi.setSystemTime(Date.now() + 6 * 60_000);
+      return undefined;
+    });
+  }
+  /** Waits for the task's reviewer replies to include an INCOMPLETE record `count` times. */
+  const incompleteRecords = (id: string, count: number) =>
+    until(
+      async () =>
+        (await reviewerReplies(id)).filter((reply) => reply.text.includes("```review-incomplete"))
+          .length,
+      (found) => found >= count,
+    );
 
   it("reviews with a new budget after a person answers and unblocks, even past the old deadline", {
     timeout: 20_000,
@@ -502,10 +539,10 @@ describe("a settlement whose review-settled record never landed", () => {
       if (calls.length === 1) throw new ReviewAnalysisError("needs-input", "Which base branch?");
       return failingReview;
     });
-    repliesDownAfter(id, "block");
-    start(analysis, { scanIntervalMs: 100, deadlineMs: 400 });
+    const outage = repliesDownAfter(id, "block");
+    start(analysis, { scanIntervalMs: 100, deadlineMs: 400, log: outage.log });
     await settled(id, "blocked");
-    board.intercept(null);
+    await outage.restored;
     expect(await settledRecords(id)).toHaveLength(0);
 
     // The person answers after the first budget's deadline.
@@ -517,6 +554,9 @@ describe("a settlement whose review-settled record never landed", () => {
     expect(answered).toEqual([false, true]);
     expect(parseReviewResult(task?.result ?? "").attemptId).toBe(calls[1]?.input.attemptId);
     expect(calls[1]?.input.attemptId).toMatch(/-e2-a1$/);
+    expect((await attemptRecords(id)).at(-1)).toMatchObject({
+      previousBudget: { endedBy: "task.unblocked" },
+    });
   });
 
   it("reviews with a new budget after a person reopens the failed task", {
@@ -527,10 +567,10 @@ describe("a settlement whose review-settled record never landed", () => {
       if (calls.length === 1) throw new Error("provider answered 502");
       return failingReview;
     });
-    repliesDownAfter(id, "fail");
-    start(analysis, { scanIntervalMs: 100, transientRetries: 0 });
+    const outage = repliesDownAfter(id, "fail");
+    start(analysis, { scanIntervalMs: 100, transientRetries: 0, log: outage.log });
     await settled(id, "failed");
-    board.intercept(null);
+    await outage.restored;
     expect(await settledRecords(id)).toHaveLength(0);
 
     await board.bridge.tasks.reopen(id);
@@ -538,5 +578,104 @@ describe("a settlement whose review-settled record never landed", () => {
 
     expect(calls).toHaveLength(2);
     expect(parseReviewResult(task?.result ?? "").attemptId).toMatch(/-e2-a1$/);
+    // The new budget's first attempt says what ended the old one.
+    expect(await attemptRecords(id)).toEqual([
+      expect.not.objectContaining({ previousBudget: expect.anything() }),
+      expect.objectContaining({ previousBudget: { endedBy: "task.reopened" } }),
+    ]);
+  });
+
+  it("keeps the latest budget when an earlier one was reopened and the latest settlement was refused", {
+    timeout: 20_000,
+  }, async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
+      throw new Error("provider answered 502");
+    });
+    // Budget A: failed, its review-settled lost; a person reopens the task.
+    const outage = repliesDownAfter(id, "fail");
+    start(analysis, { scanIntervalMs: 100, transientRetries: 0, log: outage.log });
+    await settled(id, "failed");
+    await outage.restored;
+    // Budget B: spent, but Board refuses its fail.
+    nextFailRefused(id);
+    await board.bridge.tasks.reopen(id);
+    await incompleteRecords(id, 2);
+
+    // B is still spent: a later claim fails the task without reviewing, counting B alone.
+    const task = await until(
+      () => taskOf(id),
+      (state) => state?.state === "failed" && (state.epoch ?? 0) >= 3,
+    );
+    expect(task?.reason).toMatch(/^1 attempts/);
+    expect(calls).toHaveLength(2);
+    expect(await attemptRecords(id)).toEqual([
+      expect.objectContaining({ attemptId: calls[0]?.input.attemptId }),
+      expect.objectContaining({
+        attemptId: calls[1]?.input.attemptId,
+        previousBudget: { endedBy: "task.reopened" },
+      }),
+    ]);
+  });
+
+  it("decides nothing while Board's feed answers an error other than an expired cursor", {
+    timeout: 20_000,
+  }, async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
+      throw new Error("provider answered 502");
+    });
+    nextFailRefused(id);
+    start(analysis, { scanIntervalMs: 100, transientRetries: 0 });
+    await incompleteRecords(id, 1);
+    // The feed refuses reads: nothing is reset or settled, and each claim is let go again.
+    board.intercept(({ method, path }) =>
+      method === "GET" && path === "/events"
+        ? Response.json(
+            { error: { code: "invalid_request", message: "bad read" } },
+            { status: 400 },
+          )
+        : undefined,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(calls).toHaveLength(1);
+    const during = await taskOf(id);
+    expect(during?.state).not.toBe("failed");
+    expect(during?.epoch ?? 0).toBeGreaterThanOrEqual(2);
+
+    // Once the feed answers, the spent budget stands.
+    board.intercept(null);
+    await settled(id, "failed");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("ends the budget at evidence older than the feed keeps, as Board's expired cursor says", {
+    timeout: 20_000,
+  }, async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
+      if (calls.length === 1) throw new Error("provider answered 502");
+      return failingReview;
+    });
+    nextFailRefused(id);
+    start(analysis, { scanIntervalMs: 100, transientRetries: 0 });
+    await incompleteRecords(id, 1);
+    board.intercept(({ method, path }) =>
+      method === "GET" && path === "/events"
+        ? Response.json(
+            { error: { code: "cursor_expired", message: "this cursor is past retention" } },
+            { status: 410 },
+          )
+        : undefined,
+    );
+
+    await settled(id, "completed");
+    expect(calls).toHaveLength(2);
+    expect((await attemptRecords(id)).at(-1)).toMatchObject({
+      previousBudget: { endedBy: "cursor_expired" },
+    });
   });
 });

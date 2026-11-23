@@ -68,6 +68,8 @@ export interface AttemptHistory {
    * has not already turned down, oldest first.
    */
   reports: StoredReport[];
+  /** What ended the task's previous budget, or null when this is its first. */
+  previousBudget: { endedBy: BudgetEnd } | null;
 }
 
 /** A report a reviewer process stored on the task, before (or without) completing it. */
@@ -120,6 +122,7 @@ const text = (value: unknown) => (typeof value === "string" ? value : null);
  */
 export async function readAttemptHistory(
   board: Board,
+  channel: string,
   taskId: string,
   actor: string,
 ): Promise<AttemptHistory> {
@@ -136,56 +139,83 @@ export async function readAttemptHistory(
   }
   const mine = replies.filter((reply) => reply.by.actor === actor);
   // The current budget starts after the last settlement Board took: a `review-settled` record,
-  // or INCOMPLETE/blocked evidence whose settlement a person has since undone on Board.
+  // or else the newest INCOMPLETE/blocked evidence since then whose settlement a person undid.
   let start = 0;
-  let unsettled: { index: number; feedCursor: string | null } | null = null;
+  let unsettled: { index: number; feedCursor: string | null }[] = [];
   mine.forEach((reply, index) => {
     for (const { kind, data } of blocks(reply.text)) {
       if (kind === "review-settled") {
         start = index + 1;
-        unsettled = null;
+        unsettled = [];
       } else if (kind === "review-incomplete" || kind === "review-blocked") {
-        unsettled = { index, feedCursor: text(data.feedCursor) };
+        unsettled.push({ index, feedCursor: text(data.feedCursor) });
       }
     }
   });
-  const pending = unsettled as { index: number; feedCursor: string | null } | null;
-  if (pending && (await reopenedSince(board, taskId, pending.feedCursor)))
-    start = pending.index + 1;
-  return foldHistory(mine.slice(start));
+  let previousBudget: AttemptHistory["previousBudget"] =
+    start > 0 ? { endedBy: "review-settled" } : null;
+  // Newest first: a reopen found reading from an earlier evidence's position, once none followed
+  // the later evidence, came before that later evidence, so it undid the earlier settlement.
+  for (const evidence of unsettled.reverse()) {
+    const undone = await undoneSince(board, channel, taskId, evidence.feedCursor);
+    if (undone) {
+      start = evidence.index + 1;
+      previousBudget = { endedBy: undone };
+      break;
+    }
+  }
+  return { ...foldHistory(mine.slice(start)), previousBudget };
 }
 
+/** What ended a task's previous execution budget, as recovery established it. */
+export type BudgetEnd = "review-settled" | "task.reopened" | "task.unblocked" | "cursor_expired";
+
 /**
- * Whether a person reopened or unblocked the task since `feedCursor`, the feed position the
- * reviewer took just before writing INCOMPLETE or blocked evidence. Board keeps no transition
+ * What undid a fail or hold since `feedCursor`, the feed position the reviewer took just before
+ * writing INCOMPLETE or blocked evidence, or null when nothing did. Board keeps no transition
  * history on a task (a reopened or unblocked task reads exactly like one whose claim lapsed), but
  * its event feed records `task.reopened` and `task.unblocked`, which only follow a fail or hold
- * that took effect. The feed keeps a task's changes 30 days: a cursor it can no longer replay from
- * means the evidence is older than that, while a claim whose fail or hold was refused is followed
- * by the next claim within minutes whenever a reviewer runs, so it counts as undone too.
+ * that took effect. Vercel's board keeps a task's changes in the feed 30 days and answers a
+ * cursor past that 410 `cursor_expired`: evidence that old counts as undone, since a claim whose
+ * fail or hold was refused is followed by the next claim within minutes whenever a reviewer
+ * runs. Any other error is thrown: nothing is decided on a read that failed.
  */
-async function reopenedSince(board: Board, taskId: string, feedCursor: string | null) {
-  if (!feedCursor) return false;
+async function undoneSince(
+  board: Board,
+  channel: string,
+  taskId: string,
+  feedCursor: string | null,
+): Promise<BudgetEnd | null> {
+  if (!feedCursor) return null;
   for (let after = feedCursor, pages = 0; pages < FEED_PAGES; pages++) {
     let page: Awaited<ReturnType<Board["poll"]>>;
     try {
-      page = await board.poll({ re: taskId, after, wait: 0 });
+      // The channel's own feed: it reads on from the cursor a newest-events read of it answered.
+      page = await board.poll({ channel, re: taskId, after, wait: 0 });
     } catch (error) {
-      if (error instanceof BoardError && [400, 404, 410].includes(error.status)) return true;
+      if (error instanceof BoardError && error.status === 410 && error.code === "cursor_expired") {
+        return "cursor_expired";
+      }
       throw error;
     }
-    if (page.events.some(({ type }) => type === "task.reopened" || type === "task.unblocked")) {
-      return true;
-    }
-    if (page.events.length === 0 || !page.cursor || page.cursor === after) return false;
+    const event = page.events.find(
+      ({ type }) => type === "task.reopened" || type === "task.unblocked",
+    );
+    if (event) return event.type as BudgetEnd;
+    // Caught up: an empty page that moves no further.
+    if (page.events.length === 0 && (!page.cursor || page.cursor === after)) return null;
     after = page.cursor;
   }
-  return false;
+  return null;
 }
 
 /** One execution budget's attempts and stored reports, from its records in thread order. */
-function foldHistory(replies: MessageView[]): AttemptHistory {
-  const history: AttemptHistory = { startedAt: null, attempts: [], reports: [] };
+function foldHistory(replies: MessageView[]): Omit<AttemptHistory, "previousBudget"> {
+  const history: Omit<AttemptHistory, "previousBudget"> = {
+    startedAt: null,
+    attempts: [],
+    reports: [],
+  };
   for (const reply of replies) {
     for (const { kind, data } of blocks(reply.text)) {
       if (kind === "review-report-stored") {
@@ -331,10 +361,16 @@ export function attemptRecord(
   run: AttemptRun,
   budget: Budget,
   claim: ClaimedTask,
+  previousBudget: AttemptHistory["previousBudget"] = null,
 ): string {
   const retry = run.attempt > 1 ? ` (retry ${run.attempt - 1} of ${budget.maxAttempts - 1})` : "";
+  // A budget's first attempt says what ended the one before it, as recovery established it.
+  const after =
+    run.attempt === 1 && previousBudget
+      ? ` A new execution budget: the previous one ended with ${previousBudget.endedBy}.`
+      : "";
   return [
-    `Review attempt ${binding.attemptId}${retry} started for ${target(binding)} (claim epoch ${claim.epoch}, lease until ${claim.until}). Execution budget until ${budget.deadlineAt}.`,
+    `Review attempt ${binding.attemptId}${retry} started for ${target(binding)} (claim epoch ${claim.epoch}, lease until ${claim.until}). Execution budget until ${budget.deadlineAt}.${after}`,
     "",
     fenced("review-attempt", {
       ...binding,
@@ -344,6 +380,7 @@ export function attemptRecord(
       deadlineAt: budget.deadlineAt,
       claimEpoch: claim.epoch,
       leaseUntil: claim.until,
+      ...(after ? { previousBudget } : {}),
     }),
   ].join("\n");
 }
