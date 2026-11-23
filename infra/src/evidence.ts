@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { compose, type DockerContext, REVIEWER_IMAGE, volumeExists } from "./docker.ts";
+import {
+  composeVolumeName,
+  type DockerContext,
+  ONE_OFF_CONTAINER_FLAGS,
+  REVIEWER_IMAGE,
+  volumeExists,
+} from "./docker.ts";
 
 /** Session reference as the reviewer's evidence store reports it (`evidence-cli.ts list`). */
 export interface SessionReference {
@@ -44,20 +50,10 @@ export interface SessionEvidence {
 
 const EVIDENCE_MOUNT = "/var/lib/reviewer/evidence";
 
-/** The Compose-managed evidence volume's real name, as Compose resolves it. */
-function evidenceVolume(ctx: DockerContext): string {
-  const config = JSON.parse(compose(ctx, ["config", "--format", "json"])) as {
-    volumes?: Record<string, { name?: string }>;
-  };
-  const name = config.volumes?.["reviewer-evidence"]?.name;
-  if (!name) throw new Error("compose.yaml declares no reviewer-evidence volume.");
-  return name;
-}
-
 /**
  * Runs the reviewer's evidence command in a one-off container from the reviewer image,
  * attached only to the evidence volume: no network, no secrets, read-only root filesystem,
- * and a read-only volume unless the command prunes. It works whether the reviewer service
+ * resource limits, and a read-only volume unless the command prunes. It works whether the reviewer service
  * is running, stopped or failing to start. Output is JSON the reviewer already redacted.
  */
 function reviewerEvidence(
@@ -65,18 +61,14 @@ function reviewerEvidence(
   args: string[],
   options: { write?: boolean; retentionDays?: string } = {},
 ): unknown {
-  const volume = evidenceVolume(ctx);
+  const volume = composeVolumeName(ctx, "reviewer-evidence");
   // Never create the volume here: Compose owns it. No volume yet means no evidence yet.
   if (!volumeExists(volume)) return undefined;
   const result = spawnSync(
     "docker",
     [
       "run",
-      "--rm",
-      "--network=none",
-      "--read-only",
-      "--cap-drop=ALL",
-      "--security-opt=no-new-privileges:true",
+      ...ONE_OFF_CONTAINER_FLAGS,
       "--no-healthcheck",
       "--user=node",
       "--entrypoint=node",
@@ -154,16 +146,21 @@ export function applyRetention(ctx: DockerContext, retentionDays: string): Prune
     abandoned: [],
     kept: 0,
   };
-  if (
-    !isRecord(output) ||
-    typeof output.retentionDays !== "number" ||
-    !Array.isArray(output.removed) ||
-    !Array.isArray(output.abandoned) ||
-    typeof output.kept !== "number"
-  ) {
-    throw unexpected("prune");
-  }
-  return output as unknown as PruneReport;
+  if (!isPruneReport(output)) throw unexpected("prune");
+  return output;
+}
+
+const isStrings = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string");
+
+function isPruneReport(value: unknown): value is PruneReport {
+  return (
+    isRecord(value) &&
+    typeof value.retentionDays === "number" &&
+    isStrings(value.removed) &&
+    isStrings(value.abandoned) &&
+    typeof value.kept === "number"
+  );
 }
 
 /** One-line operator view of a session reference. */

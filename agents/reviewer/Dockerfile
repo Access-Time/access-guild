@@ -17,9 +17,13 @@ ENV REVIEWER_MODEL=${REVIEWER_MODEL}
 LABEL io.access-guild.reviewer.model=${REVIEWER_MODEL}
 # On Linux hosts bootstrap passes the operator's uid/gid: bind-mounted 0400 secrets keep
 # host ownership, so `node` takes those ids to read them. 1000 is the image default.
+# The reviewer never runs as root: a uid/gid of 0 (or a zero-padded or non-numeric id) fails the build.
 ARG REVIEWER_UID=1000
 ARG REVIEWER_GID=1000
-RUN if [ "$REVIEWER_GID" != 1000 ]; then groupmod -o -g "$REVIEWER_GID" node; fi \
+RUN case "$REVIEWER_UID:$REVIEWER_GID" in \
+    0*|*:0*|*[!0-9:]*|:*|*:|*:*:*) echo "REVIEWER_UID/REVIEWER_GID must be non-zero numeric ids (got $REVIEWER_UID:$REVIEWER_GID); the reviewer never runs as root." >&2; exit 1;; \
+  esac \
+  && if [ "$REVIEWER_GID" != 1000 ]; then groupmod -o -g "$REVIEWER_GID" node; fi \
   && if [ "$REVIEWER_UID" != 1000 ]; then usermod -o -u "$REVIEWER_UID" -g "$REVIEWER_GID" node; fi
 # Mount points for the persistent volumes: Eve workflow storage and diagnostic evidence.
 RUN pnpm build \

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  checkReviewerVolumeOwnership,
   compose,
   composeInteractive,
   type DockerContext,
@@ -22,8 +23,7 @@ import {
   type ComposeSettings,
   checkReviewerSecretAccess,
   currentHost,
-  DEFAULT_RETENTION_DAYS,
-  IMAGE_NODE_ID,
+  loadComposeSettings,
   readComposeSettings,
   SECRET_FILES,
 } from "./state.ts";
@@ -56,31 +56,28 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
 const ctx: DockerContext = { root: ROOT };
 
+/**
+ * Settings every command (and the Compose runs it starts) uses. Refuses shell-exported
+ * overrides of `.env`, a root reviewer uid/gid and an invalid retention.
+ */
 function settings(): ComposeSettings {
-  const values = readComposeSettings(ENV_FILE);
-  if (!values.FACTORY_STATE_DIR || !values.PROXY_AUTH_VOLUME) {
-    throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
-  }
-  // Settings written before these were configurable get their defaults.
-  return {
-    DIAGNOSTIC_RETENTION_DAYS: DEFAULT_RETENTION_DAYS,
-    REVIEWER_UID: IMAGE_NODE_ID,
-    REVIEWER_GID: IMAGE_NODE_ID,
-    ...values,
-  } as ComposeSettings;
+  return loadComposeSettings(ENV_FILE);
 }
 
 /** Selected vs. running model; Eve compiles the model into the image at build time. */
-function modelReport(current: ComposeSettings): { running?: string; line: string } {
+function modelReport(current: ComposeSettings): string {
   const running = runningReviewerModel(ctx);
   if (running === undefined) {
-    return { line: `reviewer not running (selected local-proxy/${current.REVIEWER_MODEL})` };
+    return `reviewer not running (selected local-proxy/${current.REVIEWER_MODEL})`;
+  }
+  if (running === null) {
+    return "running reviewer image predates the model label; run `pnpm factory up` to rebuild";
   }
   const mismatch =
     running === current.REVIEWER_MODEL
       ? ""
       : `; .env selects local-proxy/${current.REVIEWER_MODEL}, run \`pnpm factory up\` to rebuild`;
-  return { running, line: `model local-proxy/${running}${mismatch}` };
+  return `model local-proxy/${running}${mismatch}`;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -123,6 +120,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values["retention-days"] ? { retentionDays: values["retention-days"] } : {}),
       });
       checkReviewerSecretAccess(result.settings, currentHost());
+      checkReviewerVolumeOwnership(ctx, result.settings.REVIEWER_UID, result.settings.REVIEWER_GID);
       const volume = result.settings.PROXY_AUTH_VOLUME;
       const reused = volumeExists(volume);
       if (!reused) docker(ctx, ["volume", "create", volume]);
@@ -164,19 +162,13 @@ async function main(argv: string[]): Promise<number> {
     case "up": {
       const current = settings();
       checkReviewerSecretAccess(current, currentHost());
-      // Compose prefers exported variables over .env; refuse before building the wrong model.
-      const exported = process.env.REVIEWER_MODEL;
-      if (exported !== undefined && exported !== current.REVIEWER_MODEL) {
-        throw new Error(
-          `REVIEWER_MODEL=${exported} in your shell overrides .env (${current.REVIEWER_MODEL}); unset it, or select the model with \`pnpm factory bootstrap --model\`.`,
-        );
-      }
+      checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
       await composeInteractive(ctx, ["up", "-d", "--build", "--wait"]);
       await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, undefined).waitReady();
       const running = runningReviewerModel(ctx);
       if (running !== current.REVIEWER_MODEL) {
         throw new Error(
-          `Reviewer runs local-proxy/${running ?? "nothing"} but .env selects local-proxy/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
+          `Reviewer runs ${running ? `local-proxy/${running}` : "no labelled reviewer image"} but .env selects local-proxy/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
         );
       }
       console.log(
@@ -191,7 +183,7 @@ async function main(argv: string[]): Promise<number> {
         `http://127.0.0.1:${current.REVIEWER_PORT}`,
         undefined,
       ).health();
-      console.log(`Reviewer health: ${health ?? "unreachable"}; ${modelReport(current).line}`);
+      console.log(`Reviewer health: ${health ?? "unreachable"}; ${modelReport(current)}`);
       return 0;
     }
     case "down":

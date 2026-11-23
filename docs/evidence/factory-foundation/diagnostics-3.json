@@ -1,10 +1,10 @@
 [
   {
     "session": {
-      "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
-      "attempt": "verify_20261123061436_snifib-attempt-3",
-      "startedAt": "2026-11-23T06:15:15.584Z",
-      "lastActivityAt": "2026-11-23T06:15:15.616Z",
+      "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
+      "attempt": "verify_20261123062440_hxxpqy-attempt-3",
+      "startedAt": "2026-11-23T06:25:19.417Z",
+      "lastActivityAt": "2026-11-23T06:25:19.458Z",
       "turns": 1,
       "openTurns": 0,
       "outcome": "failed",
@@ -24,38 +24,38 @@
     },
     "events": [
       {
-        "at": "2026-11-23T06:15:15.584Z",
+        "at": "2026-11-23T06:25:19.417Z",
         "type": "session.started",
-        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
         "data": {
-          "attempt": "verify_20261123061436_snifib-attempt-3",
+          "attempt": "verify_20261123062440_hxxpqy-attempt-3",
           "channel": "channel:eve",
           "audience": "private"
         }
       },
       {
-        "at": "2026-11-23T06:15:15.587Z",
+        "at": "2026-11-23T06:25:19.422Z",
         "type": "turn.started",
-        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
         "turnId": "turn_0",
         "data": {
           "sequence": 0
         }
       },
       {
-        "at": "2026-11-23T06:15:15.588Z",
+        "at": "2026-11-23T06:25:19.422Z",
         "type": "delivery.consumed",
-        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
         "turnId": "turn_0",
         "data": {
-          "deliveryId": "5653a285-052b-4f37-804a-23a397580ea8",
+          "deliveryId": "441409fe-014c-4c45-96d8-98536d85bfba",
           "message": "hello world"
         }
       },
       {
-        "at": "2026-11-23T06:15:15.596Z",
+        "at": "2026-11-23T06:25:19.433Z",
         "type": "model.started",
-        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
         "turnId": "turn_0",
         "data": {
           "runId": "run_0",
@@ -63,9 +63,9 @@
         }
       },
       {
-        "at": "2026-11-23T06:15:15.608Z",
+        "at": "2026-11-23T06:25:19.448Z",
         "type": "model.call.settled",
-        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
         "turnId": "turn_0",
         "data": {
           "runId": "run_0",
@@ -79,9 +79,9 @@
         }
       },
       {
-        "at": "2026-11-23T06:15:15.615Z",
+        "at": "2026-11-23T06:25:19.457Z",
         "type": "model.settled",
-        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
         "turnId": "turn_0",
         "data": {
           "runId": "run_0",
@@ -94,18 +94,18 @@
         }
       },
       {
-        "at": "2026-11-23T06:15:15.615Z",
+        "at": "2026-11-23T06:25:19.458Z",
         "type": "turn.settled",
-        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
         "turnId": "turn_0",
         "data": {
           "outcome": "cancelled"
         }
       },
       {
-        "at": "2026-11-23T06:15:15.616Z",
+        "at": "2026-11-23T06:25:19.458Z",
         "type": "session.ended",
-        "sessionId": "wrun_01M83GPQV8FSHE3VHFXPS9H40J",
+        "sessionId": "wrun_01M83H95GJZGCAG4R9JFMNT984",
         "turnId": "turn_0",
         "data": {
           "outcome": "failed",

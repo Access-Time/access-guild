@@ -7,7 +7,9 @@ import {
   docker,
   execInReviewer,
   exportImageFilesystem,
+  REVIEWER_BASE_IMAGE,
   REVIEWER_IMAGE,
+  runningReviewerContainer,
   runningReviewerModel,
 } from "./docker.ts";
 import { EveClient, type Turn } from "./eve-client.ts";
@@ -19,10 +21,8 @@ import {
   showSessions,
 } from "./evidence.ts";
 import { scanForSecrets } from "./secret-scan.ts";
-import { type ComposeSettings, SECRET_FILES } from "./state.ts";
+import { type ComposeSettings, runningReviewerUserProblem, SECRET_FILES } from "./state.ts";
 
-const NODE_IMAGE =
-  "node:24-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54";
 const HELLO = "hello world";
 const PROXY_OWNERS = new Set(["openai", "codex"]);
 
@@ -85,6 +85,9 @@ seed("${run}_abandoned", days + 1, false);
 writeFileSync(join(root, "${run}-unrelated.txt"), "not session evidence");
 console.log(JSON.stringify({ days }));
 `;
+
+/** The numeric ids the reviewer process actually runs with. */
+const PROCESS_IDS = `console.log(JSON.stringify({ uid: process.getuid(), gid: process.getgid() }));`;
 
 const RETENTION_LEFTOVERS = (run: string) => `
 import { existsSync, rmSync } from "node:fs";
@@ -258,7 +261,7 @@ export class Acceptance {
   evidenceReadableWhileStopped(previous: Turn): void {
     compose(this.ctx, ["stop", "reviewer"]);
     try {
-      const running = compose(this.ctx, ["ps", "-q", "--status", "running", "reviewer"]).trim();
+      const running = runningReviewerContainer(this.ctx);
       let detail: Record<string, unknown> = { reviewerRunning: running !== "" };
       let pass = running === "";
       try {
@@ -439,6 +442,9 @@ export class Acceptance {
     }[];
     if (!info) throw new Error("Reviewer container not found.");
     const mounts = info.Mounts.map((mount) => mount.Destination).sort();
+    // The numeric ids, not the user name: `node` can be built with any uid, including 0.
+    const ids = execInReviewer<{ uid: number; gid: number }>(this.ctx, PROCESS_IDS);
+    const userProblem = runningReviewerUserProblem(this.settings, ids);
     const forbidden = info.Mounts.filter(
       (mount) =>
         /docker\.sock/.test(mount.Source + mount.Destination) ||
@@ -450,7 +456,7 @@ export class Acceptance {
     const host = info.HostConfig;
     this.record(
       "reviewer runs unprivileged with narrow mounts and limits",
-      info.Config.User === "node" &&
+      userProblem === undefined &&
         !host.Privileged &&
         host.ReadonlyRootfs &&
         (host.CapDrop ?? []).includes("ALL") &&
@@ -461,6 +467,9 @@ export class Acceptance {
         forbidden.length === 0,
       {
         user: info.Config.User,
+        uid: ids.uid,
+        gid: ids.gid,
+        ...(userProblem ? { problem: userProblem } : {}),
         readOnly: host.ReadonlyRootfs,
         mounts,
         forbidden: forbidden.length,
@@ -486,7 +495,7 @@ export class Acceptance {
   }
 
   buildContextIsAllowlisted(): void {
-    const files = buildContextFiles(this.ctx, "agents/reviewer/Dockerfile", NODE_IMAGE);
+    const files = buildContextFiles(this.ctx, "agents/reviewer/Dockerfile", REVIEWER_BASE_IMAGE);
     const leaked = files.filter(
       (file) =>
         !/^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|agents\/reviewer\/(package\.json|agent\/.+|src\/.+))$/.test(

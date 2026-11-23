@@ -48,9 +48,24 @@ pnpm factory verify
 
 On Linux hosts, Compose secrets keep their host owner and 0400 mode, so bootstrap records your uid/gid (`REVIEWER_UID`/`REVIEWER_GID`) and the reviewer image's `node` user is built with them. Run bootstrap and `up` as the non-root user that owns `.state/`: bootstrap refuses root, and `bootstrap`/`up` stop with the fix if the secret files are owned by a different uid than the reviewer runs as. On macOS, Docker Desktop maps file ownership, so the reviewer keeps the image's uid 1000.
 
+The reviewer never runs as root: a uid or gid of 0 (or a zero-padded or non-numeric id) is refused by bootstrap, by every command that reads `.env`, and by the image build itself, and `verify` checks the numeric ids of the running reviewer process against `.env`.
+
+`.env` is the only source of these settings. Compose would prefer a variable exported in your shell, so every `pnpm factory` command except `bootstrap` refuses to run while an exported `FACTORY_STATE_DIR`, `PROXY_AUTH_VOLUME`, `REVIEWER_MODEL`, `REVIEWER_PORT`, `DIAGNOSTIC_RETENTION_DAYS`, `REVIEWER_UID` or `REVIEWER_GID` disagrees with it. Unset the variable, or change the setting with `pnpm factory bootstrap`.
+
+#### Changing the reviewer uid on an existing host
+
+Docker copies the image's ownership into the reviewer's named volumes only when they are first created. If bootstrap later records a different uid (for example, re-run as another Linux user), the existing Eve history and evidence stay owned by the old uid and the reviewer could not write them. `bootstrap` and `up` check both reviewer volumes read-only and stop, naming the volume. They never change ownership or delete anything. Either run bootstrap as the user who owns the volumes, or hand the contents to the new uid explicitly (this keeps the data):
+
+```sh
+docker run --rm --volume=access-guild-factory_reviewer-data:/volume <reviewer base image> chown -R <uid>:<gid> /volume
+docker run --rm --volume=access-guild-factory_reviewer-evidence:/volume <reviewer base image> chown -R <uid>:<gid> /volume
+```
+
+The error message prints these commands with the pinned base image and your ids. Never remove these volumes to get past the check.
+
 ### Model selection
 
-The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve compiles the model into the image (and records it as the image label `io.access-guild.reviewer.model`), so change it with `pnpm factory bootstrap --model <id>` followed by `pnpm factory up` (rebuild). `status` and `up` report the model of the running image; `status` flags an image that no longer matches `.env`, and `up` refuses a `REVIEWER_MODEL` exported in your shell that disagrees with `.env`. There is no fallback provider: an unavailable model fails the turn with `MODEL_CALL_FAILED`.
+The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve compiles the model into the image (and records it as the image label `io.access-guild.reviewer.model`), so change it with `pnpm factory bootstrap --model <id>` followed by `pnpm factory up` (rebuild). `status` and `up` report the model of the running image; `status` flags an image that no longer matches `.env`, and commands refuse a `REVIEWER_MODEL` exported in your shell that disagrees with `.env` (see above). There is no fallback provider: an unavailable model fails the turn with `MODEL_CALL_FAILED`.
 
 ## Diagnostics
 
@@ -74,7 +89,7 @@ pnpm factory inspect <session-or-attempt>           # evidence timeline and clas
 pnpm factory inspect <session-or-attempt> --stream  # also replay Eve's stored session event stream
 ```
 
-`sessions`, `inspect` and `prune` run in a one-off container from the reviewer image attached only to the evidence volume (read-only except for `prune`, no network, no secrets), so they work while the reviewer is stopped or failing to start. Only `inspect --stream` needs the running reviewer. A review attempt can span several sessions; `inspect <attempt>` shows all of them.
+`sessions`, `inspect` and `prune` run in a one-off container from the reviewer image attached only to the evidence volume (read-only except for `prune`, no network, no secrets, memory/CPU/PID limits), so they work while the reviewer is stopped or failing to start. Only `inspect --stream` needs the running reviewer. A review attempt can span several sessions; `inspect <attempt>` shows all of them.
 
 A caller tags a session with its review attempt by sending `clientContext: { "attempt": "<ref>" }` with the first message; the reviewer records it as the session title and evidence attempt reference. Later slices use Board attempt ids here.
 
@@ -82,7 +97,7 @@ The reviewer API listens on `http://127.0.0.1:3002` (loopback only) and needs th
 
 ### Retention
 
-Local diagnostic retention defaults to 30 days. Change it with `pnpm factory bootstrap --retention-days N` followed by `pnpm factory up`. The reviewer applies it at startup and hourly; `pnpm factory prune` applies it immediately. A session's evidence expires when its last recorded activity is older than the retention period. Active sessions keep recording activity, so they stay within it; a session with an unsettled turn that has been silent for the whole period (for example a turn interrupted by a crash) is treated as abandoned and expires too. `prune` reports abandoned sessions separately. Retention removes only session evidence files in the evidence volume: never Eve history, provider logins, Board data or other files.
+Local diagnostic retention defaults to 30 days. Change it with `pnpm factory bootstrap --retention-days N` followed by `pnpm factory up`; an exported `DIAGNOSTIC_RETENTION_DAYS` is refused, so the reviewer's own prune and `pnpm factory prune` always use the same period. The reviewer applies it at startup and hourly; `pnpm factory prune` applies it immediately. A session's evidence expires when its last recorded activity is older than the retention period. Active sessions keep recording activity, so they stay within it; a session with an unsettled turn that has been silent for the whole period (for example a turn interrupted by a crash) is treated as abandoned and expires too. `prune` reports abandoned sessions separately. Retention removes only session evidence files in the evidence volume: never Eve history, provider logins, Board data or other files.
 
 `pnpm factory verify --retention` proves this without waiting real days: it writes test-scoped synthetic evidence with controlled timestamps (expired, unexpired, a recent active session and an old abandoned unsettled one) plus an unrelated file, runs the real prune, checks that only the expired and abandoned sessions went and that real session evidence, Eve history and the provider login still work, then removes its synthetic leftovers.
 

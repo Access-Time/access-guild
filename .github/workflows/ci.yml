@@ -32,3 +32,12 @@ jobs:
         run: docker compose config --quiet
       - name: Build reviewer image
         run: docker build -f agents/reviewer/Dockerfile -t access-guild/reviewer:ci .
+      - name: Reviewer image refuses root uid/gid
+        run: |
+          for ids in "0 1000" "1000 0" "00 1000"; do
+            set -- $ids
+            if docker build -f agents/reviewer/Dockerfile --build-arg REVIEWER_UID=$1 --build-arg REVIEWER_GID=$2 . 2>build.log; then
+              echo "build with uid $1 gid $2 succeeded"; exit 1
+            fi
+            grep -q "never runs as root" build.log
+          done

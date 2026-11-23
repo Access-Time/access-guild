@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -7,7 +7,9 @@ import {
   type ComposeSettings,
   checkReviewerSecretAccess,
   type HostUser,
+  loadComposeSettings,
   readComposeSettings,
+  runningReviewerUserProblem,
 } from "./state.ts";
 
 let root: string;
@@ -21,9 +23,11 @@ beforeEach(() => {
 });
 
 const mode = (path: string) => statSync(path).mode & 0o777;
-const operator = { uid: process.getuid?.() ?? 501, gid: process.getgid?.() ?? 20 };
-const mac: HostUser = { platform: "darwin", ...operator };
-const linux: HostUser = { platform: "linux", ...operator };
+// Fixed non-root ids, so the tests behave the same when the suite itself runs as root.
+const mac: HostUser = { platform: "darwin", uid: 501, gid: 20 };
+const linux: HostUser = { platform: "linux", uid: 4242, gid: 4343 };
+/** The uid that actually owns the bootstrapped secret files in this test process. */
+const secretOwner = () => statSync(join(stateDir, "reviewer/proxy-key")).uid;
 const read = (path: string) => readFileSync(path, "utf8");
 
 describe("credential bootstrap", () => {
@@ -117,32 +121,39 @@ describe("credential bootstrap", () => {
     }
   });
 
-  it("runs the reviewer as the Linux operator's uid so it can read the 0400 secrets", () => {
+  it("runs the reviewer as the Linux operator's uid/gid so it can read the 0400 secrets", () => {
     bootstrapState({ stateDir, envFile, host: linux });
-    const settings = readComposeSettings(envFile) as ComposeSettings;
 
-    expect(settings).toMatchObject({
-      REVIEWER_UID: String(operator.uid),
-      REVIEWER_GID: String(operator.gid),
+    expect(readComposeSettings(envFile)).toMatchObject({
+      REVIEWER_UID: "4242",
+      REVIEWER_GID: "4343",
     });
+    const settings = {
+      ...(readComposeSettings(envFile) as ComposeSettings),
+      REVIEWER_UID: String(secretOwner()),
+    };
     expect(() => checkReviewerSecretAccess(settings, linux)).not.toThrow();
   });
 
-  it("refuses to bootstrap as root on Linux instead of running the reviewer as root", () => {
-    expect(() => bootstrapState({ stateDir, envFile, host: { ...linux, uid: 0, gid: 0 } })).toThrow(
-      /non-root/i,
-    );
+  it("refuses to bootstrap as root uid or gid on Linux instead of running the reviewer as root", () => {
+    for (const host of [
+      { ...linux, uid: 0, gid: 0 },
+      { ...linux, gid: 0 },
+    ]) {
+      expect(() => bootstrapState({ stateDir, envFile, host })).toThrow(/non-root/i);
+    }
   });
 
   it("reports Linux reviewer secrets the container user cannot read, with a fix", () => {
     bootstrapState({ stateDir, envFile, host: linux });
+    const owner = secretOwner();
     const settings = {
       ...(readComposeSettings(envFile) as ComposeSettings),
-      REVIEWER_UID: String(operator.uid + 1),
+      REVIEWER_UID: String(owner + 1),
     };
 
     expect(() => checkReviewerSecretAccess(settings, linux)).toThrow(
-      new RegExp(`owned by uid ${operator.uid}.*runs as uid ${operator.uid + 1}.*bootstrap`, "s"),
+      new RegExp(`owned by uid ${owner}.*runs as uid ${owner + 1}.*bootstrap`, "s"),
     );
     // Docker Desktop maps file ownership into containers, so macOS needs no uid match.
     expect(() => checkReviewerSecretAccess(settings, mac)).not.toThrow();
@@ -168,5 +179,70 @@ describe("credential bootstrap", () => {
     for (const secret of ["reviewer/proxy-key", "reviewer/eve-key"]) {
       expect(text).not.toContain(read(join(stateDir, secret)).trim());
     }
+  });
+});
+
+describe("loading Compose settings", () => {
+  it("refuses shell-exported values that would override any setting Compose reads from .env", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    const load = () =>
+      loadComposeSettings(envFile, {
+        REVIEWER_UID: "0",
+        DIAGNOSTIC_RETENTION_DAYS: "1",
+        REVIEWER_MODEL: "gpt-6.1-sol",
+      });
+    expect(load).toThrow(/REVIEWER_UID=0 \(\.env: 1000\)/);
+    expect(load).toThrow(/DIAGNOSTIC_RETENTION_DAYS=1 \(\.env: 30\)/);
+    expect(load).toThrow(/unset/);
+    expect(load).not.toThrow(/REVIEWER_MODEL/);
+    // Exported values that agree with .env change nothing and are accepted.
+    expect(loadComposeSettings(envFile, { REVIEWER_MODEL: "gpt-6.1-sol" }).REVIEWER_UID).toBe(
+      "1000",
+    );
+  });
+
+  it("refuses a reviewer uid or gid of 0, or one that is not a number, from a hand-edited .env", () => {
+    for (const edit of ["REVIEWER_UID=0", "REVIEWER_GID=0", "REVIEWER_UID=node", "REVIEWER_GID="]) {
+      bootstrapState({ stateDir, envFile, host: mac });
+      appendFileSync(envFile, `${edit}\n`);
+
+      expect(() => loadComposeSettings(envFile, {}), edit).toThrow(/never run as root/);
+    }
+  });
+
+  it("refuses a hand-edited retention that is not a positive whole number of days", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    appendFileSync(envFile, "DIAGNOSTIC_RETENTION_DAYS=0\n");
+
+    expect(() => loadComposeSettings(envFile, {})).toThrow(/retention .*whole number of days/i);
+  });
+});
+
+describe("running reviewer user", () => {
+  const configured = (uid: string, gid: string) => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    return { ...loadComposeSettings(envFile, {}), REVIEWER_UID: uid, REVIEWER_GID: gid };
+  };
+
+  it("accepts a reviewer running as the configured non-root uid and gid", () => {
+    expect(runningReviewerUserProblem(configured("1000", "1000"), { uid: 1000, gid: 1000 })).toBe(
+      undefined,
+    );
+  });
+
+  it("flags a reviewer running as root, whatever the user name or configuration says", () => {
+    expect(runningReviewerUserProblem(configured("1000", "1000"), { uid: 0, gid: 1000 })).toMatch(
+      /root/,
+    );
+    expect(runningReviewerUserProblem(configured("1000", "1000"), { uid: 1000, gid: 0 })).toMatch(
+      /root/,
+    );
+  });
+
+  it("flags a reviewer running with ids other than the configured ones", () => {
+    expect(
+      runningReviewerUserProblem(configured("4242", "4343"), { uid: 1000, gid: 1000 }),
+    ).toMatch(/uid 1000.*configured 4242/);
   });
 });
