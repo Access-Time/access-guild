@@ -132,10 +132,11 @@ describe("recovering an interrupted attempt", () => {
     // Analysis still gets every recorded session; the record keeps the latest and counts the rest.
     expect(recovered.calls[0]?.input.resume?.sessions).toHaveLength(300);
     expect(parseReviewResult(task?.result ?? "").attemptId).toBe(interrupted);
-    const [resumed] = await records(id, "review-attempt-resumed");
+    const [resumed = {}] = await records(id, "review-attempt-resumed");
     expect(resumed).toMatchObject({ attemptId: interrupted });
-    expect((resumed?.sessions as string[]).at(-1)).toBe(`${long}_299`);
-    expect((resumed?.sessions as string[]).length + Number(resumed?.sessionsOmitted ?? 0)).toBe(300);
+    const sessions = resumed.sessions as string[];
+    expect(sessions.at(-1)).toBe(`${long}_299`);
+    expect(sessions.length + Number(resumed.sessionsOmitted ?? 0)).toBe(300);
     expect((await reviewerReplies(id)).every((reply) => reply.text.length <= 10_000)).toBe(true);
   }, 60_000);
 
