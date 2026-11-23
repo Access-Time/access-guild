@@ -220,10 +220,17 @@ export function createWebhookHandler(
       head: request_.pullRequest.head.sha,
       trigger: request_.trigger.kind,
     };
+    let text: string;
+    try {
+      text = formatReviewTaskText(request_);
+    } catch {
+      // Validated at the exchange: never admit a request reviewers could not read.
+      return finish(500, "failed", { reason: "could not form a valid review request" });
+    }
     try {
       const { task } = await withinDeadline(
         options.board.tasks.create(config.reviewChannel, {
-          text: formatReviewTaskText(request_),
+          text,
           labels,
           id: request_.requestId,
           noSync: true,

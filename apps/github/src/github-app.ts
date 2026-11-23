@@ -98,6 +98,12 @@ export class GitHubApp {
     }
     if (response.status === 401)
       throw new GitHubAppRejected("GitHub rejected the App credentials.");
+    // GitHub signals rate limits with 403 or 429 plus these headers; those are retryable.
+    const limited =
+      (response.status === 403 || response.status === 429) &&
+      (response.headers.get("x-ratelimit-remaining") === "0" ||
+        response.headers.has("retry-after"));
+    if (limited) throw new GitHubUnavailable(`GitHub rate-limited the App (${response.status})`);
     if ([403, 404, 422].includes(response.status)) {
       throw new GitHubAccessDenied(`GitHub answered ${response.status}`);
     }

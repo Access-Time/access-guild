@@ -77,7 +77,7 @@ The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve
 | Eve session history       | volume `access-guild-factory_reviewer-data` (Eve local World) | Kept by Eve (`retention: "default"`); not pruned by the factory |
 | Local diagnostic evidence | volume `access-guild-factory_reviewer-evidence`               | Factory retention, default 30 days                              |
 | Provider logins           | external proxy auth volume                                    | Never touched by retention                                      |
-| Board tasks/results       | Vercel Board (later slices)                                   | Board's own policy; local retention never touches it            |
+| Board tasks/results       | Vercel Board                                                  | Board's own policy; local retention never touches it            |
 
 Both reviewer volumes survive `restart`, `down`/`up` and container replacement. Evidence is one record per Eve lifecycle event: session start (with attempt reference), turns, the delivered message, model runs and replies, tool requests/results (as later slices add tools), and failures classified as `auth`, `config`, `inference`, `tool` or `persistence`. Runtime secret values are redacted before evidence is written; large values keep a bounded preview. A failure to write evidence is logged as `[diagnostics] persistence failure` and does not fail the turn.
 
@@ -101,6 +101,46 @@ The reviewer API listens on `http://127.0.0.1:3002` (loopback only) and needs th
 Local diagnostic retention defaults to 30 days. Change it with `pnpm factory bootstrap --retention-days N` followed by `pnpm factory up`; an exported `DIAGNOSTIC_RETENTION_DAYS` is refused, so the reviewer's own prune and `pnpm factory prune` always use the same period. The reviewer applies it at startup and hourly; `pnpm factory prune` applies it immediately. A session's evidence expires when its last recorded activity is older than the retention period. Active sessions keep recording activity, so they stay within it; a session with an unsettled turn that has been silent for the whole period (for example a turn interrupted by a crash) is treated as abandoned and expires too. `prune` reports abandoned sessions separately. Retention removes only session evidence files in the evidence volume: never Eve history, provider logins, Board data or other files.
 
 `pnpm factory verify --retention` proves this without waiting real days: it writes test-scoped synthetic evidence with controlled timestamps (expired, unexpired, a recent active session and an old abandoned unsettled one) plus an unrelated file, runs the real prune, checks that only the expired and abandoned sessions went and that real session evidence, Eve history and the provider login still work, then removes its synthetic leftovers.
+
+## Deploy the GitHub bridge
+
+The bridge (`apps/github`) is its own Vercel project and never part of Compose. It admits eligible newly opened, non-draft PRs of enabled repositories as review tasks on Board ([how](docs/architecture.md#github-bridge)). Setting it up is an explicit operator step: nothing in `pnpm validate` or tests touches GitHub, Vercel or the hosted Board.
+
+1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permission **Pull requests: Read-only** (Metadata read-only is implied), event subscription **Pull request**. Install it on **selected repositories** only. Note the App ID and generate a private key.
+2. **Vercel project**: from `apps/github`, `vercel link` a new project with Root Directory `apps/github` and Framework Preset "Other"; keep "Include files outside the root directory" on (the bridge uses the workspace's `packages/contracts`). `vercel.json` sets install and build; the build writes a Build Output API function with Node.js 24.
+3. **Production environment variables** (mark secrets sensitive):
+
+   | Variable                      | Value                                                                 |
+   | ----------------------------- | --------------------------------------------------------------------- |
+   | `GITHUB_APP_ID`               | App ID (or client ID)                                                 |
+   | `GITHUB_APP_PRIVATE_KEY`      | secret: the App's PEM private key; `\n`-escaped newlines are accepted |
+   | `GITHUB_WEBHOOK_SECRET`       | secret: the App's webhook secret                                      |
+   | `GITHUB_ALLOWED_REPOSITORIES` | enabled repositories, `owner/name`, comma separated                   |
+   | `BOARD_REVIEW_CHANNEL`        | review channel, e.g. `review`                                         |
+   | `BOARD_NAME`                  | optional: a named team board instead of the default one (must exist)  |
+   | `BOARD_PRODUCER_PROFILE`      | optional: producer profile, default `github-bridge`                   |
+   | `GITHUB_API_URL`              | optional: GitHub API base, default `https://api.github.com`           |
+
+4. **Board access**: the production deployment authenticates to Board with its own OIDC token as `vercel:project:<project id>:production` (the project id is in `apps/github/.vercel/project.json`); no Board token is stored. Board's default grant g2 already lets team projects post and label, but it also lets every other project, previews included, do so. Narrow it so only the bridge writes the review channel, for example `npx @vercel/board@0.54.0 grants create --project <bridge project> --environment production --can 'review=read,post,label'` plus closing `review` to other projects (`npx @vercel/board@0.54.0 grants explain review` shows what decides it; `vercel board` works too on a CLI release that carries it). Reviewers trust the principal, not the `github-bridge` display profile.
+5. **Deployment Protection**: GitHub cannot log in. Use Standard Protection (production domains stay public) and point the webhook at the production domain, never a generated per-deployment URL, which Standard Protection protects.
+6. **Deploy**: `vercel deploy --prod` from `apps/github` (or the Git integration). Then open a non-draft PR in an enabled repository.
+
+### Hosted acceptance
+
+`pnpm factory bridge-verify` proves the deployed path with your Vercel login (`vercel login`) as the Board reader. Stop the reviewer first (`pnpm factory down`): admission must not depend on it.
+
+```sh
+pnpm factory bridge-verify \
+  --url https://<production domain>/api/github/webhook \
+  --repo <owner>/<name> --pr <opened PR number> \
+  --webhook-secret-file <private copy of the webhook secret> \
+  --producer vercel:project:<project id>:production \
+  --team <team slug> [--board-name <name>] [--channel review] \
+  [--draft-pr <draft PR>] [--fork-pr <fork PR>] [--disallowed-repo <owner>/<other>] \
+  [--evidence docs/evidence/github-review-intake]
+```
+
+It waits for the task GitHub's own signed delivery created, checks the task owner is exactly the bridge principal and its review request is valid and secret-free, sends an unsigned delivery (which must be refused by the bridge itself, not by Deployment Protection), a tampered one and a signed replay (same task, no second one), checks the optional draft, fork and disallowed-repository cases, then claims the task from the trusted producer and releases it. The webhook secret is never printed or written to evidence.
 
 ## Contributing
 

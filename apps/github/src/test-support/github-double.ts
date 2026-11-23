@@ -39,6 +39,8 @@ export interface GitHubDouble {
   addPullRequest(pr: PullRequestFixture): void;
   /** Every request answers this status until cleared, as during a GitHub outage. */
   outage: number | null;
+  /** Every request answers GitHub's rate-limit 403 until cleared. */
+  rateLimited: boolean;
   /** Tokens the double minted, so tests can prove none leaked. */
   mintedTokens: string[];
   close(): Promise<void>;
@@ -60,6 +62,7 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     calls,
     mintedTokens,
     outage: null,
+    rateLimited: false,
     install(installationId, repositoryIds) {
       installations.set(installationId, new Set(repositoryIds));
     },
@@ -105,6 +108,11 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     const path = new URL(req.url ?? "/", "http://github.test").pathname;
     calls.push({ method: req.method ?? "GET", path, ...(body === undefined ? {} : { body }) });
     if (double.outage !== null) return send(res, double.outage, { message: "Service unavailable" });
+    if (double.rateLimited) {
+      res.setHeader("x-ratelimit-remaining", "0");
+      res.setHeader("retry-after", "60");
+      return send(res, 403, { message: "API rate limit exceeded" });
+    }
 
     const tokenRoute = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
     if (req.method === "POST" && tokenRoute) {

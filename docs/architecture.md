@@ -1,6 +1,6 @@
 # Architecture
 
-Status: factory foundation (first slice). Agreed design is summarized here; the glossary defines terms.
+Status: factory foundation plus GitHub review intake (signed PR openings become Board review tasks). Agreed design is summarized here; the glossary defines terms.
 
 ```text
                  Vercel (public HTTPS)                    Docker host (private)
@@ -11,7 +11,7 @@ GitHub ──webhook──▶ apps/github bridge ──▶ Board ◀──outbou
 ## Deployment boundaries
 
 - **Self-hosted runtime (root `compose.yaml`)**: upstream CLIProxyAPI and the reviewer Eve agent. Started with `pnpm factory up` after credential bootstrap; plain `docker compose up` would skip the factory's env-override and ownership checks. No inbound public endpoint, tunnel or worker callback: agents reach Board and GitHub outbound only.
-- **GitHub bridge (`apps/github`, Vercel)**: deployed independently from this monorepo. It verifies signed GitHub webhooks, admits review tasks to Board, and publishes accepted results. It is not in Compose and never needs network access to Docker services. It is delivered by the GitHub review intake slice; this foundation only reserves its workspace location and keeps Compose free of it.
+- **GitHub bridge (`apps/github`, Vercel)**: deployed independently from this monorepo as its own Vercel project. It verifies signed GitHub webhooks and admits review tasks to Board (see [GitHub bridge](#github-bridge)); publishing accepted results arrives with the publication slice. It is not in Compose and never needs network access to Docker services.
 - **Board (Vercel)**: authoritative task, claim and result store. Not self-hosted.
 
 ## Self-hosted runtime
@@ -43,6 +43,43 @@ Local diagnostic evidence lives in a separate `reviewer-evidence` volume. `agent
 
 Retention (`DIAGNOSTIC_RETENTION_DAYS`, default 30, set by bootstrap) runs in the reviewer at startup and hourly, and on demand through `pnpm factory prune`. It removes sessions whose last activity is older than the period, including abandoned ones whose turn never settled, and touches nothing but session evidence files. Board and provider retention are separate policies. Operators read evidence through `pnpm factory sessions|inspect|prune`, which run `src/evidence-cli.ts` in a one-off container from the reviewer image with only the evidence volume mounted (read-only except for prune; no network, resource limits), so evidence stays readable when the reviewer is down. A review attempt maps to every session titled with it.
 
+## GitHub bridge
+
+`apps/github` is one Vercel Node.js function at `POST /api/github/webhook` (`src/webhook.ts`), the GitHub App's webhook URL. Per delivery, within an 8 s budget below GitHub's 10 s deadline:
+
+1. Reads the body as bytes and checks `X-Hub-Signature-256` (HMAC-SHA256 of those exact bytes, constant-time) before parsing anything. Missing, malformed or mismatched signatures answer 401.
+2. Handles `pull_request` `opened` only (ping answers 200; other events and actions are ignored with 200). Reopened, ready-for-review and new-commit admission, supersession, manual `@reviewer review` and scheduled reconciliation are later intake slices.
+3. Requires the repository in `GITHUB_ALLOWED_REPOSITORIES` (403 otherwise, before any GitHub call), then mints an installation token scoped to that one repository id with `pull_requests: read`; GitHub refusing it (not selected, uninstalled) answers 403. Fork PRs need no access to the contributor fork: the PR is read through the base repository and checked out later via `refs/pull/<n>/head`.
+4. Reads current PR state rather than trusting the delivery: closed PRs are ignored and drafts deferred (200, no task); the head SHA pinned is the one GitHub reports now.
+5. Creates a Board review task in `BOARD_REVIEW_CHANNEL` with labels `kind=review`, `repository`, `pr`, `head`, `trigger=automatic`, kept off sync (`noSync`). Its text is a one-line summary plus the review request (`packages/contracts`) in a fenced `review-request` block. No PR title, body or credential is copied into it.
+6. Answers 202 with the task id only after Board confirmed creation. Board failing or not answering within the budget answers 503, so GitHub records a failed delivery; there is no local queue. GitHub does not redeliver on its own: an operator redelivery (and later scheduled reconciliation) retries.
+
+### Review request and idempotency
+
+The request (`access-guild.review-request/v1`) holds `requestId`, `trigger`, `source` (event, action, delivery id, installation id, received time), `repository` (id, full name, URL), `pullRequest` (number, URL, head SHA/ref/repository, base SHA/ref, `fromFork`, `checkoutRef`) and `requirements` (issues the PR closes by GitHub's keywords and links it labels as specifications; at most 10, never fetched here). Reviewers validate it with `parseReviewTaskText`.
+
+`requestId` is the Board idempotency key: `github:<repository id>:pr:<number>:head:<sha>:automatic`. It is semantic, not per delivery, so redeliveries and an unacknowledged creation retried later return the existing task. Later slices keep this shape: other automatic events for the same head reuse it, and a manual re-review adds a distinct suffix per command event so it is never suppressed by automatic deduplication.
+
+### Identity and credentials
+
+On Vercel the bridge's Board handle uses the deployment's OIDC token, so no Board credential is stored. Tasks are owned by the bridge project's production principal `vercel:project:<project id>:production` and written by its profile `github-bridge` (`<principal>+github-bridge`). The principal is what reviewers trust (`claim --from <principal>`); profiles are attribution only, so the bridge project must contain nothing but the bridge. Board's default grant g2 lets every project on the team, previews included, post and label everywhere, so a display name or channel alone never proves the producer.
+
+The App private key and webhook secret exist only as sensitive environment variables of the bridge's Vercel project, read per request; errors name the setting, never its value. Board payloads and logs carry no credentials.
+
+### Deployment shape
+
+`pnpm --filter @access-guild/github build` bundles the function with esbuild into a Build Output API v3 tree (`apps/github/.vercel/output`, gitignored) with request helpers off, so Vercel hands the function the raw body. Vercel's static build detects that tree after the build command. Settings: [README](../README.md#deploy-the-github-bridge).
+
+### Hosted acceptance status
+
+Not yet run. Automated tests cover the webhook route at its HTTP boundary against a GitHub API double and Board's local backend (including Board outage, lost acknowledgement and no answer), and rehearse the built function over HTTP with a local Board that authenticates the bridge as a project principal. They do not prove hosted behavior. Pending, needing the operator's GitHub App, Vercel project and team Board (see [README](../README.md#hosted-acceptance)):
+
+- a real GitHub delivery reaching the production domain through Deployment Protection, and an unsigned/tampered one refused by the bridge itself;
+- Vercel detecting the Build Output API tree from the build command, Node.js 24 runtime, and the deployment's OIDC token authenticating the Board handle inside a Build Output API function;
+- the task's owner on the hosted Board being exactly the bridge's production principal, with the narrowed grants, and the task claimable with `from` that principal;
+- installation-token scoping on the real App (selected repositories, `pull_requests: read`), including a fork PR and a draft PR;
+- admission completing within GitHub's 10 s deadline while the Docker reviewer is stopped.
+
 ## Not yet present
 
-Shared contracts (`packages/contracts`), the GitHub integration package and the bridge app arrive with their first real consumers. Future agent roles and integrations are added as sibling packages when needed.
+The GitHub integration package (`packages/github`) arrives when publication gives the platform code a second consumer. Future agent roles and integrations are added as sibling packages when needed.

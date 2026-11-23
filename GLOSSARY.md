@@ -34,10 +34,21 @@ Vercel Board, the factory's shared authority for tasks, claims, dependencies, an
 _Avoid_: Coordinator, Markdown queue
 
 **Review channel**:
-The task-board channel from which reviewer agents claim work admitted by the verified, whitelisted GitHub bridge identity.
+The task-board channel from which reviewer agents claim work admitted by the bridge producer.
 
 **GitHub bridge**:
 The supporting application that translates GitHub events into review tasks, consumes accepted Board results and publishes them through scoped GitHub access.
+
+**Admission**:
+The GitHub bridge turning an authenticated, eligible PR event into a review task. It succeeds only when Board confirms the task; a delivery that could not be admitted is reported as failed and retried, never queued locally.
+_Avoid_: Enqueue
+
+**Review request**:
+The validated, versioned record a review task carries: repository, PR, pinned head and base, source event and requirement references. Its request id is the task's idempotency key, so the same automatic request always maps to the same task.
+
+**Bridge producer**:
+The Board principal of the GitHub bridge's production deployment, the only producer reviewers accept review tasks from. Its `github-bridge` profile attributes tasks but does not authenticate them.
+_Avoid_: GitHub user, bot label
 
 **Publication status**:
 The downstream delivery state of an accepted review result, such as pending, published or failed. It is separate from review-task completion and the report's code verdict.

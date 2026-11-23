@@ -405,6 +405,15 @@ describe("durable admission", () => {
     expect(await reviewTasks()).toHaveLength(1);
   });
 
+  it("treats GitHub rate limiting as retryable, not as missing access", async () => {
+    github.rateLimited = true;
+
+    const response = await bridge()(delivery(pullRequestEvent(OPENED)));
+
+    expect(response.status).toBe(503);
+    expect(await reviewTasks()).toEqual([]);
+  });
+
   it("reports a GitHub outage as a failed delivery without creating work", async () => {
     github.outage = 503;
 
