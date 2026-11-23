@@ -49,7 +49,18 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
 
-  infra: {}
+  infra:
+    dependencies:
+      '@access-guild/contracts':
+        specifier: workspace:*
+        version: link:../packages/contracts
+      '@vercel/board':
+        specifier: 0.54.0
+        version: 0.54.0
+    devDependencies:
+      '@access-guild/github':
+        specifier: workspace:*
+        version: link:../apps/github
 
   packages/contracts:
     dependencies:

@@ -1,0 +1,86 @@
+import { delivery, pullRequestEvent, WEBHOOK_SECRET } from "@access-guild/github/deliveries";
+import { BRIDGE_PRINCIPAL, type Rehearsal, startRehearsal } from "@access-guild/github/rehearsal";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { type BridgeAcceptanceOptions, bridgeAcceptance } from "./bridge-acceptance.ts";
+
+/**
+ * Rehearses `pnpm factory bridge-verify` against the built bridge function, the GitHub double
+ * and a local Board, so the operator's hosted run is not its first run. Hosted acceptance itself
+ * needs the deployed bridge, the real App and the team's Board.
+ */
+const repo = { owner: "acme", repo: "web", repositoryId: 1001 };
+const OPENED = { ...repo, number: 12, headSha: "1".repeat(40), baseSha: "2".repeat(40) };
+const DRAFT = { ...OPENED, number: 13, draft: true };
+const FORK = { ...OPENED, number: 14, fork: { fullName: "contributor/web", id: 5005 } };
+
+let rehearsal: Rehearsal;
+let options: BridgeAcceptanceOptions;
+
+beforeAll(async () => {
+  rehearsal = await startRehearsal();
+  rehearsal.github.install(77, [repo.repositoryId]);
+  for (const pr of [OPENED, DRAFT, FORK]) rehearsal.github.addPullRequest(pr);
+  // GitHub's own delivery when the PR was opened.
+  const opened = delivery(pullRequestEvent(OPENED));
+  const response = await fetch(rehearsal.webhookUrl, {
+    method: "POST",
+    headers: opened.headers,
+    body: await opened.text(),
+  });
+  expect(response.status).toBe(202);
+  options = {
+    url: rehearsal.webhookUrl,
+    repository: "acme/web",
+    pr: OPENED.number,
+    webhookSecret: WEBHOOK_SECRET,
+    channel: "review",
+    producer: BRIDGE_PRINCIPAL,
+    waitSeconds: 0,
+    draftPr: DRAFT.number,
+    forkPr: FORK.number,
+    disallowedRepository: "acme/secret-project",
+  };
+}, 30_000);
+
+afterAll(() => rehearsal.close());
+
+describe("bridge acceptance", () => {
+  it("passes against a bridge that admits, rejects and deduplicates correctly", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const passed = await bridgeAcceptance(options, {
+      board: rehearsal.team,
+      reviewerRunning: () => false,
+    });
+
+    const lines = log.mock.calls.map(([line]) => String(line));
+    log.mockRestore();
+    expect(lines.filter((line) => line.startsWith("FAIL"))).toEqual([]);
+    expect(passed).toBe(true);
+    expect(lines.join("\n")).not.toContain(WEBHOOK_SECRET);
+  }, 30_000);
+
+  it("fails when the task's owner is not the whitelisted producer", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const passed = await bridgeAcceptance(
+      { ...options, producer: "vercel:project:prj_other:production" },
+      { board: rehearsal.team, reviewerRunning: () => false },
+    );
+
+    log.mockRestore();
+    expect(passed).toBe(false);
+  }, 30_000);
+
+  it("fails when the Docker reviewer is running during admission", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const passed = await bridgeAcceptance(options, {
+      board: rehearsal.team,
+      reviewerRunning: () => true,
+    });
+
+    log.mockRestore();
+    expect(passed).toBe(false);
+  }, 30_000);
+});

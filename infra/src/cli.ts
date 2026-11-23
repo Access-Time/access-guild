@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { board } from "@vercel/board";
+import { bridgeAcceptance } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
   compose,
@@ -50,7 +52,15 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  sessions, inspect and prune work while the reviewer is stopped.
   verify [--restart] [--provider-failure] [--retention] [--evidence DIR]
                  Real acceptance: rejected credentials, authenticated Eve turn
-                 through the proxy, diagnostic evidence, hardening and secret checks.`;
+                 through the proxy, diagnostic evidence, hardening and secret checks.
+  bridge-verify --url URL --repo OWNER/NAME --pr N --webhook-secret-file PATH
+                --producer PRINCIPAL [--channel NAME] [--board-name NAME] [--team SLUG]
+                [--wait SECONDS] [--draft-pr N] [--fork-pr N] [--disallowed-repo OWNER/NAME]
+                [--evidence DIR]
+                 Hosted acceptance of the deployed GitHub bridge: finds the task GitHub's own
+                 delivery admitted, checks its producer and contract, sends unsigned, tampered
+                 and replayed deliveries, and claims then releases the task. Uses your Vercel
+                 login for Board; never prints the webhook secret.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -80,6 +90,26 @@ function modelReport(current: ComposeSettings): string {
   return `model local-proxy/${running}${mismatch}`;
 }
 
+/** Whether the factory's reviewer container is running; no Docker means it is not. */
+function reviewerRunning(): boolean {
+  try {
+    return (
+      docker(ctx, [
+        "ps",
+        "-q",
+        "--filter",
+        "label=com.docker.compose.project=access-guild-factory",
+        "--filter",
+        "label=com.docker.compose.service=reviewer",
+        "--filter",
+        "status=running",
+      ]).trim() !== ""
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -97,6 +127,18 @@ async function main(argv: string[]): Promise<number> {
       json: { type: "boolean", default: false },
       stream: { type: "boolean", default: false },
       evidence: { type: "string" },
+      url: { type: "string" },
+      repo: { type: "string" },
+      pr: { type: "string" },
+      "webhook-secret-file": { type: "string" },
+      producer: { type: "string" },
+      channel: { type: "string" },
+      "board-name": { type: "string" },
+      team: { type: "string" },
+      wait: { type: "string" },
+      "draft-pr": { type: "string" },
+      "fork-pr": { type: "string" },
+      "disallowed-repo": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -249,6 +291,41 @@ async function main(argv: string[]): Promise<number> {
       }))
         ? 0
         : 1;
+    case "bridge-verify": {
+      const need = (name: "url" | "repo" | "pr" | "webhook-secret-file" | "producer") => {
+        const value = values[name];
+        if (!value) throw new Error(`bridge-verify needs --${name}; see \`pnpm factory --help\`.`);
+        return value;
+      };
+      const number = (value: string, flag: string): number => {
+        if (!/^[1-9]\d*$/.test(value)) throw new Error(`--${flag} must be a positive number.`);
+        return Number(value);
+      };
+      const secret = readFileSync(resolve(need("webhook-secret-file")), "utf8").trim();
+      if (!secret) throw new Error("The webhook secret file is empty.");
+      const team = board({
+        ...(values.team ? { team: values.team } : {}),
+        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
+      });
+      return (await bridgeAcceptance(
+        {
+          url: need("url"),
+          repository: need("repo"),
+          pr: number(need("pr"), "pr"),
+          webhookSecret: secret,
+          channel: values.channel ?? "review",
+          producer: need("producer"),
+          waitSeconds: values.wait ? number(values.wait, "wait") : 120,
+          ...(values["draft-pr"] ? { draftPr: number(values["draft-pr"], "draft-pr") } : {}),
+          ...(values["fork-pr"] ? { forkPr: number(values["fork-pr"], "fork-pr") } : {}),
+          ...(values["disallowed-repo"] ? { disallowedRepository: values["disallowed-repo"] } : {}),
+          ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+        },
+        { board: team, reviewerRunning: () => reviewerRunning() },
+      ))
+        ? 0
+        : 1;
+    }
     default:
       console.error(USAGE);
       return 2;
