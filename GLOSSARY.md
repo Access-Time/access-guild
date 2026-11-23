@@ -46,6 +46,10 @@ _Avoid_: Enqueue
 **Review request**:
 The validated, versioned record a review task carries: repository, PR, pinned head and base, source event and requirement references. Its request id is the task's idempotency key, so the same automatic request always maps to the same task.
 
+**Superseded review task**:
+A review task whose pinned head is no longer the PR's head. The bridge labels it with the head that replaced it and cancels it unless it already completed; its history and any report stay. Its result is never published as the current review.
+_Avoid_: Stale task, deleted task
+
 **Bridge producer**:
 The Board principal of the GitHub bridge's production deployment, the only producer reviewers accept review tasks from. Its `github-bridge` profile attributes tasks but does not authenticate them.
 _Avoid_: GitHub user, bot label

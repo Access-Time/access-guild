@@ -3,16 +3,18 @@ import {
   REVIEW_REQUEST_SCHEMA,
   type ReviewRequest,
 } from "@access-guild/contracts";
-import { BoardError, type MessageView, type NewTaskOptions } from "@vercel/board";
+import { type Board, BoardError, type MessageView, type NewTaskOptions } from "@vercel/board";
 import { z } from "zod";
 import {
   GitHubAccessDenied,
   GitHubApp,
   GitHubAppRejected,
   GitHubUnavailable,
+  type PullRequestState,
 } from "./github-app.ts";
 import { requirementReferences } from "./requirements.ts";
 import { verifyWebhookSignature } from "./signature.ts";
+import { type SupersessionBoard, supersedeObsoleteTasks } from "./supersession.ts";
 
 /** Settings read per delivery, so rotated secrets apply without keeping them in module state. */
 export interface BridgeConfig {
@@ -25,12 +27,16 @@ export interface BridgeConfig {
   githubApiUrl: string;
 }
 
-/** The part of a Board handle admission uses: a handle acting as the bridge producer profile. */
-export interface ReviewTaskBoard {
-  tasks: {
-    create(channel: string, input: NewTaskOptions): Promise<{ task: MessageView }>;
+/**
+ * The part of a Board handle admission uses: a handle acting as the bridge producer profile,
+ * which creates review tasks and supersedes the ones it made for obsolete heads.
+ */
+export type ReviewTaskBoard = SupersessionBoard &
+  Pick<Board, "me"> & {
+    tasks: Pick<Board["tasks"], "list" | "cancel"> & {
+      create(channel: string, input: NewTaskOptions): Promise<{ task: MessageView }>;
+    };
   };
-}
 
 export interface BridgeOptions {
   /** Throws a `BridgeConfigError` naming what is missing; never echoes values. */
@@ -59,7 +65,13 @@ const pullRequestDelivery = z.object({
   installation: z.object({ id: z.number().int().positive() }),
 });
 
-type Outcome = "admitted" | "ignored" | "rejected" | "failed";
+/**
+ * `pull_request` actions after which the PR may need review of its current head. Each only
+ * prompts a read of current PR state; the delivery's own copy of the PR is never trusted.
+ */
+const ADMITTING_ACTIONS = new Set(["opened", "reopened", "ready_for_review", "synchronize"]);
+
+type Outcome = "admitted" | "superseded" | "ignored" | "rejected" | "failed";
 
 function answer(status: number, outcome: Outcome, details: Record<string, unknown>): Response {
   return Response.json({ outcome, ...details }, { status });
@@ -83,8 +95,9 @@ function automaticRequestId(repositoryId: number, pr: number, headSha: string): 
 
 /**
  * The bridge's webhook route: verifies the delivery, applies repository and installation
- * policy, reads current PR state and admits a review task to Board. A 2xx is returned only
- * after Board confirmed the task, or when nothing is to be admitted.
+ * policy, reads current PR state, admits a review task for the current head to Board and
+ * supersedes the PR's tasks for older heads. A 2xx is returned only after Board confirmed the
+ * task and the supersession, or when nothing is to be admitted.
  */
 export function createWebhookHandler(
   options: BridgeOptions,
@@ -141,7 +154,7 @@ export function createWebhookHandler(
     } catch {
       return finish(400, "rejected", { reason: "malformed pull_request payload" });
     }
-    if (payload.action !== "opened") {
+    if (!ADMITTING_ACTIONS.has(payload.action)) {
       return finish(200, "ignored", { reason: `action ${payload.action} not handled` });
     }
 
@@ -158,16 +171,56 @@ export function createWebhookHandler(
       signal: deadline,
       ...(options.githubFetch ? { fetch: options.githubFetch } : {}),
     });
-    let request_: ReviewRequest;
-    try {
-      const token = await github.installationToken(payload.installation.id, repository.id);
-      const pr = await github.pullRequest(token, repository.full_name, payload.number);
-      if (pr.base.repositoryId !== repository.id) {
-        return finish(403, "rejected", { reason: "pull request does not target this repository" });
+    const githubFailure = (error: unknown, details: Record<string, unknown> = {}): Response => {
+      if (error instanceof GitHubAccessDenied) {
+        return finish(403, "rejected", {
+          reason: "installation lacks access to the pull request",
+          ...details,
+        });
       }
-      if (pr.state !== "open") return finish(200, "ignored", { reason: "pull request not open" });
-      if (pr.draft) return finish(200, "ignored", { reason: "draft deferred until ready" });
-      request_ = {
+      if (error instanceof GitHubAppRejected) {
+        return finish(500, "failed", {
+          reason: `bridge misconfigured: ${error.message}`,
+          ...details,
+        });
+      }
+      if (error instanceof GitHubUnavailable || deadline.aborted) {
+        return finish(503, "failed", {
+          reason: `GitHub unavailable (${error instanceof Error ? error.message : "deadline"}); retry the delivery`,
+          ...details,
+        });
+      }
+      throw error;
+    };
+    const boardFailure = (
+      error: unknown,
+      what: string,
+      details: Record<string, unknown> = {},
+    ): Response => {
+      const reason = error instanceof DeadlineExceeded ? `${what} in time` : what;
+      return finish(503, "failed", {
+        reason: `${reason}; retry the delivery`,
+        ...details,
+        ...(error instanceof BoardError ? { boardError: error.code } : {}),
+      });
+    };
+
+    let token: string;
+    let pr: PullRequestState;
+    try {
+      token = await github.installationToken(payload.installation.id, repository.id);
+      pr = await github.pullRequest(token, repository.full_name, payload.number);
+    } catch (error) {
+      return githubFailure(error);
+    }
+    if (pr.base.repositoryId !== repository.id) {
+      return finish(403, "rejected", { reason: "pull request does not target this repository" });
+    }
+    if (pr.state !== "open") return finish(200, "ignored", { reason: "pull request not open" });
+
+    let admitted: { task: MessageView; requestId: string } | undefined;
+    if (!pr.draft) {
+      const request_: ReviewRequest = {
         schema: REVIEW_REQUEST_SCHEMA,
         requestId: automaticRequestId(repository.id, pr.number, pr.head.sha),
         trigger: { kind: "automatic" },
@@ -198,56 +251,91 @@ export function createWebhookHandler(
         },
         requirements: requirementReferences(pr.body, repository.full_name),
       };
-    } catch (error) {
-      if (error instanceof GitHubAccessDenied) {
-        return finish(403, "rejected", { reason: "installation lacks access to the pull request" });
+
+      const labels = {
+        kind: "review",
+        repository: request_.repository.fullName,
+        pr: String(request_.pullRequest.number),
+        head: request_.pullRequest.head.sha,
+        trigger: request_.trigger.kind,
+      };
+      let text: string;
+      try {
+        text = formatReviewTaskText(request_);
+      } catch {
+        // Validated at the exchange: never admit a request reviewers could not read.
+        return finish(500, "failed", { reason: "could not form a valid review request" });
       }
-      if (error instanceof GitHubAppRejected) {
-        return finish(500, "failed", { reason: `bridge misconfigured: ${error.message}` });
-      }
-      if (error instanceof GitHubUnavailable || deadline.aborted) {
-        return finish(503, "failed", {
-          reason: `GitHub unavailable (${error instanceof Error ? error.message : "deadline"}); retry the delivery`,
+      try {
+        const { task } = await withinDeadline(
+          options.board.tasks.create(config.reviewChannel, {
+            text,
+            labels,
+            id: request_.requestId,
+            noSync: true,
+          }),
+          deadline,
+        );
+        admitted = { task, requestId: request_.requestId };
+      } catch (error) {
+        return boardFailure(error, "Board did not confirm the task", {
+          requestId: request_.requestId,
         });
       }
-      throw error;
     }
 
-    const labels = {
-      kind: "review",
-      repository: request_.repository.fullName,
-      pr: String(request_.pullRequest.number),
-      head: request_.pullRequest.head.sha,
-      trigger: request_.trigger.kind,
-    };
-    let text: string;
+    // A new head makes the PR's tasks for other heads obsolete, whatever this delivery's action.
+    let supersession: { head: string | null; superseded: string[] };
     try {
-      text = formatReviewTaskText(request_);
-    } catch {
-      // Validated at the exchange: never admit a request reviewers could not read.
-      return finish(500, "failed", { reason: "could not form a valid review request" });
-    }
-    try {
-      const { task } = await withinDeadline(
-        options.board.tasks.create(config.reviewChannel, {
-          text,
-          labels,
-          id: request_.requestId,
-          noSync: true,
-        }),
+      supersession = await withinDeadline(
+        (async () =>
+          supersedeObsoleteTasks(
+            options.board,
+            {
+              channel: config.reviewChannel,
+              repository: repository.full_name,
+              pr: pr.number,
+              producerActor: admitted?.task.task?.by ?? (await options.board.me()).actor,
+            },
+            async () => {
+              const now = await github.pullRequest(token, repository.full_name, pr.number);
+              return now.state === "open" ? now.head.sha : null;
+            },
+            admitted?.task,
+          ))(),
         deadline,
       );
-      return finish(202, "admitted", { taskId: task.id, requestId: request_.requestId });
     } catch (error) {
-      const reason =
-        error instanceof DeadlineExceeded
-          ? "Board did not confirm the task in time"
-          : "Board did not confirm the task";
-      return finish(503, "failed", {
-        reason: `${reason}; retry the delivery`,
-        requestId: request_.requestId,
-        ...(error instanceof BoardError ? { boardError: error.code } : {}),
+      const admission = admitted
+        ? { taskId: admitted.task.id, requestId: admitted.requestId }
+        : undefined;
+      if (error instanceof DeadlineExceeded || error instanceof BoardError) {
+        return boardFailure(error, "Board did not record superseded work", admission);
+      }
+      return githubFailure(error, admission);
+    }
+    const superseded = supersession.superseded;
+
+    if (!admitted) {
+      return finish(200, "ignored", { reason: "draft deferred until ready", superseded });
+    }
+    const { task, requestId } = admitted;
+    if (superseded.includes(task.id)) {
+      // The head moved while this delivery ran; the delivery for the newer head admits it.
+      return finish(200, "superseded", {
+        taskId: task.id,
+        requestId,
+        supersededBy: supersession.head,
       });
     }
+    if (task.task?.state === "canceled") {
+      return finish(200, "ignored", {
+        reason:
+          "automatic review of this head was canceled earlier; a manual re-review can request it again",
+        taskId: task.id,
+        requestId,
+      });
+    }
+    return finish(202, "admitted", { taskId: task.id, requestId, superseded });
   };
 }

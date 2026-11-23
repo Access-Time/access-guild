@@ -41,6 +41,12 @@ export interface GitHubDouble {
   outage: number | null;
   /** Every request answers GitHub's rate-limit 403 until cleared. */
   rateLimited: boolean;
+  /**
+   * Runs once each pull request read has its answer, before sending it, with how many reads
+   * there have been. A test moves the PR on here, as a push landing mid-delivery does, and can
+   * hold the answer back until other deliveries finish.
+   */
+  afterPullRequestRead: ((reads: number) => void | Promise<void>) | null;
   /** Tokens the double minted, so tests can prove none leaked. */
   mintedTokens: string[];
   close(): Promise<void>;
@@ -54,6 +60,7 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
   const tokens = new Map<string, { installationId: number; repositoryIds: Set<number> }>();
   const calls: RecordedCall[] = [];
   const mintedTokens: string[] = [];
+  let pullRequestReads = 0;
 
   const double: GitHubDouble = {
     url: "",
@@ -63,6 +70,7 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     mintedTokens,
     outage: null,
     rateLimited: false,
+    afterPullRequestRead: null,
     install(installationId, repositoryIds) {
       installations.set(installationId, new Set(repositoryIds));
     },
@@ -150,7 +158,7 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       const headRepo = pr.fork
         ? { id: pr.fork.id, full_name: pr.fork.fullName, fork: true }
         : { id: pr.repositoryId, full_name: baseFullName, fork: false };
-      return send(res, 200, {
+      const answer = {
         number: pr.number,
         node_id: `PR_${pr.repositoryId}_${pr.number}`,
         html_url: `https://github.com/${baseFullName}/pull/${pr.number}`,
@@ -164,7 +172,10 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
           ref: pr.baseRef ?? "main",
           repo: { id: pr.repositoryId, full_name: baseFullName, fork: false },
         },
-      });
+      };
+      pullRequestReads += 1;
+      await double.afterPullRequestRead?.(pullRequestReads);
+      return send(res, 200, answer);
     }
     send(res, 404, { message: "Not Found" });
   }

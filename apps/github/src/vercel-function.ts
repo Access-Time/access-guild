@@ -19,8 +19,15 @@ function producerBoard(): Board {
   return producer;
 }
 
+/** Resolves the handle on first use, so a module load never touches Board. */
 const reviewTasks: ReviewTaskBoard = {
-  tasks: { create: (channel, input) => producerBoard().tasks.create(channel, input) },
+  me: () => producerBoard().me(),
+  label: (id, change) => producerBoard().label(id, change),
+  tasks: {
+    create: (channel, input) => producerBoard().tasks.create(channel, input),
+    list: (query) => producerBoard().tasks.list(query),
+    cancel: (id, reason) => producerBoard().tasks.cancel(id, reason),
+  },
 };
 
 /** `POST /api/github/webhook`: GitHub App webhook deliveries. */

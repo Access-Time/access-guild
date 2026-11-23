@@ -162,14 +162,40 @@ describe("eligibility", () => {
     expect(await reviewTasks()).toEqual([]);
   });
 
-  it.each(["closed", "labeled", "edited"])("does not admit work for action %s", async (action) => {
+  it.each(["reopened", "ready_for_review", "synchronize"])(
+    "admits the current head when a PR is %s",
+    async (action) => {
+      const response = await bridge()(delivery(pullRequestEvent(OPENED, { action })));
+
+      expect(response.status).toBe(202);
+      const [task] = await reviewTasks();
+      expect(parseReviewTaskText(task?.message.text ?? "")).toMatchObject({
+        requestId: `github:1001:pr:12:head:${HEAD}:automatic`,
+        source: { action },
+      });
+    },
+  );
+
+  it.each(["reopened", "synchronize"])("defers a draft that is %s", async (action) => {
+    github.addPullRequest({ ...OPENED, draft: true });
+
     const response = await bridge()(delivery(pullRequestEvent(OPENED, { action })));
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ outcome: "ignored" });
+    expect(await response.json()).toMatchObject({ reason: "draft deferred until ready" });
     expect(await reviewTasks()).toEqual([]);
-    expect(github.calls).toEqual([]);
   });
+
+  it.each(["closed", "labeled", "edited", "converted_to_draft"])(
+    "does not admit work for action %s",
+    async (action) => {
+      const response = await bridge()(delivery(pullRequestEvent(OPENED, { action })));
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ outcome: "ignored" });
+      expect(await reviewTasks()).toEqual([]);
+      expect(github.calls).toEqual([]);
+    },
+  );
 
   it("answers GitHub's signed ping and ignores other signed events", async () => {
     const ping = await bridge()(delivery({ zen: "Keep it logically awesome." }, { event: "ping" }));
@@ -204,6 +230,310 @@ describe("eligibility", () => {
     expect(tokenRequests.map((call) => call.body)).toEqual([
       { repository_ids: [1001], permissions: { pull_requests: "read" } },
     ]);
+  });
+});
+
+describe("following the latest PR snapshot", () => {
+  const NEXT = "c".repeat(40);
+  const LATEST = "d".repeat(40);
+
+  function pushHead(headSha: string, pr: PullRequestFixture = OPENED) {
+    github.addPullRequest({ ...pr, headSha });
+  }
+
+  async function taskFor(headSha: string) {
+    const tasks = (await reviewTasks()).filter((task) => task.message.labels?.head === headSha);
+    expect(tasks).toHaveLength(1);
+    return tasks[0]?.message;
+  }
+
+  it("admits one automatic task for a head whatever events and deliveries describe it", async () => {
+    const handler = bridge();
+
+    const responses = await Promise.all(
+      ["opened", "synchronize", "ready_for_review", "reopened", "synchronize"].map((action, n) =>
+        handler(delivery(pullRequestEvent(OPENED, { action }), { deliveryId: `delivery-${n}` })),
+      ),
+    );
+
+    expect(responses.map((response) => response.status)).toEqual([202, 202, 202, 202, 202]);
+    const tasks = await reviewTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.message.task?.state).toBe("ready");
+  });
+
+  it("supersedes the unclaimed task of an older head when commits arrive", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    pushHead(NEXT);
+
+    const response = await handler(
+      delivery(pullRequestEvent({ ...OPENED, headSha: NEXT }, { action: "synchronize" })),
+    );
+
+    expect(response.status).toBe(202);
+    const current = await taskFor(NEXT);
+    expect(await response.json()).toMatchObject({ outcome: "admitted", taskId: current?.id });
+    expect(current?.task?.state).toBe("ready");
+    const obsolete = await taskFor(HEAD);
+    expect(obsolete?.task).toMatchObject({
+      state: "canceled",
+      reason: `superseded by head ${NEXT}`,
+    });
+    expect(obsolete?.labels).toMatchObject({ head: HEAD, "superseded-by": NEXT });
+    const claim = await team
+      .as("reviewer")
+      .tasks.claim({ channel: CHANNEL, from: ["board:client:github-bridge"] });
+    expect(claim?.task.id).toBe(current?.id);
+  });
+
+  it("ends a reviewer's claim on an obsolete head and tells it why, keeping its work log", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    const reviewer = team.as("reviewer");
+    const claim = await reviewer.tasks.claim({
+      channel: CHANNEL,
+      from: ["board:client:github-bridge"],
+    });
+    await reviewer.reply(claim?.task.id ?? "", "standards pass started");
+    pushHead(NEXT);
+
+    await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    await expect(claim?.renew()).rejects.toMatchObject({ code: "claim_lost" });
+    await expect(claim?.complete("report for the old head")).rejects.toMatchObject({
+      code: "claim_lost",
+    });
+    const thread = await team.thread(claim?.task.id ?? "");
+    expect(thread.message.task).toMatchObject({
+      state: "canceled",
+      reason: `superseded by head ${NEXT}`,
+    });
+    expect(thread.message.labels?.["superseded-by"]).toBe(NEXT);
+    expect(thread.replies.map((reply) => reply.text)).toContain("standards pass started");
+    expect((await taskFor(NEXT))?.task?.state).toBe("ready");
+  });
+
+  it("marks a completed review of an obsolete head superseded without touching its report", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    const claim = await team
+      .as("reviewer")
+      .tasks.claim({ channel: CHANNEL, from: ["board:client:github-bridge"] });
+    await claim?.complete("verdict PASS for the old head");
+    pushHead(NEXT);
+
+    const response = await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    expect(response.status).toBe(202);
+    const completed = await taskFor(HEAD);
+    expect(completed?.task).toMatchObject({
+      state: "completed",
+      result: "verdict PASS for the old head",
+    });
+    expect(completed?.labels?.["superseded-by"]).toBe(NEXT);
+  });
+
+  it("does not let a late delivery for an older head revive or replace current work", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    pushHead(NEXT);
+    await handler(
+      delivery(pullRequestEvent({ ...OPENED, headSha: NEXT }, { action: "synchronize" })),
+    );
+
+    // GitHub's earlier deliveries, arriving after the newer one.
+    const late = await Promise.all([
+      handler(delivery(pullRequestEvent(OPENED, { action: "opened" }))),
+      handler(delivery(pullRequestEvent(OPENED, { action: "ready_for_review" }))),
+    ]);
+
+    const current = await taskFor(NEXT);
+    for (const response of late) {
+      expect(await response.json()).toMatchObject({ outcome: "admitted", taskId: current?.id });
+    }
+    expect(current?.task?.state).toBe("ready");
+    expect((await taskFor(HEAD))?.task?.state).toBe("canceled");
+    expect(await reviewTasks()).toHaveLength(2);
+  });
+
+  it("supersedes the work a delivery admitted when the head moves while it runs", async () => {
+    const handler = bridge();
+    // The head moves right after this delivery first reads the PR, before the next delivery.
+    github.afterPullRequestRead = (reads) => {
+      if (reads === 1) pushHead(NEXT);
+    };
+
+    const stale = await handler(delivery(pullRequestEvent(OPENED, { action: "opened" })));
+
+    expect(stale.status).toBe(200);
+    const obsolete = await taskFor(HEAD);
+    expect(await stale.json()).toMatchObject({
+      outcome: "superseded",
+      taskId: obsolete?.id,
+      supersededBy: NEXT,
+    });
+    expect(obsolete?.task?.state).toBe("canceled");
+
+    const current = await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+    expect(current.status).toBe(202);
+    expect((await taskFor(NEXT))?.task?.state).toBe("ready");
+  });
+
+  it("never lets a delivery that read an older head supersede newer work", async () => {
+    const handler = bridge();
+    let newer: Response | undefined;
+    // This delivery reads the old head; a push and its whole delivery happen before it goes on.
+    github.afterPullRequestRead = async (reads) => {
+      if (reads !== 1) return;
+      pushHead(NEXT);
+      newer = await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+    };
+
+    const older = await handler(delivery(pullRequestEvent(OPENED, { action: "opened" })));
+
+    expect(newer?.status).toBe(202);
+    const current = await taskFor(NEXT);
+    expect(current?.task?.state).toBe("ready");
+    expect(current?.labels?.["superseded-by"]).toBeUndefined();
+    const obsolete = await taskFor(HEAD);
+    expect(obsolete?.task?.state).toBe("canceled");
+    expect(await older.json()).toMatchObject({ outcome: "superseded", taskId: obsolete?.id });
+  });
+
+  it("keeps exactly the latest head open when deliveries for several pushes race", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    pushHead(NEXT);
+    const forNext = handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+    pushHead(LATEST);
+    const forLatest = handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+    await Promise.all([forNext, forLatest, forNext]);
+    await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    const open = (await reviewTasks()).filter((task) =>
+      ["ready", "claimed"].includes(task.message.task?.state ?? ""),
+    );
+    expect(open.map((task) => task.message.labels?.head)).toEqual([LATEST]);
+    for (const task of await reviewTasks()) {
+      if (task.message.labels?.head !== LATEST) {
+        expect(task.message.labels?.["superseded-by"]).toBe(LATEST);
+      }
+    }
+  });
+
+  it("supersedes old work when commits land on a PR converted back to draft", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    github.addPullRequest({ ...OPENED, headSha: NEXT, draft: true });
+
+    const response = await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "draft deferred until ready",
+    });
+    expect((await taskFor(HEAD))?.task?.state).toBe("canceled");
+    expect(await reviewTasks()).toHaveLength(1);
+  });
+
+  it("follows a fork PR's new head through the base repository only", async () => {
+    const fork = {
+      ...OPENED,
+      number: 31,
+      headRef: "patch-1",
+      fork: { fullName: "contributor/web", id: 5005 },
+    };
+    github.addPullRequest(fork);
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(fork)));
+    pushHead(NEXT, fork);
+
+    const response = await handler(delivery(pullRequestEvent(fork, { action: "synchronize" })));
+
+    expect(response.status).toBe(202);
+    expect(parseReviewTaskText((await taskFor(NEXT))?.text ?? "").pullRequest).toMatchObject({
+      fromFork: true,
+      head: { sha: NEXT, repositoryFullName: "contributor/web" },
+    });
+    expect((await taskFor(HEAD))?.task?.state).toBe("canceled");
+    const tokenRequests = github.calls.filter((call) => call.path.endsWith("/access_tokens"));
+    for (const call of tokenRequests) {
+      expect(call.body).toEqual({ repository_ids: [1001], permissions: { pull_requests: "read" } });
+    }
+    expect(github.calls.some((call) => call.path.includes("contributor"))).toBe(false);
+  });
+
+  it("leaves other producers' tasks for the same PR alone", async () => {
+    await team.as("impostor").tasks.create(CHANNEL, {
+      text: "forged review task",
+      labels: { kind: "review", repository: "acme/web", pr: "12", head: HEAD },
+    });
+    pushHead(NEXT);
+
+    const response = await bridge()(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    expect(response.status).toBe(202);
+    const forged = (await reviewTasks()).find((task) => task.message.text === "forged review task");
+    expect(forged?.message.task?.state).toBe("ready");
+    expect(forged?.message.labels?.["superseded-by"]).toBeUndefined();
+  });
+
+  it("reports unrecorded supersession as a failed delivery and records it on retry", async () => {
+    await bridge()(delivery(pullRequestEvent(OPENED)));
+    pushHead(NEXT);
+    const real = team.as("github-bridge");
+    let failCancel = true;
+    const handler = bridge({
+      board: {
+        me: () => real.me(),
+        label: (id, change) => real.label(id, change),
+        tasks: {
+          create: (channel, input) => real.tasks.create(channel, input),
+          list: (query) => real.tasks.list(query),
+          async cancel(id, reason) {
+            if (failCancel) {
+              failCancel = false;
+              throw new BoardError("unreachable", "Board didn't answer", 502);
+            }
+            return real.tasks.cancel(id, reason);
+          },
+        },
+      },
+    });
+
+    const failed = await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toMatchObject({
+      reason: "Board did not record superseded work; retry the delivery",
+      taskId: (await taskFor(NEXT))?.id,
+    });
+    expect((await taskFor(HEAD))?.task?.state).toBe("ready");
+
+    const retried = await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+    expect(retried.status).toBe(202);
+    expect((await taskFor(HEAD))?.task?.state).toBe("canceled");
+    expect(await reviewTasks()).toHaveLength(2);
+  });
+
+  it("does not silently reopen a head that returns after it was superseded", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    pushHead(NEXT);
+    await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+    pushHead(HEAD); // force-pushed back
+
+    const response = await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason:
+        "automatic review of this head was canceled earlier; a manual re-review can request it again",
+    });
+    expect((await taskFor(NEXT))?.labels?.["superseded-by"]).toBe(HEAD);
+    expect((await taskFor(HEAD))?.task?.state).toBe("canceled");
   });
 });
 
@@ -325,7 +655,11 @@ function faultyBoard(fault: "outage" | "lost-acknowledgement" | "no-answer"): Re
   const real = team.as("github-bridge");
   let faults = 1;
   return {
+    me: () => real.me(),
+    label: (id, change) => real.label(id, change),
     tasks: {
+      list: (query) => real.tasks.list(query),
+      cancel: (id, reason) => real.tasks.cancel(id, reason),
       async create(channel, input) {
         if (faults-- <= 0) return real.tasks.create(channel, input);
         if (fault === "outage") throw new BoardError("unreachable", "Board didn't answer", 502);
