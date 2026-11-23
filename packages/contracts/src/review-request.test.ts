@@ -63,6 +63,26 @@ describe("review request exchanged through a review task", () => {
     expect(parseReviewTaskText(text)).toEqual(manual);
   });
 
+  it("reads back an automatic request that reconciliation recovered", () => {
+    const recovered: ReviewRequest = {
+      ...request,
+      source: {
+        kind: "github-reconciliation",
+        run: "scheduled",
+        runId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+        installationId: 3,
+        receivedAt: "2026-11-23T10:05:00.000Z",
+      },
+    };
+
+    const text = formatReviewTaskText(recovered);
+
+    expect(text.split("\n")[0]).toBe(
+      "Review acme/web#2 at 111111111111 (automatic, reconciliation.scheduled)",
+    );
+    expect(parseReviewTaskText(text)).toEqual(recovered);
+  });
+
   it("refuses a manual request that carries the comment's text", () => {
     const withText = {
       ...request,

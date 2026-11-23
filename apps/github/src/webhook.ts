@@ -1,56 +1,20 @@
-import {
-  formatReviewTaskText,
-  REVIEW_REQUEST_SCHEMA,
-  type ReviewRequest,
-  type ReviewTrigger,
-} from "@access-guild/contracts";
-import { type Board, BoardError, type MessageView, type NewTaskOptions } from "@vercel/board";
 import { z } from "zod";
 import {
-  GitHubAccessDenied,
-  GitHubApp,
-  GitHubAppRejected,
-  GitHubUnavailable,
-  type PullRequestState,
-} from "./github-app.ts";
+  admitPullRequest,
+  type BridgeConfig,
+  BridgeConfigError,
+  type Outcome,
+  type ReviewTaskBoard,
+} from "./admission.ts";
 import {
   type CommentDelivery,
   commentDelivery,
   hasReviewCommand,
-  MANUAL_TOKEN_PERMISSIONS,
-  manualTrigger,
   postedByThisApp,
 } from "./manual-review.ts";
-import { requirementReferences } from "./requirements.ts";
 import { verifyWebhookSignature } from "./signature.ts";
-import { type SupersessionBoard, supersedeObsoleteTasks } from "./supersession.ts";
 
-/** Settings read per delivery, so rotated secrets apply without keeping them in module state. */
-export interface BridgeConfig {
-  webhookSecret: string;
-  appId: string;
-  privateKey: string;
-  /** `owner/name` of repositories the factory reviews; compared case-insensitively. */
-  allowedRepositories: readonly string[];
-  reviewChannel: string;
-  githubApiUrl: string;
-  /**
-   * GitHub logins of automation that may request a manual re-review without a repository role,
-   * compared case-insensitively. Trusted configuration only; empty by default.
-   */
-  automationAllowlist?: readonly string[];
-}
-
-/**
- * The part of a Board handle admission uses: a handle acting as the bridge producer profile,
- * which creates review tasks and supersedes the ones it made for obsolete heads.
- */
-export type ReviewTaskBoard = SupersessionBoard &
-  Pick<Board, "me"> & {
-    tasks: Pick<Board["tasks"], "list" | "cancel"> & {
-      create(channel: string, input: NewTaskOptions): Promise<{ task: MessageView }>;
-    };
-  };
+export { type BridgeConfig, BridgeConfigError, type ReviewTaskBoard } from "./admission.ts";
 
 export interface BridgeOptions {
   /** Throws a `BridgeConfigError` naming what is missing; never echoes values. */
@@ -61,8 +25,6 @@ export interface BridgeOptions {
   githubFetch?: typeof fetch;
   log?: (entry: Record<string, unknown>) => void;
 }
-
-export class BridgeConfigError extends Error {}
 
 /** Payloads GitHub delivers are at most 25 MB; PR events are far smaller. */
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
@@ -85,34 +47,8 @@ const pullRequestDelivery = z.object({
  */
 const ADMITTING_ACTIONS = new Set(["opened", "reopened", "ready_for_review", "synchronize"]);
 
-type Outcome = "admitted" | "superseded" | "ignored" | "rejected" | "failed";
-
 function answer(status: number, outcome: Outcome, details: Record<string, unknown>): Response {
   return Response.json({ outcome, ...details }, { status });
-}
-
-class DeadlineExceeded extends Error {}
-
-function withinDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const expire = () => reject(new DeadlineExceeded("admission deadline exceeded"));
-    if (signal.aborted) return expire();
-    signal.addEventListener("abort", expire, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", expire));
-  });
-}
-
-/** Board idempotency key for an automatic review of one PR snapshot. */
-function automaticRequestId(repositoryId: number, pr: number, headSha: string): string {
-  return `github:${repositoryId}:pr:${pr}:head:${headSha}:automatic`;
-}
-
-/**
- * Board idempotency key for a manual re-review: one per command comment, so a replayed command
- * finds its task, even after the head moved, and every new command is a fresh request.
- */
-function manualRequestId(repositoryId: number, pr: number, commentId: number): string {
-  return `github:${repositoryId}:pr:${pr}:manual:${commentId}`;
 }
 
 /** What an authenticated delivery asks the bridge to consider, before GitHub is consulted. */
@@ -243,98 +179,12 @@ export function createWebhookHandler(
     const intake = event === "pull_request" ? pullRequestIntake(json) : commentIntake(json, config);
     if ("status" in intake) return finish(intake.status, intake.outcome, { reason: intake.reason });
 
-    const repository = intake.repository;
-    const allowed = config.allowedRepositories.some(
-      (name) => name.toLowerCase() === repository.full_name.toLowerCase(),
-    );
-    if (!allowed) return finish(403, "rejected", { reason: "repository not enabled" });
-
-    const github = new GitHubApp({
-      apiUrl: config.githubApiUrl,
-      appId: config.appId,
-      privateKey: config.privateKey,
-      signal: deadline,
-      ...(options.githubFetch ? { fetch: options.githubFetch } : {}),
-    });
-    const githubFailure = (error: unknown, details: Record<string, unknown> = {}): Response => {
-      if (error instanceof GitHubAccessDenied) {
-        return finish(403, "rejected", {
-          reason: "installation lacks access to the pull request",
-          ...details,
-        });
-      }
-      if (error instanceof GitHubAppRejected) {
-        return finish(500, "failed", {
-          reason: `bridge misconfigured: ${error.message}`,
-          ...details,
-        });
-      }
-      if (error instanceof GitHubUnavailable || deadline.aborted) {
-        return finish(503, "failed", {
-          reason: `GitHub unavailable (${error instanceof Error ? error.message : "deadline"}); retry the delivery`,
-          ...details,
-        });
-      }
-      throw error;
-    };
-    const boardFailure = (
-      error: unknown,
-      what: string,
-      details: Record<string, unknown> = {},
-    ): Response => {
-      const reason = error instanceof DeadlineExceeded ? `${what} in time` : what;
-      return finish(503, "failed", {
-        reason: `${reason}; retry the delivery`,
-        ...details,
-        ...(error instanceof BoardError ? { boardError: error.code } : {}),
-      });
-    };
-
-    const { command } = intake;
-    let token: string;
-    let trigger: ReviewTrigger = { kind: "automatic" };
-    let pr: PullRequestState;
-    try {
-      token = await github.installationToken(
-        intake.installationId,
-        repository.id,
-        command ? MANUAL_TOKEN_PERMISSIONS : undefined,
-      );
-      if (command) {
-        const manual = await manualTrigger(
-          github,
-          token,
-          repository.full_name,
-          command,
-          config.automationAllowlist ?? [],
-        );
-        if (!manual) {
-          return finish(403, "rejected", {
-            reason:
-              "caller may not request a review: needs write access or the automation allowlist",
-            caller: command.user.login,
-          });
-        }
-        trigger = manual;
-      }
-      pr = await github.pullRequest(token, repository.full_name, intake.number);
-    } catch (error) {
-      return githubFailure(error);
-    }
-    if (pr.base.repositoryId !== repository.id) {
-      return finish(403, "rejected", { reason: "pull request does not target this repository" });
-    }
-    if (pr.state !== "open") return finish(200, "ignored", { reason: "pull request not open" });
-
-    let admitted: { task: MessageView; requestId: string } | undefined;
-    if (!pr.draft) {
-      const request_: ReviewRequest = {
-        schema: REVIEW_REQUEST_SCHEMA,
-        requestId:
-          trigger.kind === "manual"
-            ? manualRequestId(repository.id, pr.number, trigger.commentId)
-            : automaticRequestId(repository.id, pr.number, pr.head.sha),
-        trigger,
+    const admission = await admitPullRequest(
+      {
+        number: intake.number,
+        repository: intake.repository,
+        installationId: intake.installationId,
+        ...(intake.command ? { command: intake.command } : {}),
         source: {
           kind: "github-webhook",
           event: intake.event,
@@ -343,114 +193,15 @@ export function createWebhookHandler(
           installationId: intake.installationId,
           receivedAt: receivedAt.toISOString(),
         },
-        repository: {
-          id: repository.id,
-          fullName: repository.full_name,
-          url: repository.html_url,
-        },
-        pullRequest: {
-          number: pr.number,
-          url: pr.url,
-          head: {
-            sha: pr.head.sha,
-            ref: pr.head.ref,
-            repositoryFullName: pr.head.repositoryFullName,
-          },
-          base: { sha: pr.base.sha, ref: pr.base.ref },
-          fromFork: pr.head.repositoryId !== repository.id,
-          checkoutRef: `refs/pull/${pr.number}/head`,
-        },
-        requirements: requirementReferences(pr.body, repository.full_name),
-      };
-
-      const labels = {
-        kind: "review",
-        repository: request_.repository.fullName,
-        pr: String(request_.pullRequest.number),
-        head: request_.pullRequest.head.sha,
-        trigger: request_.trigger.kind,
-      };
-      let text: string;
-      try {
-        text = formatReviewTaskText(request_);
-      } catch {
-        // Validated at the exchange: never admit a request reviewers could not read.
-        return finish(500, "failed", { reason: "could not form a valid review request" });
-      }
-      try {
-        const { task } = await withinDeadline(
-          options.board.tasks.create(config.reviewChannel, {
-            text,
-            labels,
-            id: request_.requestId,
-            noSync: true,
-          }),
-          deadline,
-        );
-        admitted = { task, requestId: request_.requestId };
-      } catch (error) {
-        return boardFailure(error, "Board did not confirm the task", {
-          requestId: request_.requestId,
-        });
-      }
-    }
-
-    // A new head makes the PR's tasks for other heads obsolete, whatever this delivery's action
-    // or trigger: a manual review is pinned to its head like an automatic one.
-    let supersession: { head: string | null; superseded: string[] };
-    try {
-      supersession = await withinDeadline(
-        (async () =>
-          supersedeObsoleteTasks(
-            options.board,
-            {
-              channel: config.reviewChannel,
-              repository: repository.full_name,
-              pr: pr.number,
-              producerActor: admitted?.task.task?.by ?? (await options.board.me()).actor,
-            },
-            async () => {
-              const now = await github.pullRequest(token, repository.full_name, pr.number);
-              return now.state === "open" ? now.head.sha : null;
-            },
-            admitted?.task,
-          ))(),
+      },
+      {
+        config,
+        board: options.board,
         deadline,
-      );
-    } catch (error) {
-      const admission = admitted
-        ? { taskId: admitted.task.id, requestId: admitted.requestId }
-        : undefined;
-      if (error instanceof DeadlineExceeded || error instanceof BoardError) {
-        return boardFailure(error, "Board did not record superseded work", admission);
-      }
-      return githubFailure(error, admission);
-    }
-    const superseded = supersession.superseded;
-
-    if (!admitted) {
-      return finish(200, "ignored", { reason: "draft deferred until ready", superseded });
-    }
-    const { task, requestId } = admitted;
-    if (superseded.includes(task.id)) {
-      // The head moved while this delivery ran; the delivery for the newer head admits it.
-      return finish(200, "superseded", {
-        taskId: task.id,
-        requestId,
-        supersededBy: supersession.head,
-      });
-    }
-    if (task.task?.state === "canceled") {
-      // A replay finds the original task as it is; Board never reopens a canceled task.
-      return finish(200, "ignored", {
-        reason:
-          trigger.kind === "manual"
-            ? "this command's review was canceled earlier; a new command can request another"
-            : "automatic review of this head was canceled earlier; a manual re-review can request it again",
-        taskId: task.id,
-        requestId,
-      });
-    }
-    return finish(202, "admitted", { taskId: task.id, requestId, superseded });
+        retry: "retry the delivery",
+        ...(options.githubFetch ? { githubFetch: options.githubFetch } : {}),
+      },
+    );
+    return finish(admission.status, admission.outcome, admission.details);
   };
 }

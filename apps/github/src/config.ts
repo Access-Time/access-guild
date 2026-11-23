@@ -1,4 +1,4 @@
-import { type BridgeConfig, BridgeConfigError } from "./webhook.ts";
+import { type BridgeConfig, BridgeConfigError } from "./admission.ts";
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** A user login, or an App's bot account `<app slug>[bot]`, which ordinary accounts cannot take. */

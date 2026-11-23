@@ -73,16 +73,31 @@ export const reviewRequest = z
     requestId: z.string().min(1).max(200),
     trigger: reviewTrigger,
     /** Where admission came from, for tracing; never authority on its own. */
-    source: z
-      .object({
-        kind: z.literal("github-webhook"),
-        event: z.enum(["pull_request", "issue_comment"]),
-        action: z.string().min(1).max(64),
-        deliveryId: z.string().min(1).max(100),
-        installationId: positiveId,
-        receivedAt: z.iso.datetime(),
-      })
-      .strict(),
+    source: z.discriminatedUnion("kind", [
+      z
+        .object({
+          kind: z.literal("github-webhook"),
+          event: z.enum(["pull_request", "issue_comment"]),
+          action: z.string().min(1).max(64),
+          deliveryId: z.string().min(1).max(100),
+          installationId: positiveId,
+          receivedAt: z.iso.datetime(),
+        })
+        .strict(),
+      /**
+       * A reconciliation run found the PR's current head without its automatic request, for
+       * example after a missed delivery: on the deployment's schedule or invoked by the operator.
+       */
+      z
+        .object({
+          kind: z.literal("github-reconciliation"),
+          run: z.enum(["scheduled", "operator"]),
+          runId: z.string().min(1).max(100),
+          installationId: positiveId,
+          receivedAt: z.iso.datetime(),
+        })
+        .strict(),
+    ]),
     /** The base repository the PR targets; the App's installation is scoped to it. */
     repository: z.object({ id: positiveId, fullName: repositoryFullName, url: httpsUrl }).strict(),
     pullRequest: z
@@ -120,7 +135,12 @@ const FENCE = "```review-request";
 export function formatReviewTaskText(request: ReviewRequest): string {
   const valid = reviewRequest.parse(request);
   const { pullRequest: pr } = valid;
-  const summary = `Review ${valid.repository.fullName}#${pr.number} at ${pr.head.sha.slice(0, 12)} (${valid.trigger.kind}, ${valid.source.event}.${valid.source.action})`;
+  const { source } = valid;
+  const origin =
+    source.kind === "github-webhook"
+      ? `${source.event}.${source.action}`
+      : `reconciliation.${source.run}`;
+  const summary = `Review ${valid.repository.fullName}#${pr.number} at ${pr.head.sha.slice(0, 12)} (${valid.trigger.kind}, ${origin})`;
   return `${summary}\n\n${pr.url}\n\n${FENCE}\n${JSON.stringify(valid, null, 2)}\n\`\`\``;
 }
 
