@@ -133,7 +133,7 @@ Not yet run. Automated tests cover the webhook and reconciliation routes at thei
 - the task's owner on the hosted Board being exactly the bridge's production principal, with the narrowed grants, and the task claimable with `from` that principal;
 - installation-token scoping on the real App (selected repositories, `pull_requests: read`), including a fork PR and a draft PR;
 - a real `@reviewer review` comment delivered as `issue_comment` (Issues read permission), the collaborator-permission lookup with a `metadata: read` installation token, and a read-only caller refused (`bridge-verify --manual`);
-- admission completing within GitHub's 10 s deadline while the Docker reviewer is stopped;
+- admission completing within GitHub's 10 s deadline while the Docker reviewer is stopped: `bridge-verify` times its own signed deliveries that admit or find a task and fails at 10 s or more; GitHub's own deliveries are checked by hand in the App's Recent Deliveries;
 - a real push's `synchronize` delivery superseding the older head's automatic and manual tasks: the bridge's own grant canceling and labelling its tasks, and hosted list lag after a push;
 - concurrent same-id task creation converging on one task on the hosted Board (verified only on the local backend);
 - the reconciliation cron registered from the Build Output API `crons` on the team's plan (Pro or Enterprise), firing every five minutes with the deployment's `CRON_SECRET` through Deployment Protection, and recovering a PR opened while the App's webhook was inactive (`bridge-verify --missed-pr`); `vercel crons list --json` output shape, which the check reads loosely;

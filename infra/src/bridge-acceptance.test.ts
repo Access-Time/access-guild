@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   delivery,
@@ -130,6 +131,52 @@ describe("bridge acceptance", () => {
     expect(lines).toContainEqual(
       expect.stringContaining("PASS  the five-minute schedule recovered the missed PR"),
     );
+    expect(lines).toContainEqual(
+      expect.stringContaining(
+        "PASS  every signed delivery that admitted or found a task answered within GitHub's 10 s deadline",
+      ),
+    );
+  }, 30_000);
+
+  it("fails and records the duration when a signed delivery takes GitHub's whole 10 s", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const evidenceDir = mkdtempSync(join(tmpdir(), "bridge-acceptance-"));
+    // A bridge that admits correctly but answers one admitting delivery only at the deadline.
+    let clock = 0;
+    let slowed = false;
+    const slow: typeof fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (String(input) === rehearsal.webhookUrl && response.status === 202 && !slowed) {
+        slowed = true;
+        clock += 10_000;
+      }
+      return response;
+    };
+
+    const passed = await bridgeAcceptance(
+      { ...options, evidenceDir },
+      { ...deps, fetch: slow, now: () => clock },
+    );
+
+    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
+    log.mockRestore();
+    expect(passed).toBe(false);
+    expect(failed).toEqual([expect.stringContaining("answered within GitHub's 10 s deadline")]);
+    const report = JSON.parse(readFileSync(join(evidenceDir, "bridge-acceptance.json"), "utf8"));
+    const deadline = report.checks.find((check: { name: string }) =>
+      check.name.includes("10 s deadline"),
+    );
+    expect(deadline).toMatchObject({
+      status: "FAIL",
+      detail: {
+        deadlineMs: 10_000,
+        slowestMs: 10_000,
+        deliveries: expect.arrayContaining([
+          expect.objectContaining({ event: "pull_request", status: 202, durationMs: 10_000 }),
+          expect.objectContaining({ event: "issue_comment", status: 202, durationMs: 0 }),
+        ]),
+      },
+    });
   }, 30_000);
 
   it("fails when only the operator, not the schedule, recovered the missed PR", async () => {

@@ -2,8 +2,8 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { board } from "@vercel/board";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
+import { board } from "@vercel/board";
 import { bridgeAcceptance, reconcileOnDemand } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
@@ -64,8 +64,9 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  Hosted acceptance of the deployed GitHub bridge: finds the task GitHub's own
                  delivery admitted for the PR's current head, checks its producer and contract,
                  that older heads' tasks are superseded (--expect-supersession: after you pushed
-                 a commit to the PR), sends unsigned, tampered and replayed deliveries, and
-                 claims then releases the task. --manual also checks the task a write-access
+                 a commit to the PR), sends unsigned, tampered and replayed deliveries (each
+                 signed one that admits or finds a task must answer within GitHub's 10 s
+                 deadline), and claims then releases the task. --manual also checks the task a write-access
                  \`@reviewer review\` comment on the PR admitted, its replay, an unrelated
                  comment and a read-only caller's refused command. --missed-pr checks recovery
                  of a PR opened while the App's webhook was inactive: the five-minute schedule

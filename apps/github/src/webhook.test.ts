@@ -4,12 +4,12 @@ import { type Board, BoardError, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { delivery, pullRequestEvent, sign, WEBHOOK_SECRET } from "./test-support/deliveries.ts";
-import { seedManualReviews } from "./test-support/review-tasks.ts";
 import {
   type GitHubDouble,
   type PullRequestFixture,
   startGitHubDouble,
 } from "./test-support/github-double.ts";
+import { seedManualReviews } from "./test-support/review-tasks.ts";
 import {
   BridgeConfigError,
   type BridgeOptions,

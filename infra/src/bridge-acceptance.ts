@@ -128,6 +128,21 @@ export interface BridgeAcceptanceDependencies {
   deployedCrons?: () => Promise<{ path: string; schedule: string }[] | null>;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /** Milliseconds clock timing deliveries against GitHub's deadline. */
+  now?: () => number;
+}
+
+/** GitHub fails a webhook delivery the bridge has not answered within 10 seconds. */
+const GITHUB_DELIVERY_DEADLINE_MS = 10_000;
+
+/** A signed acceptance delivery that admitted or found a task, as timed by the operator. */
+interface TimedDelivery {
+  deliveryId: string;
+  event: string;
+  status: number;
+  outcome: unknown;
+  taskId: unknown;
+  durationMs: number;
 }
 
 interface Check {
@@ -143,6 +158,8 @@ export async function bridgeAcceptance(
   const checks: Check[] = [];
   const doFetch = deps.fetch ?? fetch;
   const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const now = deps.now ?? (() => performance.now());
+  const timed: TimedDelivery[] = [];
   const record = (name: string, pass: boolean, detail?: unknown) => {
     checks.push({
       name,
@@ -174,12 +191,25 @@ export async function bridgeAcceptance(
       "x-github-delivery": `acceptance-${deliveryId}`,
     };
     if (signature !== null) headers["x-hub-signature-256"] = signature;
+    // Timed to the full answer, as GitHub times a delivery against its deadline.
+    const started = now();
     const response = await doFetch(options.url, { method: "POST", headers, body });
     const text = await response.text();
+    const durationMs = Math.round(now() - started);
     let json: Record<string, unknown> | null = null;
     try {
       json = JSON.parse(text);
     } catch {}
+    if (signature !== null && typeof json?.taskId === "string") {
+      timed.push({
+        deliveryId: headers["x-github-delivery"] as string,
+        event,
+        status: response.status,
+        outcome: json.outcome,
+        taskId: json.taskId,
+        durationMs,
+      });
+    }
     return { status: response.status, json };
   };
   const sign = (body: string) =>
@@ -397,6 +427,23 @@ export async function bridgeAcceptance(
   }
   if (options.manual) await manualChecks(request);
   if (options.recovery) await recoveryChecks(options.recovery);
+
+  // GitHub's own deliveries are timed only in its delivery log; the operator's signed ones
+  // travel the same admission path and are timed here.
+  const slowestMs = Math.max(0, ...timed.map((delivery) => delivery.durationMs));
+  record(
+    "every signed delivery that admitted or found a task answered within GitHub's 10 s deadline",
+    timed.length > 0 && slowestMs < GITHUB_DELIVERY_DEADLINE_MS,
+    {
+      deadlineMs: GITHUB_DELIVERY_DEADLINE_MS,
+      slowestMs,
+      deliveries: timed,
+      hint:
+        timed.length === 0
+          ? "No signed delivery admitted or found a task, so no answer was timed."
+          : undefined,
+    },
+  );
   return finish();
 
   /**
