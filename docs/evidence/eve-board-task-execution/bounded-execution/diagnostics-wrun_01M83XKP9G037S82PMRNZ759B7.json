@@ -1,0 +1,103 @@
+[
+  {
+    "session": {
+      "sessionId": "wrun_01M83XKP9G037S82PMRNZ759B7",
+      "attempt": "review-msg_2ee7e0e7-5b3a-4545-b95f-aebc85f078f2_1-e1-a1",
+      "startedAt": "2026-11-23T10:00:47.183Z",
+      "lastActivityAt": "2026-11-23T10:00:49.908Z",
+      "turns": 1,
+      "openTurns": 0,
+      "outcome": "completed",
+      "models": [
+        "local-proxy/gpt-6.1-sol"
+      ],
+      "calls": 0,
+      "failures": []
+    },
+    "events": [
+      {
+        "at": "2026-11-23T10:00:47.183Z",
+        "type": "session.started",
+        "sessionId": "wrun_01M83XKP9G037S82PMRNZ759B7",
+        "data": {
+          "attempt": "review-msg_2ee7e0e7-5b3a-4545-b95f-aebc85f078f2_1-e1-a1",
+          "channel": "channel:eve",
+          "audience": "private"
+        }
+      },
+      {
+        "at": "2026-11-23T10:00:47.186Z",
+        "type": "turn.started",
+        "sessionId": "wrun_01M83XKP9G037S82PMRNZ759B7",
+        "turnId": "turn_0",
+        "data": {
+          "sequence": 0
+        }
+      },
+      {
+        "at": "2026-11-23T10:00:47.187Z",
+        "type": "delivery.consumed",
+        "sessionId": "wrun_01M83XKP9G037S82PMRNZ759B7",
+        "turnId": "turn_0",
+        "data": {
+          "deliveryId": "23545b87-1855-4d5f-91bc-7794a749d8ad",
+          "message": "Review attempt review-msg_2ee7e0e7-5b3a-4545-b95f-aebc85f078f2_1-e1-a1 for access-guild/board-acceptance#11183342 at d82ffc69fc2875500e31f60f539e7ee8c205c737 (base 9efeb945698e0605d45a1c51f46b2e48a9a4c38c).\nReview analysis is not available in this factory release, so no code is provided or inspected.\nReply with one sentence naming the repository, pull request and commit this attempt concerns."
+        }
+      },
+      {
+        "at": "2026-11-23T10:00:47.192Z",
+        "type": "model.started",
+        "sessionId": "wrun_01M83XKP9G037S82PMRNZ759B7",
+        "turnId": "turn_0",
+        "data": {
+          "runId": "run_0",
+          "modelId": "local-proxy/gpt-6.1-sol"
+        }
+      },
+      {
+        "at": "2026-11-23T10:00:49.901Z",
+        "type": "model.call.settled",
+        "sessionId": "wrun_01M83XKP9G037S82PMRNZ759B7",
+        "turnId": "turn_0",
+        "data": {
+          "runId": "run_0",
+          "outcome": "completed",
+          "finishReason": "stop",
+          "responseModelId": "gpt-6.1-sol",
+          "usage": {
+            "inputTokens": 271,
+            "outputTokens": 50,
+            "inputTokenDetails": {
+              "cacheReadTokens": 0
+            }
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "This review attempt concerns repository access-guild/board-acceptance, pull request #11183342, and commit d82ffc69fc2875500e31f60f539e7ee8c205c737."
+            }
+          ]
+        }
+      },
+      {
+        "at": "2026-11-23T10:00:49.906Z",
+        "type": "model.settled",
+        "sessionId": "wrun_01M83XKP9G037S82PMRNZ759B7",
+        "turnId": "turn_0",
+        "data": {
+          "runId": "run_0",
+          "outcome": "completed"
+        }
+      },
+      {
+        "at": "2026-11-23T10:00:49.908Z",
+        "type": "turn.settled",
+        "sessionId": "wrun_01M83XKP9G037S82PMRNZ759B7",
+        "turnId": "turn_0",
+        "data": {
+          "outcome": "completed"
+        }
+      }
+    ]
+  }
+]

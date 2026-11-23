@@ -13,6 +13,7 @@ import {
   type ReviewResult,
 } from "@access-guild/contracts/review-report";
 import { type Board, board, type MessageView } from "@vercel/board";
+import { type OwnershipEvidence, ownershipAcceptance } from "./board-ownership.ts";
 import { compose, type DockerContext, runningReviewerContainer } from "./docker.ts";
 import { listSessions, type SessionReference, showSessions } from "./evidence.ts";
 import { scanForSecrets } from "./secret-scan.ts";
@@ -171,6 +172,7 @@ export async function boardAcceptance(
   const sessionsBefore = new Set(listSessions(ctx).map((session) => session.sessionId));
   const untrusted: { name: string; task: MessageView }[] = [];
   const cleanup: MessageView[] = [];
+  let ownership: OwnershipEvidence | null = null;
   try {
     // Work the reviewer must refuse, all valid review requests with the bridge's labels.
     untrusted.push({
@@ -396,6 +398,22 @@ export async function boardAcceptance(
           .map((line) => line.replace(/^.*\[board-worker\] /, "")),
       },
     );
+    // Ownership and bounds across processes: competing claims, expiry, takeover, stale owners.
+    let ordinal = 4;
+    ownership = await ownershipAcceptance({
+      operator,
+      producer,
+      channel,
+      reviewerActor,
+      request: (label) => {
+        ordinal += 1;
+        return syntheticRequest(run, number + ordinal, label);
+      },
+      waitSeconds: options.waitSeconds,
+      record,
+      reviewerLogs,
+      sessions: () => listSessions(ctx),
+    });
     return finish({ task: created.id, request, result, report, replies, attemptSessions });
   } finally {
     for (const task of cleanup) {
@@ -441,6 +459,7 @@ export async function boardAcceptance(
                     })),
                   }
                 : null,
+              ownership,
               checks,
             },
             null,
