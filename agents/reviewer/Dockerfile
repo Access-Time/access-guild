@@ -5,7 +5,10 @@ RUN npm install -g pnpm@10.34.1 --no-audit --no-fund
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY agents/reviewer/package.json agents/reviewer/
-RUN pnpm install --frozen-lockfile --prod --filter @access-guild/reviewer
+# Shared exchange contracts (review request and report), a workspace dependency.
+COPY packages/contracts/package.json packages/contracts/
+RUN pnpm install --frozen-lockfile --prod --filter "@access-guild/reviewer..."
+COPY packages/contracts/src packages/contracts/src
 COPY agents/reviewer/agent agents/reviewer/agent
 COPY agents/reviewer/src agents/reviewer/src
 WORKDIR /app/agents/reviewer

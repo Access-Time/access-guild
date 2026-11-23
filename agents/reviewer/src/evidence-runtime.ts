@@ -7,6 +7,7 @@ function secretFiles(env: NodeJS.ProcessEnv): Record<string, string> {
   return {
     "proxy client key": env.PROXY_KEY_FILE ?? DEFAULT_SECRET_FILES.proxyKey,
     "reviewer operator key": env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey,
+    "Board credential": env.BOARD_TOKEN_FILE ?? DEFAULT_SECRET_FILES.boardToken,
   };
 }
 

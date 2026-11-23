@@ -50,7 +50,13 @@ services:
       EVIDENCE_DIR: /var/lib/reviewer/evidence
       # Local diagnostic evidence retention; Board and provider retention are separate.
       DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-30}
-    secrets: [reviewer_proxy_key, reviewer_eve_key]
+      # Board review work (set by `pnpm factory board-setup`); no channel leaves the worker off.
+      BOARD_TEAM: ${BOARD_TEAM:-}
+      BOARD_NAME: ${BOARD_NAME:-}
+      BOARD_REVIEW_CHANNEL: ${BOARD_REVIEW_CHANNEL:-}
+      BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
+      BOARD_TOKEN_FILE: /run/secrets/reviewer_board_token
+    secrets: [reviewer_proxy_key, reviewer_eve_key, reviewer_board_token]
     volumes:
       - reviewer-data:/app/agents/reviewer/.eve/.workflow-data
       - reviewer-evidence:/var/lib/reviewer/evidence
@@ -63,6 +69,9 @@ secrets:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/proxy-key
   reviewer_eve_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/eve-key
+  # Board credential (empty until `pnpm factory board-setup`); outbound to Vercel's API only.
+  reviewer_board_token:
+    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/board-token
 
 volumes:
   # Provider logins. External so Compose never creates or deletes it; bootstrap

@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 export const DEFAULT_SECRET_FILES = {
   proxyKey: "/run/secrets/reviewer_proxy_key",
   operatorKey: "/run/secrets/reviewer_eve_key",
+  /** Board credential: a token Vercel's API accepts for the team. */
+  boardToken: "/run/secrets/reviewer_board_token",
 } as const;
 
 /**

@@ -1,0 +1,134 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  formatReviewTaskText,
+  REVIEW_REQUEST_SCHEMA,
+  type ReviewRequest,
+} from "@access-guild/contracts";
+import { type Board, board } from "@vercel/board";
+import { local } from "@vercel/board/backend-local";
+
+/** The reviewer's principal on the local board, as a Vercel login would show on the hosted one. */
+export const REVIEWER_PRINCIPAL = "vercel:user:reviewer";
+const REVIEWER_TOKEN = "reviewer-board-token-for-tests";
+
+/**
+ * A local Board reached over real HTTP, as the reviewer reaches the hosted one. The reviewer is
+ * its own authenticated principal; producers are the board's in-process handle, where each
+ * profile is a distinct owner (`board:client:<profile>`), so trusted and untrusted producers are
+ * different principals as the bridge project and any other caller are on the hosted board. It
+ * proves the reviewer's lifecycle against real claim and lease semantics, never hosted behavior.
+ */
+export interface LocalBoard {
+  /** The reviewer's handle, acting as its `reviewer` profile. */
+  reviewer: Board;
+  /** The trusted producer: stands in for the bridge's production principal. */
+  bridge: Board;
+  /** Another principal that may post and label in the review channel. */
+  impostor: Board;
+  /** Principal IDs of the producers above. */
+  principals: { bridge: string; impostor: string };
+  /** A secret the reviewer holds, to check nothing it writes carries it. */
+  reviewerToken: string;
+  close(): Promise<void>;
+}
+
+export async function startLocalBoard(): Promise<LocalBoard> {
+  let team: Board | undefined;
+  let origin = "";
+  const server: Server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const response = await (team as Board).fetch(
+      new Request(`${origin}${req.url}`, {
+        method: req.method ?? "GET",
+        headers: req.headers as Record<string, string>,
+        ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
+      }),
+    );
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(Buffer.from(await response.arrayBuffer()));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const url = `${origin}/api/board`;
+  team = board({
+    backend: local({ memory: true }),
+    url,
+    basePath: "/api/board",
+    authenticate: ({ credential }) =>
+      credential === REVIEWER_TOKEN
+        ? { id: REVIEWER_PRINCIPAL, kind: "person", handle: "reviewer-operator" }
+        : null,
+  });
+  const saved = { BOARD_URL: process.env.BOARD_URL, BOARD_TOKEN: process.env.BOARD_TOKEN };
+  process.env.BOARD_URL = url;
+  process.env.BOARD_TOKEN = REVIEWER_TOKEN;
+  return {
+    reviewer: board().as("reviewer"),
+    bridge: team.as("github-bridge"),
+    impostor: team.as("impostor"),
+    principals: { bridge: "board:client:github-bridge", impostor: "board:client:impostor" },
+    reviewerToken: REVIEWER_TOKEN,
+    async close() {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+let sequence = 0;
+
+/** A valid review request for a synthetic PR snapshot; each call is a new request. */
+export function reviewRequest(overrides: { head?: string } = {}): ReviewRequest {
+  sequence += 1;
+  const head = overrides.head ?? sequence.toString(16).padStart(40, "a");
+  return {
+    schema: REVIEW_REQUEST_SCHEMA,
+    requestId: `github:1:pr:${sequence}:head:${head}:automatic`,
+    trigger: { kind: "automatic" },
+    source: {
+      kind: "github-webhook",
+      event: "pull_request",
+      action: "opened",
+      deliveryId: `delivery-${sequence}`,
+      installationId: 3,
+      receivedAt: "2026-11-23T10:00:00.000Z",
+    },
+    repository: { id: 1, fullName: "acme/web", url: "https://github.com/acme/web" },
+    pullRequest: {
+      number: sequence,
+      url: `https://github.com/acme/web/pull/${sequence}`,
+      head: { sha: head, ref: "feature", repositoryFullName: "acme/web" },
+      base: { sha: "b".repeat(40), ref: "main" },
+      fromFork: false,
+      checkoutRef: `refs/pull/${sequence}/head`,
+    },
+    requirements: [],
+  };
+}
+
+/** Posts a review task the way the bridge admits one: labels, request block, kept off sync. */
+export async function admitReviewTask(
+  producer: Board,
+  request: ReviewRequest = reviewRequest(),
+  channel = "review",
+): Promise<{ id: string; request: ReviewRequest }> {
+  const { task } = await producer.tasks.create(channel, {
+    text: formatReviewTaskText(request),
+    labels: {
+      kind: "review",
+      repository: request.repository.fullName,
+      pr: String(request.pullRequest.number),
+      head: request.pullRequest.head.sha,
+      trigger: request.trigger.kind,
+    },
+    id: request.requestId,
+    noSync: true,
+  });
+  return { id: task.id, request };
+}
