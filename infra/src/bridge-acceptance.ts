@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
+import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
 import type { Board, ThreadSummaryView } from "@vercel/board";
 
 /**
@@ -26,8 +27,14 @@ export interface BridgeAcceptanceOptions {
   forkPr?: number;
   disallowedRepository?: string;
   /**
-   * Check manual re-review: before the run, an account with write access commented
-   * `@reviewer review` on the PR, so GitHub's own `issue_comment` delivery admitted a task.
+   * The operator pushed a commit to the PR after it was admitted, so GitHub's own `synchronize`
+   * delivery must have superseded the older head's tasks.
+   */
+  expectSupersession?: boolean;
+  /**
+   * Check manual re-review: before the run, after the PR's latest push, an account with write
+   * access commented `@reviewer review` on the PR, so GitHub's own `issue_comment` delivery
+   * admitted a task for the current head.
    */
   manual?: boolean;
   /** An existing account with at most read access, whose (synthetic) command must be refused. */
@@ -103,15 +110,21 @@ export async function bridgeAcceptance(
     hint: "Run `pnpm factory down` first: admission must not depend on the reviewer.",
   });
 
-  // 1. The task GitHub's own signed delivery created when the PR was opened.
+  // 1. The automatic task GitHub's own signed deliveries created for the PR's current head, and
+  // the superseded tasks, automatic or manual, of its older heads.
   let found: ThreadSummaryView | undefined;
+  let older: ThreadSummaryView[] = [];
   for (let waited = 0; ; waited += 5) {
-    found = (await tasksFor(options.repository, options.pr)).find(
+    const produced = await tasksFor(options.repository, options.pr);
+    const current = produced.filter(
       (task) =>
         task.message.labels?.trigger === "automatic" &&
-        !task.message.text.includes('"deliveryId": "acceptance-'),
+        task.message.labels?.[SUPERSEDED_BY_LABEL] === undefined,
     );
-    if (found || waited >= options.waitSeconds) break;
+    found = current.find((task) => !task.message.text.includes('"deliveryId": "acceptance-'));
+    older = produced.filter((task) => task.message.labels?.head !== found?.message.labels?.head);
+    const settled = found && current.length === 1 && (!options.expectSupersession || older.length);
+    if (settled || waited >= options.waitSeconds) break;
     await sleep(5_000);
   }
   if (
@@ -146,9 +159,38 @@ export async function bridgeAcceptance(
   });
   record("task text carries no webhook secret", !task.text.includes(options.webhookSecret));
 
-  const event = (pr: number, repository = request.repository) =>
+  // Older heads' tasks: called off (or kept, when already completed) and marked superseded by
+  // the current head, with their history intact.
+  const head = request.pullRequest.head.sha;
+  const stale = older.filter(
+    (other) =>
+      other.message.task?.owner !== options.producer ||
+      other.message.labels?.[SUPERSEDED_BY_LABEL] !== head ||
+      !["canceled", "completed"].includes(other.message.task?.state ?? ""),
+  );
+  if (options.expectSupersession || older.length > 0) {
+    record(
+      "every older head's task is superseded by the current head",
+      older.length > 0 && stale.length === 0,
+      {
+        currentHead: head,
+        older: older.map((other) => ({
+          taskId: other.message.id,
+          head: other.message.labels?.head,
+          state: other.message.task?.state,
+          supersededBy: other.message.labels?.[SUPERSEDED_BY_LABEL] ?? null,
+        })),
+        hint:
+          older.length > 0
+            ? undefined
+            : "Push a commit to the PR after it was admitted, then rerun with --expect-supersession.",
+      },
+    );
+  }
+
+  const event = (pr: number, repository = request.repository, action = "opened") =>
     JSON.stringify({
-      action: "opened",
+      action,
       number: pr,
       repository: {
         id: repository.id,
@@ -187,13 +229,28 @@ export async function bridgeAcceptance(
       taskId: replay.json?.taskId,
     },
   );
+  // A different event for the same head, and a stale opening, both converge on it too.
+  const synchronize = event(options.pr, request.repository, "synchronize");
+  const resync = await deliver(synchronize, sign(synchronize));
   record(
-    "redelivery created no second task",
-    (await tasksFor(options.repository, options.pr)).filter(
-      (t) =>
-        t.message.labels?.trigger === "automatic" &&
-        t.message.labels?.head === request.pullRequest.head.sha,
+    "signed synchronize for the current head admits the same task",
+    resync.status === 202 && resync.json?.taskId === task.id,
+    { status: resync.status, taskId: resync.json?.taskId },
+  );
+  const afterReplays = await tasksFor(options.repository, options.pr);
+  record(
+    "redeliveries created no second task",
+    afterReplays.filter(
+      (t) => t.message.labels?.trigger === "automatic" && t.message.labels?.head === head,
     ).length === 1,
+  );
+  record(
+    "redeliveries left the current task open and older ones closed",
+    afterReplays.every((t) =>
+      t.message.labels?.head === head
+        ? t.message.labels?.[SUPERSEDED_BY_LABEL] === undefined
+        : t.message.task?.state !== "ready" && t.message.task?.state !== "claimed",
+    ),
   );
 
   // 4. The task is claimable from the trusted producer, then handed back.
@@ -258,14 +315,20 @@ export async function bridgeAcceptance(
   if (options.manual) await manualChecks(request);
   return finish();
 
-  /** Manual re-review: GitHub's own command delivery, its replay, and commands that must not admit. */
+  /**
+   * Manual re-review: GitHub's own command delivery for the current head, replays of it and of
+   * any command for an older head, and commands that must not admit.
+   */
   async function manualChecks(automatic: ReviewRequest): Promise<void> {
     const manualTasks = async () =>
       (await tasksFor(options.repository, options.pr)).filter(
         (task) => task.message.labels?.trigger === "manual",
       );
-    const own = (await manualTasks()).find(
+    const fromGitHub = (await manualTasks()).filter(
       (task) => !task.message.text.includes('"deliveryId": "acceptance-'),
+    );
+    const own = fromGitHub.find(
+      (task) => task.message.labels?.head === automatic.pullRequest.head.sha,
     );
     let manual: ReviewRequest | undefined;
     try {
@@ -283,7 +346,7 @@ export async function bridgeAcceptance(
           authorization: trigger?.authorization,
           hint: own
             ? undefined
-            : "Comment `@reviewer review` on the PR from an account with write access first.",
+            : "After the PR's latest push, comment `@reviewer review` on it from an account with write access.",
         },
       ) ||
       !own ||
@@ -322,6 +385,32 @@ export async function bridgeAcceptance(
       replay.status === 202 && replay.json?.taskId === own.message.id,
       { status: replay.status, taskId: replay.json?.taskId },
     );
+    // A command made before the latest push names a review of a head that is gone: replaying it
+    // finds that task as it is, superseded, and never reopens it.
+    const earlier = fromGitHub.find((task) => task.message.labels?.head !== head);
+    let earlierTrigger: ReviewRequest["trigger"] | undefined;
+    try {
+      earlierTrigger = earlier ? parseReviewTaskText(earlier.message.text).trigger : undefined;
+    } catch {}
+    if (earlier && earlierTrigger?.kind === "manual") {
+      const again = await send(
+        comment(earlierTrigger.commentId, "@reviewer review", earlierTrigger.requestedBy),
+      );
+      const after = (await manualTasks()).find((task) => task.message.id === earlier.message.id);
+      record(
+        "replayed command for an older head finds its superseded task without reopening it",
+        again.status < 300 &&
+          again.json?.taskId === earlier.message.id &&
+          after?.message.task?.state === earlier.message.task?.state &&
+          after?.message.labels?.[SUPERSEDED_BY_LABEL] !== undefined,
+        {
+          status: again.status,
+          outcome: again.json?.outcome,
+          taskId: again.json?.taskId,
+          state: after?.message.task?.state,
+        },
+      );
+    }
     const before = (await manualTasks()).length;
     // Synthetic comment ids far above real ones, so they never name an existing comment.
     const unrelated = await send(

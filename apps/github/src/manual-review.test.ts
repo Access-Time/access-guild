@@ -22,6 +22,7 @@ import { type BridgeConfig, createWebhookHandler } from "./webhook.ts";
  */
 const CHANNEL = "review";
 const HEAD = "a".repeat(40);
+const NEXT = "c".repeat(40);
 const PR: PullRequestFixture = {
   owner: "acme",
   repo: "web",
@@ -155,17 +156,40 @@ describe("deliberate and replayed commands", () => {
     expect(new Set(ids)).toEqual(new Set([tasks[0]?.message.id]));
   });
 
-  it("finds the same task when a command is replayed after the head moved", async () => {
+  it("finds the superseded task, unrevived, when a command is replayed after the head moved", async () => {
     const handler = bridge();
-    await handler(delivery(command()));
-    github.addPullRequest({ ...PR, headSha: "c".repeat(40) });
+    const original = await handler(delivery(command()));
+    const { taskId } = (await original.json()) as { taskId: string };
+    github.addPullRequest({ ...PR, headSha: NEXT });
+    await handler(delivery(pullRequestEvent(PR, { action: "synchronize" })));
 
     const replayed = await handler(delivery(command()));
 
-    expect(replayed.status).toBe(202);
+    expect(replayed.status).toBe(200);
+    expect(await replayed.json()).toMatchObject({ outcome: "ignored", taskId });
     const tasks = await manualTasks();
     expect(tasks).toHaveLength(1);
-    expect(tasks[0]?.message.labels?.head).toBe(HEAD);
+    expect(tasks[0]?.message.task?.state).toBe("canceled");
+    expect(tasks[0]?.message.labels).toMatchObject({ head: HEAD, "superseded-by": NEXT });
+  });
+
+  it("supersedes the original task when a replay is the first delivery to see the new head", async () => {
+    const handler = bridge();
+    const original = await handler(delivery(command()));
+    const { taskId } = (await original.json()) as { taskId: string };
+    github.addPullRequest({ ...PR, headSha: NEXT });
+
+    const replayed = await handler(delivery(command()));
+
+    expect(replayed.status).toBe(200);
+    expect(await replayed.json()).toMatchObject({
+      outcome: "superseded",
+      taskId,
+      supersededBy: NEXT,
+    });
+    const tasks = await manualTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.message.labels).toMatchObject({ head: HEAD, "superseded-by": NEXT });
   });
 
   it("admits two deliberate requests at an unchanged head as distinct, claimable tasks", async () => {
@@ -213,6 +237,84 @@ describe("deliberate and replayed commands", () => {
     expect(parseReviewTaskText(manual?.message.text ?? "").requirements).toEqual([
       { kind: "link", url: "https://docs.acme.dev/payments/v2.md" },
     ]);
+  });
+});
+
+describe("manual reviews follow the latest head", () => {
+  async function taskFor(trigger: string, head: string) {
+    const tasks = (await reviewTasks()).filter(
+      (task) => task.message.labels?.trigger === trigger && task.message.labels?.head === head,
+    );
+    expect(tasks).toHaveLength(1);
+    return tasks[0]?.message;
+  }
+
+  it("lets a later head supersede a manual review like any review task", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(PR)));
+    await handler(delivery(command()));
+    github.addPullRequest({ ...PR, headSha: NEXT });
+
+    const response = await handler(delivery(pullRequestEvent(PR, { action: "synchronize" })));
+
+    expect(response.status).toBe(202);
+    for (const trigger of ["automatic", "manual"]) {
+      const obsolete = await taskFor(trigger, HEAD);
+      expect(obsolete?.task).toMatchObject({
+        state: "canceled",
+        reason: `superseded by head ${NEXT}`,
+      });
+      expect(obsolete?.labels?.["superseded-by"]).toBe(NEXT);
+    }
+    expect((await taskFor("automatic", NEXT))?.task?.state).toBe("ready");
+  });
+
+  it("supersedes older heads' tasks when a command is the first delivery to see a new head", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(PR)));
+    github.addPullRequest({ ...PR, headSha: NEXT });
+
+    const response = await handler(delivery(command()));
+
+    expect(response.status).toBe(202);
+    const manual = await taskFor("manual", NEXT);
+    expect(await response.json()).toMatchObject({ outcome: "admitted", taskId: manual?.id });
+    expect(manual?.task?.state).toBe("ready");
+    expect((await taskFor("automatic", HEAD))?.labels?.["superseded-by"]).toBe(NEXT);
+  });
+
+  it("supersedes the manual task it admitted when the head moves during the delivery", async () => {
+    github.afterPullRequestRead = (reads) => {
+      if (reads === 1) github.addPullRequest({ ...PR, headSha: NEXT });
+    };
+
+    const response = await bridge()(delivery(command()));
+
+    expect(response.status).toBe(200);
+    const manual = await taskFor("manual", HEAD);
+    expect(await response.json()).toMatchObject({
+      outcome: "superseded",
+      taskId: manual?.id,
+      supersededBy: NEXT,
+    });
+    expect(manual?.task?.state).toBe("canceled");
+    expect(manual?.labels?.["superseded-by"]).toBe(NEXT);
+  });
+
+  it("requests a fresh review of a head that returned after its automatic task was superseded", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(PR)));
+    github.addPullRequest({ ...PR, headSha: NEXT });
+    await handler(delivery(pullRequestEvent(PR, { action: "synchronize" })));
+    github.addPullRequest(PR); // force-pushed back
+    await handler(delivery(pullRequestEvent(PR, { action: "synchronize" })));
+
+    const response = await handler(delivery(command()));
+
+    expect(response.status).toBe(202);
+    expect((await taskFor("manual", HEAD))?.task?.state).toBe("ready");
+    expect((await taskFor("automatic", HEAD))?.task?.state).toBe("canceled");
+    expect((await taskFor("automatic", NEXT))?.labels?.["superseded-by"]).toBe(HEAD);
   });
 });
 

@@ -47,11 +47,15 @@ _Avoid_: Enqueue
 The validated, versioned record a review task carries: repository, PR, pinned head and base, trigger, source event and requirement references. Its request id is the task's idempotency key, so the same automatic request always maps to the same task, and the same manual command always maps to the same task.
 
 **Manual re-review**:
-A review requested by an authorized caller with the `@reviewer review` command in a PR conversation comment. Each command is a fresh review request, even at an unchanged head; replaying the same command does not create another.
+A review requested by an authorized caller with the `@reviewer review` command in a PR conversation comment. Each command is a fresh review request, even at an unchanged head; replaying the same command does not create another. Like any review task it is pinned to the head current at admission, so a later head supersedes it.
 _Avoid_: Rerun mention, retrigger
 
 **Automation allowlist**:
 GitHub accounts, named only in the bridge's trusted configuration, that may request a manual re-review without a repository role. A comment's text, author label or bot status never puts an account on it.
+
+**Superseded review task**:
+A review task, automatic or manual, whose pinned head is no longer the PR's head. The bridge labels it with the head that replaced it and cancels it unless it already completed; its history and any report stay. Its result is never published as the current review.
+_Avoid_: Stale task, deleted task
 
 **Bridge producer**:
 The Board principal of the GitHub bridge's production deployment, the only producer reviewers accept review tasks from. Its `github-bridge` profile attributes tasks but does not authenticate them.

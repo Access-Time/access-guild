@@ -99,6 +99,37 @@ describe("built bridge function", () => {
     });
   });
 
+  it("supersedes the producer's own task for an older head over HTTP", async () => {
+    const pr = { ...PR, number: 8 };
+    const deliver = async (action: string) => {
+      const body = JSON.stringify(pullRequestEvent(pr, { action }));
+      return post(body, {
+        "x-hub-signature-256": sign(body),
+        "x-github-delivery": `supersede-${action.replaceAll("_", "-")}`,
+      });
+    };
+    const tasksOfPr = async () =>
+      (
+        await rehearsal.team.tasks.list({ channel: "review", state: "all", label: { pr: "8" } })
+      ).tasks.map((task) => task.message);
+    rehearsal.github.addPullRequest(pr);
+    expect((await deliver("opened")).status).toBe(202);
+
+    // Commits land while the PR is a draft: no new task, and the old head is obsolete.
+    rehearsal.github.addPullRequest({ ...pr, headSha: "f".repeat(40), draft: true });
+    expect((await deliver("synchronize")).status).toBe(200);
+    const [obsolete] = await tasksOfPr();
+    expect(obsolete?.task).toMatchObject({
+      state: "canceled",
+      by: `${BRIDGE_PRINCIPAL}+github-bridge`,
+    });
+    expect(obsolete?.labels?.["superseded-by"]).toBe("f".repeat(40));
+
+    rehearsal.github.addPullRequest({ ...pr, headSha: "f".repeat(40) });
+    expect((await deliver("ready_for_review")).status).toBe(202);
+    expect((await tasksOfPr()).map((task) => task.task?.state)).toEqual(["canceled", "ready"]);
+  }, 15_000);
+
   it("reports missing configuration by name", async () => {
     const appId = process.env.GITHUB_APP_ID;
     delete process.env.GITHUB_APP_ID;

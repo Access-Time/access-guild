@@ -48,11 +48,12 @@ Retention (`DIAGNOSTIC_RETENTION_DAYS`, default 30, set by bootstrap) runs in th
 `apps/github` is one Vercel Node.js function at `POST /api/github/webhook` (`src/webhook.ts`), the GitHub App's webhook URL. Per delivery, within an 8 s budget below GitHub's 10 s deadline:
 
 1. Reads the body as bytes and checks `X-Hub-Signature-256` (HMAC-SHA256 of those exact bytes, constant-time) before parsing anything. Missing, malformed or mismatched signatures answer 401.
-2. Handles `pull_request` `opened` and `issue_comment` `created` carrying a [manual review command](#manual-re-review) (ping answers 200; other events, such as published reviews and review comments, and other actions are ignored with 200). Reopened, ready-for-review and new-commit admission, supersession and scheduled reconciliation are later intake slices.
+2. Handles `pull_request` `opened`, `reopened`, `ready_for_review` and `synchronize` (new commits) alike, each only prompting a read of current PR state, and `issue_comment` `created` carrying a [manual review command](#manual-re-review). Ping answers 200; other events, such as published reviews and review comments, and other actions, including `edited` and `converted_to_draft`, are ignored with 200. Scheduled reconciliation is a later intake slice.
 3. Requires the repository in `GITHUB_ALLOWED_REPOSITORIES` (403 otherwise, before any GitHub call), then mints an installation token scoped to that one repository id with `pull_requests: read` (plus `metadata: read` for a manual command); GitHub refusing it (not selected, uninstalled) answers 403. Fork PRs need no access to the contributor fork: the PR is read through the base repository and checked out later via `refs/pull/<n>/head`.
 4. Reads current PR state rather than trusting the delivery: closed PRs are ignored and drafts deferred (200, no task); the head SHA pinned is the one GitHub reports now.
 5. Creates a Board review task in `BOARD_REVIEW_CHANNEL` with labels `kind=review`, `repository`, `pr`, `head`, `trigger` (`automatic` or `manual`), kept off sync (`noSync`). Its text is a one-line summary plus the review request (`packages/contracts`) in a fenced `review-request` block. No PR title, body or credential is copied into it.
-6. Answers 202 with the task id only after Board confirmed creation. Board failing or not answering within the budget answers 503, so GitHub records a failed delivery; there is no local queue. GitHub does not redeliver on its own: an operator redelivery (and later scheduled reconciliation) retries.
+6. Supersedes the PR's review tasks for other heads (see [Supersession](#supersession)), whatever the trigger, also when the PR is a draft.
+7. Answers 202 with the task id only after Board confirmed creation and recorded supersession. Board failing or not answering within the budget answers 503, so GitHub records a failed delivery; there is no local queue. GitHub does not redeliver on its own: an operator redelivery (and later scheduled reconciliation) retries, and every step is idempotent.
 
 ### Review request and idempotency
 
@@ -60,8 +61,8 @@ The request (`access-guild.review-request/v1`) holds `requestId`, `trigger`, `so
 
 `requestId` is the Board idempotency key. It is semantic, not per delivery, so redeliveries and an unacknowledged creation retried later return the existing task.
 
-- Automatic: `github:<repository id>:pr:<number>:head:<sha>:automatic`. Later slices keep this shape: other automatic events for the same head reuse it.
-- Manual: `github:<repository id>:pr:<number>:manual:<comment id>`, one per command comment. A replayed or redelivered command returns its task, even after the head moved (the task stays pinned to the head current when the command was admitted). A new command is a new request with a fresh task, even at an unchanged head, and automatic deduplication never suppresses it because the keys differ.
+- Automatic: `github:<repository id>:pr:<number>:head:<sha>:automatic`. Every admitting event for the same head (concurrent ones included) reuses it; `source` records the delivery that created the task. A base-branch change (`edited`) at an unchanged head keeps the same identity, so it creates no new automatic work; a manual re-review covers it.
+- Manual: `github:<repository id>:pr:<number>:manual:<comment id>`, one per command comment. A new command is a new request with a fresh task, even at an unchanged head, and automatic deduplication never suppresses it because the keys differ. A replayed or redelivered command returns its task as it is, even after the head moved: the task stays pinned to the head current when the command was admitted, and once a later head superseded it the replay finds it canceled (200 `ignored`) and never revives it. Reviewing the new head takes a new command.
 
 `trigger` is `{ kind: "automatic" }` or `{ kind: "manual", commentId, commentUrl, requestedBy: { login, id }, authorization }`, where `authorization` is `{ kind: "repository-permission", role }` (the role GitHub reported, e.g. `write`, `maintain`, `admin` or a custom role based on them) or `{ kind: "automation-allowlist" }`. The comment's text is never copied into the request. `source.event` is `pull_request` or `issue_comment`.
 
@@ -73,7 +74,20 @@ Authority never comes from text in the delivery. After the signature and reposit
 
 Loop prevention: a comment posted through the bridge's own App (`performed_via_github_app` matching `GITHUB_APP_ID` by App ID or client ID) is ignored before any GitHub call, even if its bot login is allowlisted, so later bridge status comments or published reviews quoting the command cannot trigger reviews. Reviewer agents in Docker hold no GitHub credentials and cannot comment. Other factory agents are not excluded for being bots: an allowlisted automation account's command is admitted.
 
-The manual task reads current PR state like any admission: closed PRs are ignored and drafts deferred, the head pinned is GitHub's current one and requirement references come from the current PR description. Changed specifications and target-branch rules are therefore reconsidered by the fresh attempt without a code change. References stay references: the command grants no access to sources the reviewer could not already read.
+The manual task reads current PR state like any admission: closed PRs are ignored and drafts deferred, the head pinned is GitHub's current one and requirement references come from the current PR description. Changed specifications and target-branch rules are therefore reconsidered by the fresh attempt without a code change. References stay references: the command grants no access to sources the reviewer could not already read. A manual task is review work pinned to its head, so the admission runs the same [supersession](#supersession) pass as an automatic one, and a later head supersedes it like any review task.
+
+### Supersession
+
+A new head makes the PR's review tasks for other heads obsolete. After admitting (or deferring a draft), the delivery lists the bridge producer's own review tasks for the PR, automatic and manual alike (labels `kind`, `repository`, `pr`; other producers' tasks are never touched), then reads the PR from GitHub again, and supersedes every listed task whose `head` differs from that head:
+
+- an unfinished task (ready, claimed, blocked, failed) is canceled with reason `superseded by head <sha>`, which ends any claim; a completed task keeps its state and result;
+- each gets the label `superseded-by=<sha>` (`SUPERSEDED_BY_LABEL` in `packages/contracts`). Threads, replies, reports and results are never edited or deleted.
+
+Reading the head only after listing is what makes late and reordered deliveries safe: a task is superseded only for a head that was no longer current after the task existed, so a delivery that read an older head can never supersede newer work. If the head moved during the delivery itself, the task it just admitted is superseded by the same rule and it answers 200 `superseded`; the newer head's own delivery admits that head. A delivery for an older head that arrives late reads the current head, so it converges on the current task, and the idempotency key returns an obsolete task as it is (canceled), never revived. A head that returns after it was superseded (force-pushed back) therefore keeps its canceled task: the delivery answers 200 `ignored` and a manual re-review requests a fresh review of it.
+
+What owners of obsolete work see: a reviewer holding a canceled task gets `claim_lost` on its next renew or completion, and reads the task's `canceled` state, reason and `superseded-by` label. Cancellation does not stop reasoning already running; the reviewer's lease handling stops it. A completed review of an obsolete head carries `superseded-by`; publication must not deliver it as current, and still compares the reviewed head with GitHub's current head before writing, because the label can lag a push and lease fencing does not make GitHub writes exactly-once.
+
+Supersession relies on a delivery (or later reconciliation) for each new head. Board lists can trail writes briefly on Vercel; the delivery also considers the task it just created, and a later delivery or reconciliation completes anything a trailing list missed.
 
 ### Identity and credentials
 
@@ -87,14 +101,16 @@ The App private key and webhook secret exist only as sensitive environment varia
 
 ### Hosted acceptance status
 
-Not yet run. Automated tests cover the webhook route at its HTTP boundary against a GitHub API double and Board's local backend (including Board outage, lost acknowledgement and no answer), and rehearse the built function over HTTP with a local Board that authenticates the bridge as a project principal. They do not prove hosted behavior. Pending, needing the operator's GitHub App, Vercel project and team Board (see [README](../README.md#hosted-acceptance)):
+Not yet run. Automated tests cover the webhook route at its HTTP boundary against a GitHub API double and Board's local backend (including Board outage, lost acknowledgement and no answer; repeated, concurrent and reordered deliveries; a push landing mid-delivery; supersession of ready, claimed and completed tasks), and rehearse the built function over HTTP with a local Board that authenticates the bridge as a project principal. They do not prove hosted behavior. Pending, needing the operator's GitHub App, Vercel project and team Board (see [README](../README.md#hosted-acceptance)):
 
 - a real GitHub delivery reaching the production domain through Deployment Protection, and an unsigned/tampered one refused by the bridge itself;
 - Vercel detecting the Build Output API tree from the build command, Node.js 24 runtime, and the deployment's OIDC token authenticating the Board handle inside a Build Output API function;
 - the task's owner on the hosted Board being exactly the bridge's production principal, with the narrowed grants, and the task claimable with `from` that principal;
 - installation-token scoping on the real App (selected repositories, `pull_requests: read`), including a fork PR and a draft PR;
 - a real `@reviewer review` comment delivered as `issue_comment` (Issues read permission), the collaborator-permission lookup with a `metadata: read` installation token, and a read-only caller refused (`bridge-verify --manual`);
-- admission completing within GitHub's 10 s deadline while the Docker reviewer is stopped.
+- admission completing within GitHub's 10 s deadline while the Docker reviewer is stopped;
+- a real push's `synchronize` delivery superseding the older head's automatic and manual tasks: the bridge's own grant canceling and labelling its tasks, and hosted list lag after a push;
+- concurrent same-id task creation converging on one task on the hosted Board (verified only on the local backend).
 
 ## Not yet present
 
