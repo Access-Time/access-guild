@@ -491,7 +491,9 @@ describe("a settlement whose review-settled record never landed", () => {
   const settledRecords = async (id: string) =>
     (await reviewerReplies(id)).filter((reply) => reply.text.includes("```review-settled"));
 
-  it("reviews with a new budget after a person answers and unblocks, even past the old deadline", { timeout: 20_000 }, async () => {
+  it("reviews with a new budget after a person answers and unblocks, even past the old deadline", {
+    timeout: 20_000,
+  }, async () => {
     const { id } = await admitReviewTask(board.bridge);
     const answered: boolean[] = [];
     const { analysis, calls } = recordingAnalysis(board.bridge, async ({ taskId }) => {
@@ -517,7 +519,9 @@ describe("a settlement whose review-settled record never landed", () => {
     expect(calls[1]?.input.attemptId).toMatch(/-e2-a1$/);
   });
 
-  it("reviews with a new budget after a person reopens the failed task", { timeout: 20_000 }, async () => {
+  it("reviews with a new budget after a person reopens the failed task", {
+    timeout: 20_000,
+  }, async () => {
     const { id } = await admitReviewTask(board.bridge);
     const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
       if (calls.length === 1) throw new Error("provider answered 502");

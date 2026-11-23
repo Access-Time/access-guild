@@ -14,6 +14,7 @@ import {
 } from "@access-guild/contracts/review-report";
 import { type Board, board, type MessageView } from "@vercel/board";
 import { type OwnershipEvidence, ownershipAcceptance } from "./board-ownership.ts";
+import { wholeThread } from "./board-records.ts";
 import { type RecoveryEvidence, recoveryAcceptance } from "./board-recovery.ts";
 import { compose, type DockerContext, runningReviewerContainer } from "./docker.ts";
 import { listSessions, type SessionReference, showSessions } from "./evidence.ts";
@@ -201,7 +202,7 @@ export async function boardAcceptance(
     console.log(`Waiting ${options.idleSeconds}s with only untrusted work on Board…`);
     await sleep(options.idleSeconds * 1000);
     for (const { name, task } of untrusted) {
-      const { message, replies } = await operator.thread(task.id);
+      const { message, replies } = await wholeThread(operator, task.id);
       const touched = replies.some((reply) => reply.by.actor === reviewerActor);
       record(
         `reviewer leaves ${name} unclaimed and unanswered`,
@@ -232,7 +233,7 @@ export async function boardAcceptance(
     console.log(`Trusted task ${created.id} admitted; waiting up to ${options.waitSeconds}s…`);
     let task: MessageView | undefined;
     for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
-      task = (await operator.thread(created.id)).message;
+      task = (await wholeThread(operator, created.id)).message;
       if (task.task && !["ready", "claimed"].includes(task.task.state)) break;
       await sleep(3000);
     }
@@ -246,7 +247,7 @@ export async function boardAcceptance(
       cleanup.push(created);
       return finish();
     }
-    const { replies } = await operator.thread(created.id);
+    const { replies } = await wholeThread(operator, created.id);
     let result: ReviewResult | undefined;
     try {
       result = parseReviewResult(task?.task?.result ?? "");
@@ -364,7 +365,7 @@ export async function boardAcceptance(
     );
     let canceledDuringAttempt = false;
     for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
-      const { message, replies: so } = await operator.thread(lossTask.id);
+      const { message, replies: so } = await wholeThread(operator, lossTask.id);
       if (message.task?.state === "completed") break;
       if (so.some((reply) => reply.by.actor === reviewerActor)) {
         await operator.tasks.cancel(lossTask.id, "board-verify: superseded while reviewing");
@@ -379,7 +380,7 @@ export async function boardAcceptance(
       if (lossLogged) break;
       await sleep(2000);
     }
-    const loss = await operator.thread(lossTask.id);
+    const loss = await wholeThread(operator, lossTask.id);
     const lossLogs = reviewerLogs();
     record(
       "claim lost during the attempt: the stale owner stored no report and did not complete the task",

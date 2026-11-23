@@ -7,7 +7,7 @@ import {
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
 import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
-import { fenced, records } from "./board-records.ts";
+import { fenced, recordsIn, wholeThread } from "./board-records.ts";
 import type { SessionEvidence, SessionReference } from "./evidence.ts";
 
 /** What the recovery scenarios need from the surrounding hosted acceptance run. */
@@ -217,7 +217,7 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
   const sessionsBefore = new Set(ctx.sessions().map((s) => s.sessionId));
   const earlierReplies = new Map<string, number>();
   for (const id of ctx.completedEarlier) {
-    earlierReplies.set(id, (await operator.thread(id)).replies.length);
+    earlierReplies.set(id, (await wholeThread(operator, id)).replies.length);
   }
 
   // Stand-in crashes, each holding its task until its short lease runs out.
@@ -261,10 +261,9 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
   let killedSession: string | undefined;
   let killedAttempt: string | undefined;
   for (const deadline = Date.now() + ctx.waitSeconds * 1000; Date.now() < deadline; ) {
-    const { replies } = await operator.thread(killedTask.id);
-    const session = replies
-      .filter((reply) => reply.by.actor === reviewerActor)
-      .flatMap((reply) => records(reply.text, "review-session"))[0];
+    const { replies } = await wholeThread(operator, killedTask.id);
+    const reviewers = replies.filter((reply) => reply.by.actor === reviewerActor);
+    const session = recordsIn(reviewers, "review-session")[0];
     if (session) {
       killedSession = String(session.sessionId);
       killedAttempt = String(session.attemptId);
@@ -285,7 +284,7 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
   );
   const offlineTask = (await admit(producer, channel, ctx.request("recovery-offline"))).task;
   await sleep(5_000);
-  const whileDown = (await operator.thread(offlineTask.id)).message.task;
+  const whileDown = (await wholeThread(operator, offlineTask.id)).message.task;
   await ctx.startReviewer();
   evidence.restart.startedAt = new Date().toISOString();
   record("work admitted while the reviewer was down stayed ready", whileDown?.state === "ready", {
@@ -296,9 +295,9 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
   // Everything settles after the longest lease (the killed reviewer's, five minutes at most).
   const all = [...standIns.map(({ task }) => task), killedTask, offlineTask];
   const waitUntil = Date.now() + (300 + ctx.waitSeconds) * 1000;
-  let threads = await Promise.all(all.map((task) => operator.thread(task.id)));
+  let threads = await Promise.all(all.map((task) => wholeThread(operator, task.id)));
   while (Date.now() < waitUntil) {
-    threads = await Promise.all(all.map((task) => operator.thread(task.id)));
+    threads = await Promise.all(all.map((task) => wholeThread(operator, task.id)));
     if (threads.every(({ message }) => settledStates.includes(message.task?.state ?? ""))) break;
     await sleep(5_000);
   }
@@ -327,7 +326,7 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
       thread,
       task: thread.message.task,
       result,
-      mine: (kind: string) => mine.flatMap((reply) => records(reply.text, kind)),
+      mine: (kind: string) => recordsIn(mine, kind),
       sessions: sessionsOf(id),
     };
   };
@@ -378,7 +377,7 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
         },
       );
       const completeAs = await claimLost(() => (claim as ClaimedTask).complete('{"stale":true}'));
-      const after = (await operator.thread(task.id)).message.task;
+      const after = (await wholeThread(operator, task.id)).message.task;
       record(
         "stored-report/completion gap: the crashed claim cannot complete the task afterwards",
         completeAs === "claim_lost" && after?.result === v.task?.result,
@@ -493,7 +492,7 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
   );
   const touched: string[] = [];
   for (const [id, count] of earlierReplies) {
-    if ((await operator.thread(id)).replies.length !== count) touched.push(id);
+    if ((await wholeThread(operator, id)).replies.length !== count) touched.push(id);
   }
   record(
     "tasks completed before the restart were not reclaimed or re-reviewed",

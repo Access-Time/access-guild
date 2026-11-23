@@ -1,7 +1,7 @@
 import { formatReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
 import { parseReviewResult } from "@access-guild/contracts/review-report";
 import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
-import { fenced, records } from "./board-records.ts";
+import { fenced, recordsIn, wholeThread } from "./board-records.ts";
 import type { SessionReference } from "./evidence.ts";
 
 /** What the ownership scenarios need from the surrounding hosted acceptance run. */
@@ -189,16 +189,14 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
 
   // While the competing claims hold, the reviewer must not work the tasks.
   await sleep(10_000);
-  const during = await Promise.all(held.map(({ task }) => operator.thread(task.id)));
+  const during = await Promise.all(held.map(({ task }) => wholeThread(operator, task.id)));
   record(
     "the reviewer starts no attempt on a task another process holds",
     during.every(
       ({ message, replies }) =>
         message.task?.state === "claimed" &&
         message.task.epoch === 1 &&
-        !replies.some((reply) =>
-          records(reply.text, "review-attempt").some((r) => r.claimEpoch !== 1),
-        ),
+        !recordsIn(replies, "review-attempt").some((r) => r.claimEpoch !== 1),
     ),
     { states: during.map(({ message }) => [message.id, message.task?.state, message.task?.epoch]) },
   );
@@ -207,7 +205,7 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
   const waitUntil = Date.now() + (evidence.leaseSeconds + ctx.waitSeconds) * 1000;
   let threads = during;
   while (Date.now() < waitUntil) {
-    threads = await Promise.all(held.map(({ task }) => operator.thread(task.id)));
+    threads = await Promise.all(held.map(({ task }) => wholeThread(operator, task.id)));
     if (threads.every(({ message }) => settledStates.includes(message.task?.state ?? ""))) break;
     await sleep(5_000);
   }
@@ -217,10 +215,9 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
   for (const [index, { scenario, task, claim, budgetStartedAt }] of held.entries()) {
     const { message, replies } = threads[index] as (typeof threads)[number];
     const state = message.task;
-    const reviewerRecords = replies.flatMap((reply) =>
-      reply.by.actor === reviewerActor
-        ? records(reply.text, "review-attempt").filter((r) => r.claimEpoch !== 1)
-        : [],
+    const reviewers = replies.filter((reply) => reply.by.actor === reviewerActor);
+    const reviewerRecords = recordsIn(reviewers, "review-attempt").filter(
+      (r) => r.claimEpoch !== 1,
     );
     const sessionsForTask = newSessions.filter((s) => s.attempt?.startsWith(`review-${task.id}-`));
     if (scenario === "takeover") {
@@ -249,9 +246,7 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
         },
       );
     } else {
-      const incomplete = replies
-        .filter((reply) => reply.by.actor === reviewerActor)
-        .flatMap((reply) => records(reply.text, "review-incomplete"))[0];
+      const incomplete = recordsIn(reviewers, "review-incomplete")[0];
       const cause = scenario === "retries spent" ? "retries" : "deadline";
       record(
         `${scenario} on recovery: the reviewer failed the task with INCOMPLETE evidence and no model session`,
@@ -277,7 +272,7 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
       (claim as ClaimedTask).complete('{"stale":"board-verify"}'),
     );
     const failAs = await claimLost(() => (claim as ClaimedTask).fail("board-verify stale owner"));
-    const after = (await operator.thread(task.id)).message.task;
+    const after = (await wholeThread(operator, task.id)).message.task;
     record(
       `${scenario}: the stale claim cannot complete or fail the task, and its result stays`,
       completeAs === "claim_lost" &&

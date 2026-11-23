@@ -150,7 +150,8 @@ export async function readAttemptHistory(
     }
   });
   const pending = unsettled as { index: number; feedCursor: string | null } | null;
-  if (pending && (await reopenedSince(board, taskId, pending.feedCursor))) start = pending.index + 1;
+  if (pending && (await reopenedSince(board, taskId, pending.feedCursor)))
+    start = pending.index + 1;
   return foldHistory(mine.slice(start));
 }
 

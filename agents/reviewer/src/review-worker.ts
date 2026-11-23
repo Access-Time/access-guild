@@ -428,7 +428,14 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       const at = attempts.at(-1)?.attemptId ?? `review-${taskId}`;
       // Establish ownership before writing evidence: a stale owner leaves nothing behind.
       if (!(await stillOwner(claim, asOwner))) return lost(at);
-      const evidence = incompleteEvidence(task, reason, cause, budget, attempts, await feedEnd(taskId));
+      const evidence = incompleteEvidence(
+        task,
+        reason,
+        cause,
+        budget,
+        attempts,
+        await feedEnd(taskId),
+      );
       await board.reply(taskId, { text: evidence, noSync: true });
       if (!(await asOwner(() => claim.fail(reason.slice(0, REASON_MAX))))) return lost(at);
       // Only now is the budget over: a refused fail leaves the evidence but not the reset.
@@ -800,7 +807,9 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         return;
       } catch (error) {
         if (attempt >= SETTLED_WRITES) {
-          log(`task ${taskId} settlement not recorded (${errorText(error)}); recovery reads the feed`);
+          log(
+            `task ${taskId} settlement not recorded (${errorText(error)}); recovery reads the feed`,
+          );
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
