@@ -124,6 +124,30 @@ describe("execution that cannot finish", () => {
     expect(stored).toHaveLength(0);
   });
 
+  it("keeps INCOMPLETE evidence readable however long it grows, so reopening starts a new budget", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async ({ recordSession }) => {
+      if (calls.length > 30) return failingReview;
+      recordSession(`ses_${calls.length}_${"s".repeat(40)}`);
+      throw new Error(`provider answered 502: ${"upstream detail ".repeat(40)}`);
+    });
+    start(analysis, { transientRetries: 29, scanIntervalMs: 100 });
+    await settled(id, "failed");
+
+    // Far more than a Board message holds, yet the record still parses whole.
+    const evidence = await incompleteEvidence(id);
+    expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "retries", taskId: id });
+    // The latest attempts are kept; older ones are counted rather than listed.
+    expect(evidence.attempts.length + (evidence.attemptsOmitted ?? 0)).toBe(30);
+    expect(evidence.attempts.at(-1).attemptId).toBe(calls[29]?.input.attemptId);
+    expect((await reviewerReplies(id)).every((reply) => reply.text.length <= 10_000)).toBe(true);
+
+    await board.bridge.tasks.reopen(id);
+    const task = await settled(id, "completed");
+    expect(calls).toHaveLength(31);
+    expect(parseReviewResult(task?.result ?? "").attemptId).toMatch(/-a1$/);
+  }, 30_000);
+
   it("retries a report the contract rejects, and fails only when no attempt produces a valid one", async () => {
     const { id } = await admitReviewTask(board.bridge);
     const { analysis, calls } = recordingAnalysis(board.bridge, async () => ({

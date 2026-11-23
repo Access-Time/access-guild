@@ -191,9 +191,53 @@ const fenced = (kind: string, data: unknown) =>
 const target = ({ repository, pullRequest }: Pick<Binding, "repository" | "pullRequest">) =>
   `${repository.fullName}#${pullRequest.number} at ${pullRequest.headSha}`;
 
-/** Board messages hold 10,000 characters; records stay well inside. */
-const bounded = (value: string, max = 9_000) =>
-  value.length > max ? `${value.slice(0, max - 20)}\n…(truncated)` : value;
+/** Board messages hold 10,000 characters; a message with a record stays well inside. */
+const MESSAGE_MAX = 9_000;
+/** The most of a message its record may take, leaving room for the readable text before it. */
+const RECORD_MAX = 7_000;
+/** Record fields of free text, which may be cut; identifiers and digests never are. */
+const FREE_TEXT = new Set(["cause", "reason", "question"]);
+
+/** `data` with every free-text field cut to `max` characters, however deep. */
+function clipped(data: unknown, max: number): unknown {
+  if (Array.isArray(data)) return data.map((item) => clipped(item, max));
+  if (!data || typeof data !== "object") return data;
+  return Object.fromEntries(
+    Object.entries(data).map(([key, value]) => [
+      key,
+      FREE_TEXT.has(key) && typeof value === "string" && value.length > max
+        ? `${value.slice(0, max - 1)}…`
+        : clipped(value, max),
+    ]),
+  );
+}
+
+/**
+ * A message ending in a record that always parses whole: when it would not fit, the record's
+ * free text is cut first, then its oldest attempts are left out (counted in `attemptsOmitted`),
+ * and only the readable text before it is truncated. The fence itself is never cut.
+ */
+function withRecord(prose: string[], kind: string, data: Record<string, unknown>): string {
+  let record = fenced(kind, data);
+  for (const max of [300, 120, 40]) {
+    if (record.length <= RECORD_MAX) break;
+    record = fenced(kind, clipped(data, max));
+  }
+  const attempts = Array.isArray(data.attempts) ? data.attempts : [];
+  for (let kept = attempts.length - 1; record.length > RECORD_MAX && kept >= 1; kept--) {
+    record = fenced(
+      kind,
+      clipped(
+        { ...data, attempts: attempts.slice(-kept), attemptsOmitted: attempts.length - kept },
+        40,
+      ),
+    );
+  }
+  const text = prose.join("\n");
+  const room = MESSAGE_MAX - record.length - 2;
+  const readable = text.length > room ? `${text.slice(0, room - 20)}\n…(truncated)` : text;
+  return `${readable}\n\n${record}`;
+}
 
 export interface Budget {
   budgetStartedAt: string;
@@ -302,17 +346,12 @@ export function rejectedReportRecord(stored: StoredReport, why: string): string 
 
 /** How an attempt ended, when it ends without an accepted report. */
 export function attemptEnd(run: AttemptRun, next: string): string {
-  return bounded(
+  return withRecord(
     [
       `Review attempt ${run.attemptId} ended (${run.outcome}): ${run.cause ?? "no cause recorded"}. ${next}`,
-      "",
-      fenced("review-attempt-ended", {
-        attemptId: run.attemptId,
-        outcome: run.outcome,
-        cause: run.cause,
-        sessions: run.sessions,
-      }),
-    ].join("\n"),
+    ],
+    "review-attempt-ended",
+    { attemptId: run.attemptId, outcome: run.outcome, cause: run.cause, sessions: run.sessions },
   );
 }
 
@@ -334,7 +373,7 @@ export function incompleteEvidence(
   budget: Budget,
   attempts: AttemptRun[],
 ): string {
-  return bounded(
+  return withRecord(
     [
       `Review of ${target(binding)} could not finish: ${reason}`,
       "",
@@ -342,17 +381,17 @@ export function incompleteEvidence(
       "",
       "Attempts:",
       ...attemptLines(attempts),
-      "",
-      fenced("review-incomplete", {
-        ...binding,
-        verdict: "INCOMPLETE",
-        cause,
-        reason,
-        budgetStartedAt: budget.budgetStartedAt,
-        deadlineAt: budget.deadlineAt,
-        attempts,
-      }),
-    ].join("\n"),
+    ],
+    "review-incomplete",
+    {
+      ...binding,
+      verdict: "INCOMPLETE",
+      cause,
+      reason,
+      budgetStartedAt: budget.budgetStartedAt,
+      deadlineAt: budget.deadlineAt,
+      attempts,
+    },
   );
 }
 
@@ -362,7 +401,7 @@ export function blockedEvidence(
   question: string,
   attempts: AttemptRun[],
 ): string {
-  return bounded(
+  return withRecord(
     [
       `Review of ${target(binding)} needs a person: ${question}`,
       "",
@@ -370,8 +409,8 @@ export function blockedEvidence(
       "",
       "Attempts:",
       ...attemptLines(attempts),
-      "",
-      fenced("review-blocked", { ...binding, question, attempts }),
-    ].join("\n"),
+    ],
+    "review-blocked",
+    { ...binding, question, attempts },
   );
 }
