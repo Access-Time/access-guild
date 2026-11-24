@@ -25,7 +25,7 @@ export function scheduledRunRefusal(
   request: Request,
   config: BridgeConfig,
 ): { status: 401 | 500; outcome: "rejected" | "failed"; reason: string } | null {
-  const secret = config.reconciliationSecret;
+  const secret = config.scheduledRunSecret;
   if (!secret) {
     return {
       status: 500,
@@ -42,7 +42,7 @@ export function scheduledRunRefusal(
   }
   const header = request.headers.get("authorization");
   if (header === null || !timingSafeEqual(digest(header), digest(`Bearer ${secret}`))) {
-    return { status: 401, outcome: "rejected", reason: "missing or wrong reconciliation secret" };
+    return { status: 401, outcome: "rejected", reason: "missing or wrong CRON_SECRET" };
   }
   return null;
 }

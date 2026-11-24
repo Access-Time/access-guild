@@ -196,20 +196,27 @@ interface RecoveryAnswer {
   outcome: string;
   run: string;
   tasks: { taskId: string; outcome: string; reason?: string }[];
+  unreached?: number;
 }
 
 /**
  * Runs publication recovery as the deployed route would, with its clock `laterMs` ahead, past
  * the time any earlier run could still be writing.
  */
-async function recover(request: Request, laterMs = 0, maxDeliveryAttempts?: number) {
-  if (!("reconciliationSecret" in settings)) settings.reconciliationSecret = SECRET;
+async function recover(
+  request: Request,
+  laterMs = 0,
+  maxDeliveryAttempts?: number,
+  limits: { listPageSize?: number; tasksPerRun?: number } = {},
+) {
+  if (!("scheduledRunSecret" in settings)) settings.scheduledRunSecret = SECRET;
   const handler = createPublicationRecoveryHandler({
     ...options(),
     publisher: () => publisherBoard(),
     now: () => Date.now() + laterMs,
     completionLookupMs: 1_000,
     ...(maxDeliveryAttempts ? { maxDeliveryAttempts } : {}),
+    ...limits,
   });
   const response = await handler(request);
   return { status: response.status, body: (await response.json()) as RecoveryAnswer };
@@ -243,15 +250,46 @@ describe("missed wake-ups", () => {
     expect(reviewsOnPr()).toHaveLength(1);
   });
 
-  it("refuses runs without the reconciliation secret, and a bridge without one", async () => {
+  it("refuses runs without the CRON_SECRET, and a bridge without one", async () => {
     wakeups = "missed";
     await completedReview();
 
-    expect((await recover(scheduledRun(null))).status).toBe(401);
+    const unauthenticated = await recover(scheduledRun(null));
+    expect(unauthenticated.status).toBe(401);
+    expect(unauthenticated.body).toMatchObject({ reason: "missing or wrong CRON_SECRET" });
     expect((await recover(scheduledRun("Bearer wrong-secret-0123456789abc"))).status).toBe(401);
-    settings.reconciliationSecret = "";
+    settings.scheduledRunSecret = "";
     expect((await recover(scheduledRun())).status).toBe(500);
     expect(reviewsOnPr()).toEqual([]);
+  });
+
+  it("reaches a missed completion older than the tasks one run handles, over successive runs", async () => {
+    wakeups = "missed";
+    const missed = [await completedReview(), await completedReview(), await completedReview()];
+    // Let the dropped wake-ups pass before the watcher answers again.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    wakeups = "delivered";
+    // Later completions the watcher published: more recently active than the missed ones.
+    for (let n = 0; n < 3; n++) {
+      const taskId = await completedReview({ labels: { trigger: "manual" } });
+      await until(taskId, (latest) => latest?.status === "published");
+    }
+    const small = { listPageSize: 2, tasksPerRun: 2 };
+
+    const first = await recover(scheduledRun(), 0, undefined, small);
+    expect(first.status).toBe(503);
+    expect(first.body.tasks.map((task) => task.taskId)).toEqual(missed.slice(0, 2));
+    expect(first.body.unreached).toBe(1);
+
+    const second = await recover(scheduledRun(), 0, undefined, small);
+    expect(second.status).toBe(200);
+    expect(second.body.tasks).toEqual([
+      expect.objectContaining({ taskId: missed[2], outcome: "published" }),
+    ]);
+    for (const taskId of missed) {
+      expect((await thread(taskId)).root.labels.publication).toBe("published");
+    }
+    expect(reviewsOnPr()).toHaveLength(6);
   });
 
   it("withholds a missed completion by anyone but the authorized reviewer, read from Board's feed", async () => {

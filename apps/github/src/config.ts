@@ -40,7 +40,7 @@ export function configFromEnvironment(env: NodeJS.ProcessEnv = process.env): Bri
     githubApiUrl: (env.GITHUB_API_URL?.trim() || "https://api.github.com").replace(/\/+$/, ""),
     automationAllowlist,
     // Compared exactly as Vercel sends it to scheduled runs; checked where it is used.
-    ...(env.CRON_SECRET ? { reconciliationSecret: env.CRON_SECRET } : {}),
+    ...(env.CRON_SECRET ? { scheduledRunSecret: env.CRON_SECRET } : {}),
     ...(env.REVIEWER_ACCESS_KEY ? { reviewerAccessKey: env.REVIEWER_ACCESS_KEY } : {}),
     ...(env.BOARD_REVIEWER_ACTOR?.trim() ? { reviewerActor: env.BOARD_REVIEWER_ACTOR.trim() } : {}),
   };

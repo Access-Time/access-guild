@@ -35,11 +35,17 @@ function hunksOf(patch: string): Set<number>[] {
 function placement(
   finding: ReviewFinding,
   files: ReadonlyMap<string, PullRequestFile>,
+  truncated: boolean,
 ): { line: number; startLine?: number } | { why: string } {
   const location = finding.location;
   if (!location) return { why: "it names no file" };
   if (location.line === undefined) return { why: "it names no line" };
   const file = files.get(location.path);
+  if (!file && truncated) {
+    return {
+      why: `${location.path} is not among the ${files.size} changed files GitHub lists for the PR`,
+    };
+  }
   if (!file) return { why: `${location.path} is not a changed file of the PR` };
   if (file.patch === undefined) return { why: `GitHub shows no diff for ${location.path}` };
   const start = location.line;
@@ -104,10 +110,27 @@ function verdictLine(report: ReviewReport): string {
   return `**Assessment: ${report.verdict}** (${meaning}). This is the review agent's assessment of the code, not an approval, a change request, a merge decision or a human sign-off.`;
 }
 
+interface Placed {
+  finding: ReviewFinding;
+  inline: boolean;
+  why?: string;
+}
+
+/** How much of the cuttable content a summary keeps; the rest stays in the report on Board. */
+interface Kept {
+  /** How many findings, in report order, the summary lists. */
+  findings: number;
+  /** The most characters of the explanation the summary keeps. */
+  explanation: number;
+  /** Evidence details beyond the inspection count and the limitations. */
+  details: boolean;
+}
+
 function axisSection(
   report: ReviewReport,
   axis: "standards" | "spec",
-  findings: readonly { finding: ReviewFinding; inline: boolean; why?: string }[],
+  placed: readonly Placed[],
+  shown: number,
 ): string[] {
   const title = axis === "standards" ? "Standards review" : "Spec review";
   const coverage = report.coverage[axis];
@@ -122,23 +145,39 @@ function axisSection(
     const result = report.assessments?.[axis];
     lines.push(result ? `Result: **${result.verdict}**. ${result.rationale}` : "Performed.");
   }
-  const own = findings.filter(({ finding }) => finding.axis === axis);
+  const own = placed.filter(({ finding }) => finding.axis === axis);
+  const listed = placed.slice(0, shown).filter(({ finding }) => finding.axis === axis);
   if (own.length > 0) lines.push("");
-  for (const { finding, inline, why } of own) {
-    const placed = inline ? " (inline comment)" : why ? ` (kept here: ${why})` : "";
-    lines.push(`- ${label(finding)}${where(finding)}${placed}`);
+  for (const { finding, inline, why } of listed) {
+    const placement = inline ? " (inline comment)" : why ? ` (kept here: ${why})` : "";
+    lines.push(`- ${label(finding)}${where(finding)}${placement}`);
     if (!inline) {
       lines.push(`  ${clip(finding.detail, 4000).replaceAll("\n", "\n  ")}`);
       for (const ground of grounds(finding)) lines.push(`  ${ground}`);
     }
   }
+  const hidden = own.length - listed.length;
+  if (hidden > 0) {
+    lines.push(
+      `- ${hidden} more ${hidden === 1 ? "finding is" : "findings are"} only in the full report on Board (cut to GitHub's size limit).`,
+    );
+  }
   return lines;
 }
 
-function evidenceSection(report: ReviewReport): string[] {
+function evidenceSection(report: ReviewReport, details: boolean): string[] {
   const lines = ["### Evidence and limitations", ""];
   if (report.inspection) {
     lines.push(`- Inspected ${report.inspection.files.length} files of the reviewed snapshot.`);
+  }
+  for (const limitation of report.limitations) lines.push(`- ${limitation}`);
+  if (!details) {
+    lines.push(
+      "- Further evidence (inspection gaps, rule changes, CI evidence, requirement sources, contradictions) is only in the full report on Board (cut to GitHub's size limit).",
+    );
+    return lines;
+  }
+  if (report.inspection) {
     for (const gap of report.inspection.gaps) {
       lines.push(
         `- Not fully inspected: \`${gap.path}\` (${gap.reason}${gap.detail ? `: ${gap.detail}` : ""})`,
@@ -163,7 +202,6 @@ function evidenceSection(report: ReviewReport): string[] {
   for (const contradiction of report.contradictions ?? []) {
     lines.push(`- Contradiction (${contradiction.resolution}): ${contradiction.detail}`);
   }
-  for (const limitation of report.limitations) lines.push(`- ${limitation}`);
   return lines;
 }
 
@@ -171,19 +209,27 @@ function evidenceSection(report: ReviewReport): string[] {
  * The GitHub COMMENT review for an accepted report: one coherent summary (assessment, reviewed
  * commit, confidence, explanation, separate Standards and Spec results, evidence and limits) and
  * an inline comment for each finding with a valid changed-line placement. A finding without one
- * stays in the summary with the reason; none is moved to another line or dropped. The hidden
- * marker identifies the publication on the PR for reconciliation.
+ * stays in the summary with the reason; none is moved to another line. A summary over GitHub's
+ * limit lists fewer findings and less explanation, saying so and pointing to the full report on
+ * Board. The hidden marker identifies the publication on the PR for reconciliation.
  */
 export function renderReview(
   report: ReviewReport,
-  context: { marker: string; taskId: string; files: readonly PullRequestFile[]; inline: boolean },
+  context: {
+    marker: string;
+    taskId: string;
+    files: readonly PullRequestFile[];
+    /** GitHub listed only part of the PR's changed files: a file missing may still be changed. */
+    filesTruncated?: boolean;
+    inline: boolean;
+  },
 ): RenderedReview {
   const files = new Map(context.files.map((file) => [file.filename, file]));
   const comments: ReviewComment[] = [];
   const placed: { finding: ReviewFinding; inline: boolean; why?: string }[] = [];
   for (const finding of report.findings) {
     const where = context.inline
-      ? placement(finding, files)
+      ? placement(finding, files, context.filesTruncated ?? false)
       : { why: "GitHub refused the inline placement" };
     if ("why" in where) {
       placed.push({ finding, inline: false, why: where.why });
@@ -201,29 +247,74 @@ export function renderReview(
     });
   }
   const { binding } = report;
-  const lines = [
-    `<!-- ${context.marker} -->`,
-    `## Automated review: ${report.verdict}`,
-    "",
-    verdictLine(report),
-    "",
-    `Reviewed commit \`${binding.pullRequest.headSha}\` against base \`${binding.pullRequest.baseSha}\` (Board task ${context.taskId}, attempt \`${binding.attemptId}\`). A later push is not covered by this review.`,
-    "",
-    `**Confidence ${report.confidence.score}/5.** ${report.confidence.rationale}`,
-    "",
-    "### What changed",
-    "",
-    report.explanation,
-    "",
-    ...axisSection(report, "standards", placed),
-    "",
-    ...axisSection(report, "spec", placed),
-    "",
-    ...evidenceSection(report),
-  ];
-  let body = lines.join("\n");
-  if (body.length > MAX_BODY) {
-    body = `${body.slice(0, MAX_BODY)}\n\n…(cut to GitHub's limit; the full report is attached to Board task ${context.taskId})`;
-  }
-  return { body, comments, summaryOnly: report.findings.length - comments.length };
+  const full: Kept = {
+    findings: placed.length,
+    explanation: report.explanation.length,
+    details: true,
+  };
+  const compose = (kept: Kept) => {
+    const cut =
+      kept.findings < full.findings || kept.explanation < full.explanation || !kept.details;
+    return [
+      `<!-- ${context.marker} -->`,
+      `## Automated review: ${report.verdict}`,
+      "",
+      verdictLine(report),
+      "",
+      `Reviewed commit \`${binding.pullRequest.headSha}\` against base \`${binding.pullRequest.baseSha}\` (Board task ${context.taskId}, attempt \`${binding.attemptId}\`). A later push is not covered by this review.`,
+      "",
+      `**Confidence ${report.confidence.score}/5.** ${report.confidence.rationale}`,
+      ...(cut
+        ? [
+            "",
+            `_This summary is cut to GitHub's size limit; the full report is attached to Board task ${context.taskId}._`,
+          ]
+        : []),
+      "",
+      "### What changed",
+      "",
+      kept.explanation === 0
+        ? "(Only in the full report on Board.)"
+        : clip(report.explanation, kept.explanation),
+      "",
+      ...axisSection(report, "standards", placed, kept.findings),
+      "",
+      ...axisSection(report, "spec", placed, kept.findings),
+      "",
+      ...evidenceSection(report, kept.details),
+    ].join("\n");
+  };
+  return {
+    body: compose(shortest(full, (kept) => compose(kept).length <= MAX_BODY)),
+    comments,
+    summaryOnly: report.findings.length - comments.length,
+  };
+}
+
+/**
+ * The most a summary can keep within GitHub's limit, cutting the listed findings from the last
+ * first, then the explanation, then the evidence details. The assessment, reviewed commit,
+ * confidence, each axis's coverage and result, the inspection count and the limitations always
+ * stay: the report contract's bounds keep them within GitHub's 65 536 characters on their own.
+ */
+function shortest(full: Kept, fits: (kept: Kept) => boolean): Kept {
+  if (fits(full)) return full;
+  const most = (high: number, at: (n: number) => Kept): Kept | undefined => {
+    if (!fits(at(0))) return undefined;
+    let [low, top] = [0, high];
+    while (low < top) {
+      const mid = Math.ceil((low + top) / 2);
+      if (fits(at(mid))) low = mid;
+      else top = mid - 1;
+    }
+    return at(low);
+  };
+  return (
+    most(full.findings, (findings) => ({ ...full, findings })) ??
+    most(full.explanation, (explanation) => ({ ...full, findings: 0, explanation })) ?? {
+      findings: 0,
+      explanation: 0,
+      details: false,
+    }
+  );
 }

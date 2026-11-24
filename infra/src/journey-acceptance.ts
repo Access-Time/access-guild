@@ -14,7 +14,7 @@ const PUBLISHER_PROFILE = "github-publisher";
  * The complete deployed review journey, run by the operator: a controlled repository's seeded PRs
  * go from GitHub's signed delivery through the deployed bridge to the hosted Board, are reviewed
  * by the Docker reviewer with real analysis, and come back as GitHub COMMENT reviews with Board
- * receipts. It composes `bridge-verify` and `publication-verify` and adds what only the whole
+ * publication records. It composes `bridge-verify` and `publication-verify` and adds what only the whole
  * journey shows: per-PR review content, the trace from task to external review, and the
  * prerequisites still unmet, which it lists as blockers instead of passing them.
  */
@@ -114,7 +114,8 @@ export const FAULT_INJECTION = [
     tests: ["apps/github/src/publication-recovery.test.ts", "infra/src/review-journey.test.ts"],
   },
   {
-    behavior: "timed-out GitHub write and crash between the review and its Board receipt",
+    behavior:
+      "timed-out GitHub write and crash between the review and its Board publication record",
     tests: ["apps/github/src/publication-recovery.test.ts"],
   },
   {
@@ -432,10 +433,10 @@ export async function journeyAcceptance(
       const report = parseReviewReport(
         JSON.parse(await (await deps.board.download(result.report.attachment)).text()),
       );
-      const receipt = publicationRecords(await thread(task.id), publisherActor).find(
+      const publication = publicationRecords(await thread(task.id), publisherActor).find(
         (entry) => entry.status === "published",
       );
-      if (receipt?.review) reviewIds.add(receipt.review.id);
+      if (publication?.review) reviewIds.add(publication.review.id);
       const sessions = deps.sessionsForAttempt(result.attemptId);
       const trace = {
         pr,
@@ -444,7 +445,7 @@ export async function journeyAcceptance(
         reportSha256: result.report.sha256,
         verdict: report.verdict,
         sessions,
-        review: receipt?.review ?? null,
+        review: publication?.review ?? null,
       };
       traces.push(trace);
       const where = `PR ${pr} task ${task.id}`;
@@ -454,7 +455,7 @@ export async function journeyAcceptance(
           report.confidence.score <= 5 &&
           report.confidence.rationale.trim() !== "" &&
           report.binding.pullRequest.headSha === task.labels.head &&
-          receipt?.reviewedHead === task.labels.head,
+          publication?.reviewedHead === task.labels.head,
         { confidence: report.confidence.score, head: task.labels.head },
       );
       if (report.coverage.standards === "performed") {
@@ -466,7 +467,7 @@ export async function journeyAcceptance(
         );
         record(
           `${where}: task → attempt → local sessions → report → GitHub review trace`,
-          sessions !== null && sessions.length > 0 && receipt?.review !== undefined,
+          sessions !== null && sessions.length > 0 && publication?.review !== undefined,
           trace,
         );
       }

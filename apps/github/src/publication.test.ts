@@ -85,7 +85,7 @@ async function settled(taskId: string, timeoutMs = 5_000): Promise<PublicationRe
 const reviewsOnPr = () => github.reviews(WEB.fullName, 12);
 
 describe("publishing an accepted review result to GitHub", () => {
-  it("publishes a defect-finding report as one COMMENT review on the reviewed commit and records its receipt on Board", async () => {
+  it("publishes a defect-finding report as one COMMENT review on the reviewed commit and records its publication record on Board", async () => {
     const taskId = await completedReview();
     const records = await settled(taskId);
 
@@ -190,6 +190,67 @@ describe("publishing an accepted review result to GitHub", () => {
       inlineComments: 2,
       summaryOnlyFindings: 5,
     });
+  });
+
+  it("keeps a finding in a file beyond the changed files GitHub lists in the summary, without calling it unchanged", async () => {
+    // GitHub lists at most 3000 changed files of a PR; this PR changes more.
+    const listed = Array.from({ length: 3000 }, (_, n) => ({
+      filename: `generated/file-${n}.ts`,
+      patch: "@@ -1 +1 @@\n-old\n+new",
+    }));
+    github.updatePullRequest(WEB.fullName, 12, {
+      files: [...listed, { filename: "src/payments.py", patch: "@@ -1 +1 @@\n-a\n+b" }],
+    });
+    const taskId = await completedReview();
+    await settled(taskId, 15_000);
+
+    const [review] = reviewsOnPr();
+    const body = review?.body ?? "";
+    expect(body).not.toContain("is not a changed file of the PR");
+    expect(body).toContain(
+      "src/payments.py is not among the 3000 changed files GitHub lists for the PR",
+    );
+    expect(review?.comments).toEqual([]);
+  }, 20_000);
+
+  it("shortens an oversized summary by its findings and explanation, keeping the assessment, coverage and limitations", async () => {
+    const taskId = await completedReview({
+      report: (id) => {
+        const report = failingReport(id);
+        report.explanation = `Explains the change. ${"e".repeat(3900)}`;
+        report.findings = Array.from({ length: 200 }, (_, n) => ({
+          axis: "standards" as const,
+          severity: n === 0 ? ("blocking" as const) : ("note" as const),
+          title: `Long finding ${n}`,
+          detail: `Finding ${n}: ${"d".repeat(3900)}`,
+          location: { path: "src/payments.py", line: 12 },
+        }));
+        report.limitations = [
+          "Static inspection only: no project checks were run.",
+          "Generated files were skipped.",
+        ];
+        return report;
+      },
+    });
+    const records = await settled(taskId);
+
+    const [review] = reviewsOnPr();
+    const body = review?.body ?? "";
+    expect(body.length).toBeLessThanOrEqual(60_000);
+    const published = records.find((record) => record.status === "published");
+    expect(body).toContain(`<!-- ${published?.marker} -->`);
+    expect(body).toContain("**Assessment: FAIL**");
+    expect(body).toContain("**Confidence 4/5.**");
+    expect(body).toContain("### Standards review\n\nPerformed.");
+    expect(body).toContain(
+      "No accessible specification: this is a general review. It does not claim compliance with any requirements.",
+    );
+    expect(body).toContain("- Static inspection only: no project checks were run.");
+    expect(body).toContain("- Generated files were skipped.");
+    expect(body).toContain("Long finding 0");
+    expect(body).not.toContain("Long finding 199");
+    expect(body).toContain(`full report is attached to Board task ${taskId}`);
+    expect(published?.review).toMatchObject({ inlineComments: 0, summaryOnlyFindings: 200 });
   });
 
   it("publishes a passing general review disclosing that no specification was available", async () => {
@@ -390,6 +451,28 @@ describe("authority to publish", () => {
       "authority",
     ],
     ["a report bound to another task", { report: () => failingReport("999") }, "authority"],
+    [
+      "a report bound to another repository",
+      {
+        report: (id: string) => {
+          const report = failingReport(id);
+          report.binding.repository = { id: 2002, fullName: "acme/api" };
+          return report;
+        },
+      },
+      "authority",
+    ],
+    [
+      "a report bound to another pull request",
+      {
+        report: (id: string) => {
+          const report = failingReport(id);
+          report.binding.pullRequest.number = 13;
+          return report;
+        },
+      },
+      "authority",
+    ],
     ["a result that is not a review result", { result: () => ({ done: true }) }, "report"],
   ] as const)("withholds %s before any GitHub write", async (_name, completion, cause) => {
     const taskId = await completedReview(completion as Completion);
@@ -398,6 +481,19 @@ describe("authority to publish", () => {
     expect(reviewsOnPr()).toEqual([]);
     expect(github.calls.filter((call) => call.path.includes("/reviews"))).toEqual([]);
     expect(records.at(-1)).toMatchObject({ status: "withheld", cause });
+  });
+});
+
+describe("enabled repositories", () => {
+  it("withholds a result for a repository that is not enabled, before any GitHub write", async () => {
+    settings = { allowedRepositories: ["acme/other"] };
+    const taskId = await completedReview();
+    const records = await settled(taskId);
+
+    expect(reviewsOnPr()).toEqual([]);
+    expect(github.calls.filter((call) => call.path.includes("/reviews"))).toEqual([]);
+    expect(records.at(-1)).toMatchObject({ status: "withheld", cause: "authority" });
+    expect(records.at(-1)?.reason).toContain("acme/web is not an enabled repository");
   });
 });
 

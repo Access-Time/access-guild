@@ -155,7 +155,7 @@ export function publicationWatcher(options: PublicationOptions): Watcher {
  * must still be the reviewed one. Anything else is withheld with its reason, or ignored when the
  * task is not the bridge's. No live reviewer claim is needed: the completion is the authority.
  *
- * Board's completion, the GitHub review and Board's receipt are three separate writes, so this
+ * Board's completion, the GitHub review and Board's publication record are three separate writes, so this
  * is safe to run again at any point, from the watcher, the scheduled recovery or the operator:
  * each run is one numbered delivery attempt whose start record is its lock, and it looks for
  * the review the publication's marker names before it writes one. A transient GitHub failure
@@ -206,7 +206,7 @@ export async function publishCompletedReview(
     }
   };
   if (history.published) {
-    // A receipt whose label write was interrupted still settles the task's status.
+    // A publication record whose label write was interrupted still settles the task's status.
     await settle("published");
     return note("already-published", { reviewId: history.published.review?.id });
   }
@@ -565,9 +565,15 @@ async function deliver(
         (review) => review.author?.login === bot && review.body.includes(marker),
       );
     const existing = await ours();
-    const { files } = await github.pullRequestFiles(token, repository, number);
+    const { files, truncated } = await github.pullRequestFiles(token, repository, number);
     const render = (inline: boolean) =>
-      renderReview(report, { marker, taskId: report.binding.taskId, files, inline });
+      renderReview(report, {
+        marker,
+        taskId: report.binding.taskId,
+        files,
+        filesTruncated: truncated,
+        inline,
+      });
     if (existing) {
       const rendered = render(true);
       return {

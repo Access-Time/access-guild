@@ -35,10 +35,11 @@ export interface BridgeConfig {
    */
   automationAllowlist?: readonly string[];
   /**
-   * Bearer secret a reconciliation run must present (`CRON_SECRET`, which Vercel sends to its
-   * scheduled invocations). Without it reconciliation refuses every run.
+   * Bearer secret every scheduled run (reconciliation and publication recovery) must present
+   * (`CRON_SECRET`, which Vercel sends to its scheduled invocations). Without it both scheduled
+   * routes refuse every run.
    */
-  reconciliationSecret?: string;
+  scheduledRunSecret?: string;
   /**
    * Bearer secret the reviewer presents to get repository access for a review task it holds
    * (`REVIEWER_ACCESS_KEY`). Without it the repository-access route refuses every request.

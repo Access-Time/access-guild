@@ -126,8 +126,8 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  bridge's Board route, the PR's current-head task completed by the reviewer and
                  published as one COMMENT review on the reviewed commit (marker, verdict,
                  confidence, spec coverage, inline comments only on the report's locations), a
-                 published receipt on the still-completed task, and a forged completion (made as
-                 you) and a forged wake-up publishing nothing. --github-token-file is a read-only
+                 published publication record on the still-completed task, and a forged
+                 completion (made as you) and a forged wake-up publishing nothing. --github-token-file is a read-only
                  token for a private repository; it is never printed. --recovery proves scheduled
                  publication recovery instead: with the watcher paused on the bridge
                  (BOARD_PUBLICATION_WATCHER=paused, redeployed), the recovery cron is registered,
@@ -144,10 +144,11 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  The complete deployed review journey on a controlled repository's seeded PRs,
                  composing bridge-verify (with the reviewer stopped) and publication-verify (after
                  starting it): signed intake, real Eve review, accepted completion, COMMENT review
-                 and Board receipt. It then checks each review's content (general review without a
-                 spec, blocking Standards and Spec findings, INCOMPLETE never PASS), the trace from
-                 task to GitHub review, and lists unmet prerequisites (reviewer settings, seeded PRs,
-                 companion runs without passing evidence, unsupported checks) as blockers. Exits
+                 and Board publication record. It then checks each review's content (general
+                 review without a spec, blocking Standards and Spec findings, INCOMPLETE never
+                 PASS), the trace from task to GitHub review, and lists unmet prerequisites
+                 (reviewer settings, seeded PRs, companion runs without passing evidence,
+                 unsupported checks) as blockers. Exits
                  0 only when every check passed and nothing is blocked.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");

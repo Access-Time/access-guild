@@ -97,6 +97,7 @@ _Avoid_: GitHub user, bot label
 
 **Publication status**:
 The downstream delivery state of an accepted review result: `pending` (a delivery attempt started, or failed transiently and waits for publication recovery, with its cause and retry context), `published` (GitHub confirmed the review's id and URL), `withheld` (the result is no authority to publish, or no longer the PR's current review) or `failed` (delivery could not proceed and needs the operator, with its cause). The bridge's publisher records it on the review task as a publication record and a `publication` label. It is separate from review-task completion and the report's code verdict.
+_Avoid_: Receipt (for the publication record)
 
 **Delivery attempt**:
 One numbered try at publishing one completion's accepted result to GitHub, started by the watcher, a scheduled publication recovery run or the operator. Its first publication record is its lock, so concurrent runs never deliver the same attempt twice. It is not a review attempt: it never reruns review or touches the completed task.
@@ -114,7 +115,7 @@ The operator's proof of the whole review path on real services: a controlled rep
 _Avoid_: End-to-end test, smoke test
 
 **Rehearsal**:
-An acceptance command or flow run against local doubles (built bridge functions, the GitHub double, Board's local backend, a stand-in review analysis) so the operator's hosted run is not its first run. A rehearsal proves the pieces agree; it is never deployed acceptance.
+A run of an acceptance command against local doubles (built bridge functions, the GitHub double, Board's local backend, a stand-in review analysis), so the operator's hosted run is not its first run. A rehearsal proves the pieces agree; it is not acceptance, which always uses the real services.
 
 **Integration**:
 Platform-specific capabilities that connect an external service to factory inputs and outputs. GitHub is the initial integration; others can be added independently.

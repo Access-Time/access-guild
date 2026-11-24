@@ -259,11 +259,11 @@ Scheduled publication recovery is also pending until the operator runs it. To pr
 
 4. Remove `BOARD_PUBLICATION_WATCHER`, redeploy and register the watcher again (`curl -X POST https://<production domain>/api/board/watchers`).
 
-A GitHub outage, a timed-out write or a crash between the GitHub review and its Board receipt cannot be caused on demand on the hosted services; they are proven only by the deterministic fault tests ([status](docs/architecture.md#publication-acceptance-status)).
+A GitHub outage, a timed-out write or a crash between the GitHub review and its Board publication record cannot be caused on demand on the hosted services; they are proven only by the deterministic fault tests ([status](docs/architecture.md#publication-acceptance-status)).
 
 ### Deployed review journey
 
-Pending until the operator runs it: no complete deployed journey has been observed yet (status and what to record: [evidence](docs/evidence/github-review-publication/README.md)). `pnpm factory journey-verify` proves the whole path once on real services: a signed GitHub PR event, a trusted Board review task, a claimed real Eve review through the proxy, an accepted report on the completed task, the hosted watcher, and a GitHub COMMENT review with its Board receipt. It composes `bridge-verify` and `publication-verify` and does not repeat their checks.
+Pending until the operator runs it: no complete deployed journey has been observed yet (status and what to record: [evidence](docs/evidence/github-review-publication/README.md)). `pnpm factory journey-verify` proves the whole path once on real services: a signed GitHub PR event, a trusted Board review task, a claimed real Eve review through the proxy, an accepted report on the completed task, the hosted watcher, and a GitHub COMMENT review with its Board publication record. It composes `bridge-verify` and `publication-verify` and does not repeat their checks.
 
 Prerequisites, all set up as described above:
 

@@ -100,8 +100,12 @@ describe("publication-verify rehearsal", () => {
         "GitHub has the recorded review as a COMMENT on the reviewed commit",
         "every inline comment sits on a location the report gave; the rest stay in the summary",
         "a forged completion and a forged wake-up publish nothing and record nothing",
+        "publisher recorded a published publication record on Board",
+        "publication record names the accepted attempt, report and reviewed head",
+        "no credential appears in the review or the publication record",
       ]),
     );
+    expect(JSON.stringify(evidence.checks)).not.toMatch(/receipt/i);
     expect(passed).toBe(true);
     expect(JSON.stringify(evidence)).not.toContain("operator-read-token-not-a-real-one");
   }, 30_000);

@@ -320,6 +320,52 @@ describe("built bridge function", () => {
     expect(refused.status).toBe(401);
   }, 20_000);
 
+  it("publishes nothing for a forged wake-up or an unauthenticated recovery run of the built functions", async () => {
+    const fixture = { ...PR, number: 42, headSha: "8".repeat(40) };
+    rehearsal.github.addPullRequest(fixture);
+    rehearsal.github.install(77, [PR.repositoryId], { metadata: "read", pull_requests: "write" });
+    const opened = JSON.stringify(pullRequestEvent(fixture));
+    const admitted = await post(opened, {
+      "x-hub-signature-256": sign(opened),
+      "x-github-delivery": "deploy-forged-1",
+    });
+    const { taskId } = (await admitted.json()) as { taskId: string };
+    // The reviewer holds the task but has not completed it.
+    await rehearsal.team.as("reviewer").tasks.claim(taskId, { lease: 300 });
+
+    // Anyone can reach the Board route; the wake-up claims the task completed with a result.
+    const forged = await fetch(`${rehearsal.boardRouteUrl}/wake`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-board-watchers": "forged" },
+      body: JSON.stringify({
+        events: [
+          {
+            type: "task.completed",
+            payload: {
+              id: taskId,
+              epoch: 1,
+              result: '{"schema":"access-guild.review-result/v1"}',
+              by: { actor: "board:client:reviewer" },
+            },
+          },
+        ],
+      }),
+    });
+    const unauthenticated = await fetch(rehearsal.publicationRecoveryUrl, {
+      method: "POST",
+      headers: { "user-agent": "vercel-cron/1.0" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    expect(forged.status).toBeLessThan(500);
+    expect(unauthenticated.status).toBe(401);
+    expect(rehearsal.github.reviews("acme/web", fixture.number)).toEqual([]);
+    const { replies, message } = await rehearsal.team.thread(taskId, { limit: 100 });
+    expect(publicationRecords(replies)).toEqual([]);
+    expect(message.labels.publication).toBeUndefined();
+    expect(message.task?.state).toBe("claimed");
+  }, 20_000);
+
   it("publishes a review task the reviewer completed, through the built Board function's watcher", async () => {
     const fixture = {
       ...PR,

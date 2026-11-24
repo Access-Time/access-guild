@@ -16,7 +16,12 @@ export interface PublicationRecoveryOptions extends PublicationOptions {
   budgetMs?: number;
   /** How long one task's completion is looked for in Board's feed. */
   completionLookupMs?: number;
-  /** The most recently active completed review tasks one run looks at (Board answers 500 at most). */
+  /** Completed review tasks read per page of Board's task list (Board answers 500 at most). */
+  listPageSize?: number;
+  /**
+   * The most unsettled tasks one run hands to publication, oldest first. Each handled task
+   * settles or counts a delivery attempt, so the next run reaches the ones after it.
+   */
   tasksPerRun?: number;
 }
 
@@ -25,7 +30,10 @@ const DEFAULT_BUDGET_MS = 240_000;
 const DEFAULT_COMPLETION_LOOKUP_MS = 5_000;
 /** Time one task's delivery needs at most: its 30 s GitHub deadline plus Board reads and writes. */
 const TASK_RESERVE_MS = 40_000;
-const DEFAULT_TASKS_PER_RUN = 500;
+const DEFAULT_LIST_PAGE_SIZE = 500;
+const DEFAULT_TASKS_PER_RUN = 100;
+/** Pages of the task list one run reads at most: 100 000 completed review tasks by default. */
+const MAX_LIST_PAGES = 200;
 /** Board's feed keeps a task's events 30 days; an older completion can no longer be verified. */
 const FEED_RETENTION_MS = 29 * 24 * 60 * 60_000;
 const RETRY = "the next publication recovery run retries";
@@ -91,7 +99,8 @@ export function createPublicationRecoveryHandler(
 
     // 1. Completed review tasks of the bridge whose delivery did not settle.
     let board: Board;
-    let candidates: { root: MessageView; active: string }[];
+    let candidates: { root: MessageView; active: string }[] = [];
+    let listed = true;
     try {
       board = await options.publisher();
       const producer = await options.producerActor();
@@ -99,20 +108,32 @@ export function createPublicationRecoveryHandler(
         const { message, replies } = await board.thread(only, { limit: 1 });
         candidates = [{ root: message, active: (replies.at(-1) ?? message).createdAt }];
       } else {
-        const { tasks } = await board.tasks.list({
-          channel: options.channel,
-          state: "completed",
-          label: { kind: "review" },
-          by: producer,
-          latest: true,
-          limit: options.tasksPerRun ?? DEFAULT_TASKS_PER_RUN,
-        });
-        candidates = tasks
-          .filter(({ message }) => {
+        // Every completed review task, oldest first, page by page: an unsettled one is reached
+        // however many tasks were active after it.
+        const pageSize = options.listPageSize ?? DEFAULT_LIST_PAGE_SIZE;
+        let after: string | undefined;
+        listed = false;
+        for (let page = 0; page < MAX_LIST_PAGES; page++) {
+          const { tasks, cursor } = await board.tasks.list({
+            channel: options.channel,
+            state: "completed",
+            label: { kind: "review" },
+            by: producer,
+            limit: pageSize,
+            ...(after === undefined ? {} : { after }),
+          });
+          for (const { message, last } of tasks) {
             const status = message.labels[PUBLICATION_LABEL];
-            return status === undefined || status === "pending";
-          })
-          .map(({ message, last }) => ({ root: message, active: (last ?? message).createdAt }));
+            if (status === undefined || status === "pending") {
+              candidates.push({ root: message, active: (last ?? message).createdAt });
+            }
+          }
+          if (tasks.length < pageSize || !cursor || cursor === after) {
+            listed = true;
+            break;
+          }
+          after = cursor;
+        }
       }
     } catch (error) {
       return finish(503, "failed", {
@@ -120,11 +141,15 @@ export function createPublicationRecoveryHandler(
       });
     }
 
-    // 2. Each one's completion, handed to publication as the watcher would.
+    // 2. Each one's completion, oldest first, handed to publication as the watcher would.
     const tasks: TaskReport[] = [];
+    const perRun = options.tasksPerRun ?? DEFAULT_TASKS_PER_RUN;
     let unreached = 0;
     for (const [index, { root, active }] of candidates.entries()) {
-      if (budgetMs - (performance.now() - started) < lookupMs + TASK_RESERVE_MS) {
+      if (
+        index >= perRun ||
+        budgetMs - (performance.now() - started) < lookupMs + TASK_RESERVE_MS
+      ) {
         unreached = candidates.length - index;
         break;
       }
@@ -133,9 +158,15 @@ export function createPublicationRecoveryHandler(
       log({ event: "publication-recovery.task", runId, run, ...report });
     }
 
-    const failed = unreached > 0 || tasks.some((task) => task.outcome === "error");
+    const failed = !listed || unreached > 0 || tasks.some((task) => task.outcome === "error");
     return finish(failed ? 503 : 200, failed ? "failed" : "recovered", {
-      ...(failed ? { reason: `some tasks were not recovered; ${RETRY}` } : {}),
+      ...(failed
+        ? {
+            reason: listed
+              ? `some tasks were not recovered; ${RETRY}`
+              : `Board listed more completed review tasks than one run reads; ${RETRY}`,
+          }
+        : {}),
       ...(unreached > 0 ? { unreached } : {}),
       tasks,
     });

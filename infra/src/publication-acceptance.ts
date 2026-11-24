@@ -239,7 +239,7 @@ export async function publicationAcceptance(
   const taskId = task?.id as string;
   const result = parseReviewResult(task?.task?.result ?? "");
 
-  // 3. The publisher recorded a published receipt, separate from the completed task: in a
+  // 3. The publisher recorded a published publication record, separate from the completed task: in a
   // recovery run, made by a scheduled recovery run, as only the scheduler could deliver it.
   let published: PublicationRecord | undefined;
   let all: PublicationRecord[] = [];
@@ -252,7 +252,7 @@ export async function publicationAcceptance(
     await sleep(5_000);
   }
   if (
-    !record("publisher recorded a published receipt on Board", published !== undefined, {
+    !record("publisher recorded a published publication record on Board", published !== undefined, {
       statuses: all.map((entry) => ({
         status: entry.status,
         cause: entry.cause,
@@ -280,7 +280,7 @@ export async function publicationAcceptance(
   );
   const request = parseReviewTaskText(root.text);
   record(
-    "receipt names the accepted attempt, report and reviewed head",
+    "publication record names the accepted attempt, report and reviewed head",
     published?.attemptId === result.attemptId &&
       published?.reportSha256 === result.report.sha256 &&
       published?.reviewedHead === request.pullRequest.head.sha,
@@ -368,7 +368,7 @@ export async function publicationAcceptance(
       { inline: comments.length, findings: report.findings.length },
     );
     record(
-      "no credential appears in the review or the receipt",
+      "no credential appears in the review or the publication record",
       !/gh[sopu]_[A-Za-z0-9]{20,}|-----BEGIN/.test(`${body}${JSON.stringify(published)}`),
     );
 
