@@ -368,6 +368,9 @@ export function refund(capture: Capture, amountCents: number, now: Date): Captur
   if (!Number.isInteger(amountCents) || amountCents <= 0) {
     throw new RangeError("refund must be positive integer cents");
   }
+  if (Number.isNaN(now.getTime()) || Number.isNaN(capture.capturedAt.getTime())) {
+    throw new RangeError("refund and capture times must be valid dates");
+  }
 ${
   options.overRefundGuard
     ? `  if (capture.refundedCents + amountCents > capture.amountCents) {

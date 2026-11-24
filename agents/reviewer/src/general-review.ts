@@ -129,6 +129,9 @@ export interface GeneralReviewOptions {
 
 type Pass = "standards" | "spec" | "synthesis";
 
+/** Eve's failure code for a turn that ended without the structured result it was asked for. */
+const SCHEMA_NOT_FULFILLED = "OUTPUT_SCHEMA_NOT_FULFILLED";
+
 /** Which Eve session served which pass of an attempt, so a resumed attempt reattaches each one. */
 function passRecord(root: string) {
   const file = (attemptId: string) => join(root, "attempts", `${attemptId}.passes.json`);
@@ -199,8 +202,14 @@ export function generalReviewAnalysis(options: GeneralReviewOptions): ReviewAnal
     }
     const retrieved = requirements.sources.filter((entry) => entry.status === "retrieved");
 
-    const recorded: Partial<Record<Pass, string>> =
-      (resume && (await passes.load(attemptId))) || {};
+    // Board's record of the attempt's sessions is the authority; the local pass record only says
+    // which pass each of them served.
+    const recorded: Partial<Record<Pass, string>> = {};
+    for (const [pass, sessionId] of Object.entries(
+      (resume && (await passes.load(attemptId))) || {},
+    )) {
+      if (resume?.sessions.includes(sessionId)) recorded[pass as Pass] = sessionId;
+    }
     if (resume && Object.keys(recorded).length === 0) {
       // An attempt from before passes were recorded ran one (Standards) session.
       const [only] = resume.sessions;
@@ -233,6 +242,8 @@ export function generalReviewAnalysis(options: GeneralReviewOptions): ReviewAnal
         throw error;
       });
       if (settled.outcome === "completed") return settled;
+      // The model ended the turn without the structured report: the pass's correction asks for it.
+      if (settled.failure?.code === SCHEMA_NOT_FULFILLED) return settled;
       const ended = `Eve session ${settled.sessionId} ${settled.outcome ?? "ended unsettled"}`;
       if (settled.failure?.category === "auth") {
         throw new ReviewAnalysisError(
@@ -449,6 +460,13 @@ function structured<T>(
   schema: z.ZodType<T>,
   turn: EveTurn,
 ): { success: true; data: T } | { success: false; issue: string } {
+  if (turn.outcome !== "completed") {
+    return {
+      success: false,
+      issue:
+        "the turn ended without returning the structured report: return the complete report as the structured result",
+    };
+  }
   const parsed = schema.safeParse(turn.result ?? jsonIn(turn.reply));
   if (parsed.success) return { success: true, data: parsed.data };
   return {

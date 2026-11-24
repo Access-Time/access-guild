@@ -242,7 +242,11 @@ export function publicPageFetcher(options: PublicPageOptions = {}): PublicPageFe
         const location = header(response.headers, "location");
         if (!location)
           throw new SourceUnavailable(`redirect ${response.status} without a location`);
-        url = new URL(location, url);
+        try {
+          url = new URL(location, url);
+        } catch {
+          throw new SourceUnavailable("redirect to an invalid location");
+        }
         continue;
       }
       if (response.status === 401 || response.status === 403) {

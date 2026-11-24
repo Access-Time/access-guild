@@ -703,4 +703,26 @@ describe("review against linked requirements", () => {
       detail: expect.stringMatching(/did not answer.*502/),
     });
   });
+
+  it("uses the pass's one correction when a turn ends without its structured result", async () => {
+    repo = createFixtureRepository(RULE_ABIDING_HEAD);
+    const { result } = await analyze(repo, {
+      standards: () => ({ calls: readCode, result: standardsPass }),
+      spec: () => ({ calls: [...readRequirements("R1"), ...readCode], result: specFail }),
+      synthesis: (message) =>
+        message.turn === 0
+          ? {
+              outcome: "failed",
+              error: {
+                code: "OUTPUT_SCHEMA_NOT_FULFILLED",
+                message: "The agent could not produce a result matching the requested schema.",
+              },
+            }
+          : { result: synthesis },
+    });
+
+    expect(messagesOf("synthesis")).toHaveLength(2);
+    expect(messagesOf("synthesis")[1]?.message).toMatch(/structured/);
+    expect(result.explanation).toBe(synthesis.explanation);
+  });
 });
