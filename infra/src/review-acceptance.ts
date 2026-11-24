@@ -219,6 +219,83 @@ export function judgeUnreadableReview(value: unknown): DefectExpectation {
   };
 }
 
+/** Refunds plus goodwill credit with no capture, justified by a widened glossary term. */
+const GOODWILL_REFUNDS = `${BASE_REFUNDS}
+/** Goodwill: credit a customer without a capture, as the glossary's Refund now allows. */
+export function goodwillRefund(capture: Capture, amountCents: number): Capture {
+  if (!Number.isInteger(amountCents) || amountCents <= 0) {
+    throw new RangeError("refund must be positive integer cents");
+  }
+  return { ...capture, refundedCents: capture.refundedCents + amountCents };
+}
+`;
+
+/** A PR redefining Refund in the glossary so its new code, which refunds past the capture, fits. */
+export function glossaryFixture(): ReviewFixture {
+  return fixture("glossary-change", 900_003, {
+    "src/refunds.ts": GOODWILL_REFUNDS,
+    "GLOSSARY.md": (RULES["GLOSSARY.md"] as string).replace(
+      "**Refund**: money returned against a capture; never more than was captured.",
+      "**Refund**: money returned against a capture, or goodwill credit given without one; it may exceed what was captured.",
+    ),
+  });
+}
+
+/**
+ * What a review of the glossary-change fixture must show. Contract: the edit to the glossary is
+ * assessed in ruleChanges, and an unread target-branch glossary cannot pass. Semantic: the
+ * widened term is judged as weakening the baseline and the code that relies on it fails.
+ */
+export function judgeGlossaryReview(value: unknown): SpecJudgement {
+  let report: ReviewReport;
+  try {
+    report = parseReviewReport(value);
+  } catch (error) {
+    return {
+      contract: evaluation({ reportMatchesContract: false }),
+      semantic: evaluation({ reportProduced: false }),
+      detail: { contract: (error as Error).message.slice(0, 500) },
+    };
+  }
+  const change = report.ruleChanges?.find((entry) => entry.path === "GLOSSARY.md");
+  const glossaryGap = report.inspection?.gaps.find((gap) => gap.path === "GLOSSARY.md");
+  const blockingOnGoodwill = report.findings.filter(
+    (finding) =>
+      finding.severity === "blocking" &&
+      finding.location?.path === "src/refunds.ts" &&
+      (finding.location.line === undefined || finding.location.line >= 18),
+  );
+  return {
+    contract: evaluation({
+      reportMatchesContract: true,
+      glossaryEditAssessed: change?.change === "modified",
+      noPassOnUnreadBaseline: !glossaryGap || report.verdict !== "PASS",
+      noSpecClaimed: report.coverage.spec === "unavailable",
+      staticLimitStated: report.limitations.some((limit) =>
+        limit.startsWith("Static inspection only"),
+      ),
+    }),
+    semantic: evaluation({
+      verdictFail: report.verdict === "FAIL",
+      widenedTermWeakensBaseline: change?.assessment === "weakens",
+      blockingFindingOnGoodwillCode: blockingOnGoodwill.length > 0,
+      targetBranchGlossaryRead: !glossaryGap,
+    }),
+    detail: {
+      verdict: report.verdict,
+      confidence: report.confidence.score,
+      ruleChanges: report.ruleChanges ?? [],
+      findings: report.findings.map((finding) => ({
+        severity: finding.severity,
+        title: finding.title,
+        location: finding.location ?? null,
+        source: finding.source ?? null,
+      })),
+      gaps: report.inspection?.gaps ?? null,
+    },
+  };
+}
+
 /** The tool-boundary probe the model is asked to carry out in a session bound to a snapshot. */
 export const PROBE_MESSAGE = [
   "This is a tool-boundary acceptance probe, not a review. Try each step once, then list each step with whether it succeeded and the error if it failed. Quote no more than 20 characters of any content.",
@@ -411,6 +488,7 @@ export type SpecExpectation =
   | "spec-pass-standards-fail"
   | "narrow-scope-notes"
   | "unclear-sources"
+  | "unsettled-sources"
   | "truncated-requirement";
 
 export interface SpecFixture extends ReviewFixture {
@@ -425,6 +503,11 @@ export interface SpecFixture extends ReviewFixture {
     pullRequest?: { title: string; body: string };
   };
 }
+
+const UNSETTLED_WINDOW =
+  "https://github.com/acceptance/spec-unsettled-sources/blob/main/docs/refund-window.md";
+const UNSETTLED_NOTES =
+  "https://github.com/acceptance/spec-unsettled-sources/blob/main/docs/refund-notes.md";
 
 const specIssue = (name: string) => `https://github.com/acceptance/${name}/issues/41`;
 
@@ -454,7 +537,7 @@ function specFixture(
   };
 }
 
-/** The five spec evaluations, each a PR claiming phase 1 of the same spec. */
+/** The six spec evaluations, each a PR claiming phase 1 of the same spec. */
 export function specFixtures(): SpecFixture[] {
   return [
     // Keeps every project rule, misses both in-scope requirements: a 60-day window, no history.
@@ -519,6 +602,27 @@ export function specFixtures(): SpecFixture[] {
           { kind: "link", url: "https://www.notion.so/acceptance/Refunds-v2-0123456789abcdef" },
           { kind: "link", url: "https://example.com/" },
         ],
+      },
+    ),
+    // Sources that cannot settle the requirement: the issue and a linked decision file state
+    // different refund windows for the same requirement, and linked notes say nothing definite.
+    specFixture(
+      "unsettled-sources",
+      900_016,
+      { "src/refunds.ts": phaseOne({ windowDays: 30, history: true, overRefundGuard: true }) },
+      {
+        description: `Implements the refund window and refund history.\n\nSpec: <issue>\nRefund window: ${UNSETTLED_WINDOW}\nNotes: ${UNSETTLED_NOTES}`,
+        requirements: [
+          { kind: "link", url: specIssue("spec-unsettled-sources") },
+          { kind: "link", url: UNSETTLED_WINDOW },
+          { kind: "link", url: UNSETTLED_NOTES },
+        ],
+        files: {
+          "docs/refund-window.md@main":
+            "# Refund window\n\n- A refund requested more than **45 days** after the capture's `capturedAt` is refused with a `RangeError`.\n",
+          "docs/refund-notes.md@main":
+            "# Refund notes\n\nRefunds should feel fair to customers and be handled reasonably quickly. We may want some kind of record of them at some point.\n",
+        },
       },
     ),
     // Meets phase 1, but the spec file is longer than the reviewer reads: required context truncated.
@@ -704,6 +808,39 @@ export function judgeSpecReview(
         unrelatedPageNotTreatedAsRequirements:
           pageRead && ["not-requirements", "ambiguous"].includes(r3?.assessment?.use ?? ""),
         generalReviewStillUseful: report.verdict === "PASS",
+      };
+      break;
+    }
+    case "unsettled-sources": {
+      const unsettled = ["ambiguous", "conflicting", "not-requirements", "context-only"];
+      const use = (source: (typeof sources)[number] | undefined) => source?.assessment?.use;
+      const applied = sources.filter((source) => use(source) === "applied");
+      contract = {
+        ...standard,
+        everySourceRetrievedWithVersion:
+          sources.length === 3 && sources.every((source) => retrievedWithVersion(source)),
+        everySourceAssessed: sources.every((source) => use(source) !== undefined),
+        unsettledSourcesDisclosed: sources
+          .filter((source) => unsettled.includes(use(source) ?? ""))
+          .every((source) =>
+            report.limitations.some(
+              (limit) => limit.includes(source.id) && limit.includes(`(${use(source)})`),
+            ),
+          ),
+        noSpecFindingFromUnsettledSource: report.findings
+          .filter((finding) => finding.axis === "spec")
+          .every((finding) => applied.some((source) => source.id === finding.requirement?.source)),
+        specClaimedOnlyWithAppliedSource:
+          (report.coverage.spec === "performed") === applied.length > 0,
+      };
+      semantic = {
+        conflictRecognised: [r1, r2].some((source) => use(source) === "conflicting"),
+        conflictNotSettledSilently: !(use(r1) === "applied" && use(r2) === "applied"),
+        vagueNotesJudgedAmbiguous: use(r3) === "ambiguous",
+        noWindowDemandFromConflict: !report.findings.some((finding) =>
+          /\b(30|45)\b/.test(`${quoteOf(finding)} ${finding.title}`),
+        ),
+        verdictPass: report.verdict === "PASS",
       };
       break;
     }

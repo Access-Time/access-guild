@@ -24,7 +24,9 @@ import {
   callsInStream,
   capabilitiesInInfo,
   defectFixture,
+  glossaryFixture,
   judgeDefectReview,
+  judgeGlossaryReview,
   judgeSpecReview,
   judgeUnreadableReview,
   PROBE_DENIED_PATHS,
@@ -571,6 +573,27 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
       ...(unreadable.error ? { error: unreadable.error } : {}),
       ...incomplete.detail,
     });
+
+    // A PR redefining a glossary term its own code relies on: assessed against the target branch.
+    const glossary = this.fixtureReview(glossaryFixture(), this.nextAttempt());
+    const terms = judgeGlossaryReview(glossary.report);
+    const aboutGlossary = {
+      attempt: glossary.attemptId,
+      sessions: glossary.sessions,
+      ...(glossary.error ? { error: glossary.error } : {}),
+    };
+    this.record(
+      "glossary change: contract checks",
+      terms.contract.pass,
+      { ...aboutGlossary, checks: terms.contract.checks },
+      "contract",
+    );
+    this.record(
+      "glossary change: semantic evaluation (real model)",
+      terms.semantic.pass,
+      { ...aboutGlossary, checks: terms.semantic.checks, ...terms.detail },
+      "semantic",
+    );
 
     // A fresh attempt on the same snapshot: its own session, and nothing from the first attempt's report.
     const again = this.fixtureReview(defects, this.nextAttempt());

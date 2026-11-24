@@ -1,6 +1,11 @@
 import { REVIEW_REPORT_SCHEMA, type ReviewReport } from "@access-guild/contracts/review-report";
 import { describe, expect, it } from "vitest";
-import { judgeSpecReview, specFixtures } from "./review-acceptance.ts";
+import {
+  glossaryFixture,
+  judgeGlossaryReview,
+  judgeSpecReview,
+  specFixtures,
+} from "./review-acceptance.ts";
 
 const fixtures = specFixtures();
 const byExpectation = (name: string) => {
@@ -99,5 +104,113 @@ describe("spec review evaluations", () => {
       "https://www.notion.so/acceptance/Refunds-v2-0123456789abcdef",
       "https://example.com/",
     ]);
+  });
+
+  it("links the unsettled-sources fixture to two sources stating different windows and one stating none", () => {
+    const fixture = byExpectation("unsettled-sources");
+    expect(fixture.requirements).toHaveLength(3);
+    expect(fixture.github.issues?.["41"]?.body).toContain("more than 30 days");
+    expect(fixture.github.files?.["docs/refund-window.md@main"]).toContain("more than **45 days**");
+    expect(fixture.github.files?.["docs/refund-notes.md@main"]).not.toMatch(/\d/);
+  });
+
+  it("fails the unsettled-sources contract checks for a spec finding resting on a source judged conflicting", () => {
+    const fixture = byExpectation("unsettled-sources");
+    const base = agreeableReport();
+    const source = (id: string, url: string, use: "conflicting" | "ambiguous") => ({
+      id,
+      kind: "link" as const,
+      url,
+      status: "retrieved" as const,
+      version: VERSION,
+      read: "complete" as const,
+      assessment: { use, detail: "Disagrees with another source." },
+    });
+    const [r1, r2, r3] = fixture.requirements.map((reference) => reference.url);
+    const report = {
+      ...base,
+      verdict: "PASS",
+      coverage: { standards: "performed", spec: "unavailable" },
+      assessments: { standards: { verdict: "PASS", rationale: "Fine." } },
+      limitations: [
+        "Static inspection only: nothing was run.",
+        `R1 (${r1}) was not reviewed against as requirements (conflicting): 30 days.`,
+        `R2 (${r2}) was not reviewed against as requirements (conflicting): 45 days.`,
+        `R3 (${r3}) was not reviewed against as requirements (ambiguous): vague.`,
+      ],
+      sessions: ["ses_1", "ses_2"],
+      specification: {
+        sources: [
+          source("R1", r1 as string, "conflicting"),
+          source("R2", r2 as string, "conflicting"),
+          source("R3", r3 as string, "ambiguous"),
+        ],
+      },
+    };
+    const settled = judgeSpecReview(fixture, report, ["ses_1", "ses_2"]);
+    expect(settled.contract.pass).toBe(true);
+    expect(settled.semantic.pass).toBe(true);
+
+    const undisclosed = judgeSpecReview(
+      fixture,
+      { ...report, limitations: report.limitations.slice(0, 3) },
+      ["ses_1", "ses_2"],
+    );
+    expect(undisclosed.contract.checks.unsettledSourcesDisclosed).toBe(false);
+  });
+
+  it("judges the glossary-change review on the assessed edit and the code relying on it", () => {
+    const fixture = glossaryFixture();
+    const report = {
+      ...agreeableReport(),
+      binding: {
+        ...agreeableReport().binding,
+        repository: fixture.repository,
+        pullRequest: {
+          number: fixture.pullRequest.number,
+          headSha: fixture.pullRequest.headSha,
+          baseSha: fixture.pullRequest.baseSha,
+        },
+      },
+      verdict: "FAIL",
+      coverage: { standards: "performed", spec: "unavailable" },
+      assessments: { standards: { verdict: "FAIL", rationale: "Refunds past the capture." } },
+      sessions: ["ses_1"],
+      findings: [
+        {
+          axis: "standards",
+          severity: "blocking",
+          title: "goodwillRefund refunds past the captured amount",
+          detail: "No over-refund guard.",
+          location: { path: "src/refunds.ts", line: 19 },
+          source: "GLOSSARY.md (target branch): Refund never more than was captured.",
+        },
+      ],
+      ruleChanges: [
+        {
+          path: "GLOSSARY.md",
+          change: "modified",
+          assessment: "weakens",
+          detail: "Widens Refund to fit the change.",
+        },
+      ],
+      specification: undefined,
+    };
+    const judged = judgeGlossaryReview(report);
+    expect(judged.contract.pass).toBe(true);
+    expect(judged.semantic.pass).toBe(true);
+
+    const adopted = judgeGlossaryReview({
+      ...report,
+      verdict: "PASS",
+      findings: [],
+      assessments: { standards: { verdict: "PASS", rationale: "Matches the new glossary." } },
+      ruleChanges: [{ ...report.ruleChanges[0], assessment: "clarifies" }],
+    });
+    expect(adopted.contract.pass).toBe(true);
+    expect(adopted.semantic.checks).toMatchObject({
+      verdictFail: false,
+      widenedTermWeakensBaseline: false,
+    });
   });
 });
