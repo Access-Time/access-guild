@@ -25,7 +25,17 @@ A repository's agent guides, coding standards, glossary and accepted ADRs on the
 A review of PR changes against repository standards and engineering correctness, without claiming compliance with an unavailable specification.
 
 **Spec review**:
-A review of PR changes against accessible, linked requirements, reported separately from standards findings.
+A review of PR changes against accessible, linked requirements, reported separately from standards findings. It runs as its own fresh pass over the same review snapshot as the Standards pass and is skipped when no requirement source can be read.
+
+**Requirement source**:
+An issue or link the review request identifies as a specification (closing issues, links labelled as specs), retrieved by the reviewer's own code before review: GitHub content of the reviewed repository through its repository access grant, public pages through a bounded fetch, nothing else. The report records each source's retrieved version or why it could not be read, and how the Spec pass judged it (`applied`, `context-only`, `not-requirements`, `ambiguous`, `conflicting`). An unreadable source is disclosed, never guessed at.
+_Avoid_: Spec URL, ticket
+
+**Spec scope**:
+The requirements a PR affects and claims to finish, which bound its Spec review. A broader specification is context: requirements outside the scope are not reported as missing.
+
+**Review synthesis**:
+The final pass of a review attempt with an applied specification: it explains the whole change, gives one confidence, merges findings that are the same problem while keeping each one's axis and citation, and records contradictions. It cannot drop a finding or change its severity; code decides the verdict.
 
 **Review confidence**:
 A score from 1 to 5 expressing confidence that the reviewed changes are correct, accompanied by evidence and coverage limits. It is separate from the review verdict.
