@@ -24,6 +24,7 @@ import {
   listSessions,
   showSessions,
 } from "./evidence.ts";
+import { publicationAcceptance } from "./publication-acceptance.ts";
 import {
   BOARD_TOKEN_FILE,
   BRIDGE_KEY_FILE,
@@ -113,7 +114,19 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  fresh Eve session and completed with an accepted report. Each trusted task
                  reviews a synthetic fixture PR the run stages in the reviewer (no bridge
                  needed), with real analysis; --wait defaults to 600. Needs BOARD_TRUSTED_PRODUCER
-                 to be your own \`<principal>+<profile>\` actor for the run (see README).`;
+                 to be your own \`<principal>+<profile>\` actor for the run (see README).
+  publication-verify --url https://<bridge production domain> --repo OWNER/NAME --pr N
+                --producer PRINCIPAL --reviewer-actor ACTOR [--channel NAME] [--board-name NAME]
+                [--team SLUG] [--wait SECONDS] [--denied-wait SECONDS]
+                [--github-token-file PATH] [--evidence DIR]
+                 Hosted acceptance of review publication with your Vercel login, the deployed
+                 bridge and the running reviewer: the publication watcher registered through the
+                 bridge's Board route, the PR's current-head task completed by the reviewer and
+                 published as one COMMENT review on the reviewed commit (marker, verdict,
+                 confidence, spec coverage, inline comments only on the report's locations), a
+                 published receipt on the still-completed task, and a forged completion (made as
+                 you) and a forged wake-up publishing nothing. --github-token-file is a read-only
+                 token for a private repository; it is never printed.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -276,6 +289,9 @@ async function main(argv: string[]): Promise<number> {
       idle: { type: "string" },
       rotate: { type: "boolean", default: false },
       "repository-access": { type: "boolean", default: false },
+      "reviewer-actor": { type: "string" },
+      "denied-wait": { type: "string" },
+      "github-token-file": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -589,6 +605,44 @@ async function main(argv: string[]): Promise<number> {
         waitSeconds: values.wait ? Number(values.wait) : 600,
         ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
       }))
+        ? 0
+        : 1;
+    }
+    case "publication-verify": {
+      const need = (name: "url" | "repo" | "pr" | "producer" | "reviewer-actor") => {
+        const value = values[name];
+        if (!value) {
+          throw new Error(`publication-verify needs --${name}; see \`pnpm factory --help\`.`);
+        }
+        return value;
+      };
+      const number = (value: string, flag: string): number => {
+        if (!/^[1-9]\d*$/.test(value)) throw new Error(`--${flag} must be a positive number.`);
+        return Number(value);
+      };
+      const team = board({
+        ...(values.team ? { team: values.team } : {}),
+        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
+      });
+      return (await publicationAcceptance(
+        {
+          url: need("url"),
+          repository: need("repo"),
+          pr: number(need("pr"), "pr"),
+          channel: values.channel ?? "review",
+          producer: need("producer"),
+          reviewerActor: need("reviewer-actor"),
+          waitSeconds: values.wait ? number(values.wait, "wait") : 900,
+          deniedWaitSeconds: values["denied-wait"]
+            ? number(values["denied-wait"], "denied-wait")
+            : 60,
+          ...(values["github-token-file"]
+            ? { githubToken: secretFile(values["github-token-file"], "GitHub read token") }
+            : {}),
+          ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+        },
+        { board: team },
+      ))
         ? 0
         : 1;
     }

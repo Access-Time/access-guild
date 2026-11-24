@@ -44,6 +44,12 @@ export interface BridgeConfig {
    * (`REVIEWER_ACCESS_KEY`). Without it the repository-access route refuses every request.
    */
   reviewerAccessKey?: string | undefined;
+  /**
+   * The Board actor of the authorized reviewer (`BOARD_REVIEWER_ACTOR`, e.g.
+   * `vercel:user:<id>+reviewer`): only a review task this actor completed, naming a report it
+   * stored, is published. Without it publication refuses every result.
+   */
+  reviewerActor?: string | undefined;
 }
 
 export class BridgeConfigError extends Error {}

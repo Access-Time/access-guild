@@ -96,7 +96,10 @@ The Board principal of the GitHub bridge's production deployment, the only produ
 _Avoid_: GitHub user, bot label
 
 **Publication status**:
-The downstream delivery state of an accepted review result, such as pending, published or failed. It is separate from review-task completion and the report's code verdict.
+The downstream delivery state of an accepted review result: `pending` (about to write to GitHub), `published` (GitHub confirmed the review's id and URL), `withheld` (the result is no authority to publish, or no longer the PR's current review) or `failed` (delivery could not proceed, with its cause). The bridge's publisher records it on the review task as a publication record and a `publication` label. It is separate from review-task completion and the report's code verdict.
+
+**Publication marker**:
+The identity of one accepted result's GitHub review (task, attempt and report digest), hidden in the review body, by which the bridge finds a review it already published instead of posting another. A new review task has a new marker, so a fresh attempt at the same head is a new review, not a duplicate.
 
 **Integration**:
 Platform-specific capabilities that connect an external service to factory inputs and outputs. GitHub is the initial integration; others can be added independently.

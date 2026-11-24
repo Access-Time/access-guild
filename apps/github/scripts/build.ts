@@ -9,6 +9,8 @@ const APP = resolve(import.meta.dirname, "..");
 export const WEBHOOK_ROUTE = "api/github/webhook";
 /** Route the reviewer asks for read-only repository access for a review task it holds. */
 export const REPOSITORY_ACCESS_ROUTE = "api/github/repository-access";
+/** The deployment's Board route: Vercel's Board API wakes the publication watcher below it. */
+export const BOARD_ROUTE = "api/board";
 
 const FUNCTIONS = [
   // Webhook admission answers within GitHub's 10 s deadline; 15 s leaves room past its budget.
@@ -17,12 +19,14 @@ const FUNCTIONS = [
   { route: RECONCILE_ROUTE, entry: "src/vercel-reconcile.ts", maxDuration: 60 },
   // One Board read and two GitHub calls within an 8 s budget.
   { route: REPOSITORY_ACCESS_ROUTE, entry: "src/vercel-repository-access.ts", maxDuration: 15 },
+  // A wake-up runs the publication watcher: Board and GitHub reads, one review, Board records.
+  { route: BOARD_ROUTE, entry: "src/vercel-board-route.ts", maxDuration: 60 },
 ];
 
 /**
  * Writes the bridge as a Vercel Build Output API v3 tree: one Node.js function per route,
  * bundled so the deployment does not depend on how Vercel compiles workspace TypeScript, and
- * the reconciliation cron. Request helpers stay off so the webhook receives the raw body bytes
+ * the reconciliation cron, and the route that sends Board's paths to the Board function. Request helpers stay off so the webhook receives the raw body bytes
  * GitHub signed.
  */
 export async function buildOutput(outputDir = join(APP, ".vercel/output")): Promise<string> {
@@ -62,7 +66,16 @@ export async function buildOutput(outputDir = join(APP, ".vercel/output")): Prom
   writeFileSync(
     join(outputDir, "config.json"),
     `${JSON.stringify(
-      { version: 3, crons: [{ path: RECONCILE_CRON.path, schedule: RECONCILE_CRON.schedule }] },
+      {
+        version: 3,
+        // Board wakes and registers the watcher at `/api/board/wake` and `/api/board/watchers`:
+        // paths below the Board function, which serves them under its `basePath`.
+        routes: [
+          { handle: "filesystem" },
+          { src: `^/${BOARD_ROUTE}/(.*)$`, dest: `/${BOARD_ROUTE}` },
+        ],
+        crons: [{ path: RECONCILE_CRON.path, schedule: RECONCILE_CRON.schedule }],
+      },
       null,
       2,
     )}\n`,

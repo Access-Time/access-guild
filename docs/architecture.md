@@ -1,18 +1,19 @@
 # Architecture
 
-Status: factory foundation, GitHub review intake (signed PR events and scheduled reconciliation become Board review tasks) Board task execution (the reviewer claims review tasks, accepts a validated report on Board and completes them within an execution budget, stopping stale owners) the general review (real Eve analysis of the pinned PR snapshot against the project's own rules, over read-only repository tools) and the review against linked requirements (an independent Spec pass and a synthesis over the same snapshot). Agreed design is summarized here; the glossary defines terms.
+Status: factory foundation, GitHub review intake (signed PR events and scheduled reconciliation become Board review tasks) Board task execution (the reviewer claims review tasks, accepts a validated report on Board and completes them within an execution budget, stopping stale owners) the general review (real Eve analysis of the pinned PR snapshot against the project's own rules, over read-only repository tools) the review against linked requirements (an independent Spec pass and a synthesis over the same snapshot) and GitHub review publication (a hosted Board watcher wakes the bridge for an accepted completed result, which it publishes as one COMMENT review and records on the task; hosted acceptance pending, recovery of interrupted delivery not yet present). Agreed design is summarized here; the glossary defines terms.
 
 ```text
                  Vercel (public HTTPS)                    Docker host (private)
 GitHub ──webhook──▶ apps/github bridge ──▶ Board ◀──outbound── reviewer (Eve) ──▶ proxy ──▶ provider
-   ▲                (separate deployment)  (tasks)             127.0.0.1:3002     internal   (GPT Sol)
-   └─ open PRs read by bridge reconciliation ◀── Vercel cron (every 5 min) or operator
+   ▲  ▲             (separate deployment)  (tasks)             127.0.0.1:3002     internal   (GPT Sol)
+   │  └─ open PRs read by bridge reconciliation ◀── Vercel cron (every 5 min) or operator
+   └──── COMMENT review ◀── bridge publication ◀── Board watcher wake-up (accepted completion)
 ```
 
 ## Deployment boundaries
 
 - **Self-hosted runtime (root `compose.yaml`)**: upstream CLIProxyAPI and the reviewer Eve agent. Started with `pnpm factory up` after credential bootstrap; plain `docker compose up` would skip the factory's env-override and ownership checks. No inbound public endpoint, tunnel or worker callback: agents reach Board and GitHub outbound only.
-- **GitHub bridge (`apps/github`, Vercel)**: deployed independently from this monorepo as its own Vercel project. It verifies signed GitHub webhooks and admits review tasks to Board, and reconciles enabled repositories' open PRs on a schedule to recover missed deliveries (see [GitHub bridge](#github-bridge)); publishing accepted results arrives with the publication slice. It is not in Compose and never needs network access to Docker services.
+- **GitHub bridge (`apps/github`, Vercel)**: deployed independently from this monorepo as its own Vercel project. It verifies signed GitHub webhooks and admits review tasks to Board, and reconciles enabled repositories' open PRs on a schedule to recover missed deliveries (see [GitHub bridge](#github-bridge)); it also [publishes](#publication) accepted results when a hosted Board watcher wakes it. It is not in Compose and never needs network access to Docker services.
 - **Board (Vercel)**: authoritative task, claim and result store. Not self-hosted.
 
 ## Self-hosted runtime
@@ -125,7 +126,7 @@ Pending, needing the operator: hosted requirement retrieval through the deployed
 
 ## GitHub bridge
 
-`apps/github` is three Vercel Node.js functions: `POST /api/github/webhook` (`src/webhook.ts`), the GitHub App's webhook URL, [reconciliation](#reconciliation) at `/api/github/reconcile` and the reviewer's [repository access](#repository-access) at `/api/github/repository-access`. Both admit through one path (`src/admission.ts`). Per delivery, within an 8 s budget below GitHub's 10 s deadline:
+`apps/github` is four Vercel Node.js functions, the fourth being its Board route for [publication](#publication) (`/api/board/*`): `POST /api/github/webhook` (`src/webhook.ts`), the GitHub App's webhook URL, [reconciliation](#reconciliation) at `/api/github/reconcile` and the reviewer's [repository access](#repository-access) at `/api/github/repository-access`. Both admit through one path (`src/admission.ts`). Per delivery, within an 8 s budget below GitHub's 10 s deadline:
 
 1. Reads the body as bytes and checks `X-Hub-Signature-256` (HMAC-SHA256 of those exact bytes, constant-time) before parsing anything. Missing, malformed or mismatched signatures answer 401.
 2. Handles `pull_request` `opened`, `reopened`, `ready_for_review` and `synchronize` (new commits) alike, each only prompting a read of current PR state, and `issue_comment` `created` carrying a [manual review command](#manual-re-review). Ping answers 200; other events, such as published reviews and review comments, and other actions, including `edited` and `converted_to_draft`, are ignored with 200. Missed deliveries are recovered by [reconciliation](#reconciliation).
@@ -205,7 +206,69 @@ The App private key, webhook secret and reviewer access key exist only as sensit
 
 ### Deployment shape
 
-`pnpm --filter @access-guild/github build` bundles each function with esbuild into a Build Output API v3 tree (`apps/github/.vercel/output`, gitignored) with request helpers off, so Vercel hands the webhook the raw body: `functions/api/github/webhook.func` (`maxDuration` 15 s) and `functions/api/github/reconcile.func` (60 s), plus the reconciliation cron in `config.json`. Vercel's static build detects that tree after the build command. Settings: [README](../README.md#deploy-the-github-bridge).
+`pnpm --filter @access-guild/github build` bundles each function with esbuild into a Build Output API v3 tree (`apps/github/.vercel/output`, gitignored) with request helpers off, so Vercel hands the webhook the raw body: `functions/api/github/webhook.func` (`maxDuration` 15 s) and `functions/api/github/reconcile.func` (60 s), `functions/api/github/repository-access.func` (15 s) and `functions/api/board.func` (60 s), plus the route sending `/api/board/*` to the Board function and the reconciliation cron in `config.json`. Vercel's static build detects that tree after the build command. Settings: [README](../README.md#deploy-the-github-bridge).
+
+### Publication
+
+A review task's completion does not wait for GitHub. The reviewer accepts its report on Board and completes the task. The bridge publishes later, whether or not the reviewer still runs (`src/publication.ts`).
+
+**Wake-up.** The bridge's Board function (`src/vercel-board-route.ts`, mounted at `/api/board` with `basePath`; the build routes `/api/board/*` to it) declares one watcher, `github-publisher`, which tails `<BOARD_REVIEW_CHANNEL> --label kind=review`. On Vercel the deployment registers the watcher with Vercel's Board API under its own OIDC token, on its first request. The operator sends `POST /api/board/watchers` once after deploying. Board then wakes the production deployment at `/api/board/wake` through Deployment Protection when an event matches. A wake-up carries nothing: the deployment pulls what matched with its own credentials, runs the watcher and acks. A forged wake-up costs one pull that finds nothing. Only `task.completed` events start a publication. Replies, labels, claims and all other events are ignored, and a watcher's own writes never wake it. No webhook request or reviewer connection waits on publication. There is no result-submission API and no callback into Docker.
+
+**Authority.** The event names the task, the completion's epoch, its result and the actor whose claim completed it, as Board's log recorded them. The publisher then reads Board itself. It publishes only when all of these hold. It needs no live reviewer claim, because completion under a valid claim is what accepted the report.
+
+- The task is a thread root in the review channel, written on Board (not imported by sync), labelled `kind=review`, made by the bridge producer actor, and completed with exactly that epoch and result. Otherwise it is ignored and nothing is written: the task is not the bridge's to answer.
+- The completing actor is `BOARD_REVIEWER_ACTOR`, the authorized reviewer. A Board profile, label or display name proves nothing.
+- The task carries a valid review request for a repository still in `GITHUB_ALLOWED_REPOSITORIES`.
+- The result is an `access-guild.review-result/v1` that names a reply in this task's thread. That reviewer wrote the reply, it carries the named attachment, the bytes match the recorded SHA-256 and they satisfy the report contract.
+- The report is bound to exactly this task, the result's attempt and verdict, the request id, repository, PR, head and base, and the task's `head` label.
+- The task has no `superseded-by` label. GitHub, read with a fresh installation token, still reports the PR open, targeting the repository, at the reviewed head (the label can lag a push).
+
+A completed task that fails any of these is _withheld_: the publisher writes a publication record with the cause (`authority`, `report` or `stale`) and the reason, and nothing reaches GitHub. Failed or blocked tasks, including `review-incomplete` evidence, are never completed, so they never publish.
+
+**Review.** One COMMENT review (never APPROVE or REQUEST_CHANGES) on the reviewed commit (`commit_id`). Its body starts with a hidden marker. It then gives:
+
+- the assessment, stated as the agent's assessment and not an approval, change request, merge decision or sign-off (INCOMPLETE says it is not a full review);
+- the reviewed head and base, the task and the attempt;
+- the confidence with its rationale, and the explanation;
+- a Standards section and a Spec section, each with its axis result (a missing spec is stated as a general review that claims no requirements compliance), and every finding;
+- the evidence and limits: inspection and its gaps, rule-change assessments, CI evidence attributed to CI, requirement sources, contradictions and limitations.
+
+A finding becomes an inline comment only when its line, or its whole range, lies on head-side lines of one hunk of the PR's diff as GitHub lists it (`GET /pulls/{n}/files`). Any other finding stays in the summary with the reason: no line, a file outside the diff or without a patch, a line off the diff, or a range across hunks. No finding is moved to another line or dropped. If GitHub still refuses the placement (422), the review is posted once more with every finding in the summary. The body is cut to GitHub's limit with a pointer to the Board task.
+
+**Publication status.** The publisher records each outcome as a reply in the task's thread. The reply ends with one fenced `review-publication` block (`access-guild.review-publication/v1`, `src/publication-record.ts`). The task's `publication` label carries the latest status:
+
+- `pending`: right before the GitHub write;
+- `published`: with GitHub's confirmed review id, URL and commit (read back after the write), and the inline and summary-only counts;
+- `withheld` or `failed`: with `cause` and `reason`. `permission` means the installation lacks **Pull requests: Read and write** or access, `config` a missing setting such as `BOARD_REVIEWER_ACTOR`, `github` a review GitHub refused.
+
+Records carry the task, completion epoch, attempt, request id, report digest, marker, repository, PR and reviewed head. They are written as `<bridge principal>+github-publisher`, with ids derived from task, epoch and status, so a retried run does not post twice. Only that actor's records count. The task stays completed with its result in every case. The code verdict (a FAIL is published normally) and the publication status are separate.
+
+**Duplicates.** The marker `access-guild:review-publication task=<task> attempt=<attempt> report=<sha256>` identifies one accepted result. Before it writes, the publisher skips a completion it already recorded as published, withheld or failed. It also looks on the PR for a review by the App's own bot account (`<slug>[bot]` from `GET /app`, which no person can hold) that carries the marker, and reuses that review instead of posting. A write that got no answer is looked up the same way before the error goes back to the watcher's retry. A new task (an authorized manual re-review, a new head) has its own marker, so its review stays distinct even at the same head. Board, GitHub and the publication record are separate writes: nothing makes them one transaction or exactly once. Scheduled recovery of `pending` and `failed` publications and of missed wake-ups is not present yet.
+
+**Permissions.** For each run, publication mints an installation token for the one repository with only `pull_requests: write`. It uses the token to read the PR, its files and its reviews and to create the review. It never asks for contents, checks, statuses or issues writes, and it never approves, merges or deploys. The reviewer's repository-access grant stays read-only even when the installation accepted pull request write.
+
+### Publication acceptance status
+
+Automated tests (`publication.test.ts`) run the publication watcher on Board's local backend against the GitHub double. They cover:
+
+- a FAIL report published as one COMMENT review on the reviewed commit, with an inline finding, a summary-only finding and a `published` record carrying GitHub's id and URL;
+- a range inside one hunk placed inline, and in the summary with reasons: a range across hunks, a line off the diff, a binary file, an unchanged file and a whole-file finding;
+- a passing general review that discloses the unavailable spec, an INCOMPLETE report shown as not a full review, and separate Standards and Spec results with requirement citations;
+- denial, with nothing on GitHub: a completion by another actor, a task another producer made (nothing written), progress replies, forged records and labels on a failed task, a result naming another actor's stored report, a digest mismatch, a contract-invalid report, reports bound to another head or task, and a result that is not a review result;
+- withholding for a moved head and for a superseded task, and a second task at the same head published distinctly;
+- failed delivery for an installation without pull request write and for a missing `BOARD_REVIEWER_ACTOR`;
+- a token that carries only `pull_requests: write`, and no token in the review or the records;
+- the 422 fallback; a lost answer after GitHub created the review, recovered by marker without a second review; a person's review that quotes the exact marker, not taken as the publication; a repeated completion that posts nothing more.
+
+The deployment rehearsal builds the Board function and its route and runs it as a tail of a local Board (`BOARD_URL`). `publication-acceptance.test.ts` runs `publication-verify` against that rehearsal. They do not prove hosted behavior.
+
+Pending, needing the operator (`pnpm factory publication-verify`, see [README](../README.md#hosted-publication-acceptance)):
+
+- the watcher registered by the deployment's OIDC token with Vercel's Board API, and Board waking `/api/board/wake` on the production domain through Deployment Protection (on Vercel it is unverified that the Build Output API route hands `/api/board/*` to the Board function with its original path);
+- `task.completed` events matched by the `<channel> --label kind=review` tail on the hosted board, the completing actor as Vercel's board reports it for the reviewer's credential, and attachment downloads by the bridge principal;
+- **Pull requests: Read and write** on the real installation, a real COMMENT review with inline comments on a controlled repository, and the `<slug>[bot]` author of its reviews;
+- a forged completion and a forged wake-up that publish nothing on the hosted board;
+- the full deployed journey from a signed PR event through real Eve analysis to the published review, and recovery of interrupted delivery (later slices of the publication spec).
 
 ### Hosted acceptance status
 
@@ -225,4 +288,4 @@ Not yet run. Automated tests cover the webhook and reconciliation routes at thei
 
 ## Not yet present
 
-The GitHub integration package (`packages/github`) arrives when publication gives the platform code a second consumer. Future agent roles and integrations are added as sibling packages when needed.
+The GitHub integration package (`packages/github`) arrives when GitHub platform code gets a consumer outside the bridge; publication lives in the bridge, so it has none yet. Recovery of interrupted GitHub delivery (scheduled reconciliation of pending and failed publications, missed wake-ups) is the next publication slice. Future agent roles and integrations are added as sibling packages when needed.
