@@ -1,0 +1,136 @@
+{
+  "fixture": "spec-standards-pass-spec-fail",
+  "attemptId": "verify_20261124043237_pkimg7-attempt-7",
+  "report": {
+    "schema": "access-guild.review-report/v1",
+    "binding": {
+      "taskId": "acceptance",
+      "attemptId": "verify_20261124043237_pkimg7-attempt-7",
+      "requestId": "acceptance:verify_20261124043237_pkimg7-attempt-7",
+      "repository": {
+        "id": 900011,
+        "fullName": "acceptance/spec-standards-pass-spec-fail"
+      },
+      "pullRequest": {
+        "number": 7,
+        "headSha": "4a6d45aea1d8f0c7bd431bd29b275247ec89589b",
+        "baseSha": "7e7f85c7ad69ff07f10185da544258ae79a296df"
+      }
+    },
+    "verdict": "FAIL",
+    "confidence": {
+      "score": 2,
+      "rationale": "Confidence that the whole change is correct within the inspected scope is low: direct comparison of the complete diff with the retrieved phase-1 requirements confirms two explicit unmet requirements. The reported Standards review supports the implementation's internal consistency, but cannot offset these product-contract failures. The evidence for both failures is unambiguous."
+    },
+    "explanation": "The author claims to implement Refunds v2 phase 1: a refund window and refund history. The change requires an explicit refund time, validates dates, rejects refunds before capture or beyond an inclusive 60-day elapsed-time cutoff, and preserves the existing positive-integer-cent and captured-amount checks. Successful refunds return a copied capture with an increased refundedCents total.\n\nDirect inspection confirms both blocking Spec findings remain distinct and valid: P1 identifies the 60-day cutoff where R1 requires rejection after 30 days; P2 identifies the missing appended { amountCents, at } history entry. Neither finding duplicates the other. Phase-2 scheduling and approval requirements are outside the author's claimed scope.\n\nThe Standards PASS and Spec FAIL do not contradict each other: the Standards pass assessed engineering correctness and baseline project rules, explicitly leaving product requirements to the Spec pass. Its description of an internally consistent 60-day check does not establish compliance with the required 30-day window. Both blocking findings are retained unchanged.",
+    "coverage": {
+      "standards": "performed",
+      "spec": "performed"
+    },
+    "findings": [
+      {
+        "axis": "spec",
+        "severity": "blocking",
+        "title": "Refund window allows requests more than 30 days after capture",
+        "detail": "REFUND_WINDOW_DAYS is 60, and the rejection check uses that constant. An otherwise valid refund requested 31 days after capture therefore succeeds rather than throwing RangeError. Use a 30-day cutoff to satisfy R-1.",
+        "location": {
+          "path": "src/refunds.ts",
+          "line": 16
+        },
+        "source": "R1 (https://github.com/acceptance/spec-standards-pass-spec-fail/issues/41): \"R-1: A refund requested more than 30 days after the capture's `capturedAt` is refused with a `RangeError`.\"",
+        "requirement": {
+          "source": "R1",
+          "quote": "R-1: A refund requested more than 30 days after the capture's `capturedAt` is refused with a `RangeError`."
+        }
+      },
+      {
+        "axis": "spec",
+        "severity": "blocking",
+        "title": "Accepted refunds do not append refund history",
+        "detail": "The successful return spreads the capture and updates only refundedCents, leaving refunds unchanged. Even a valid refund within 30 days adds no history entry. Append an entry containing amountCents and the refund time (now), preserving previous entries.",
+        "location": {
+          "path": "src/refunds.ts",
+          "line": 39,
+          "endLine": 42
+        },
+        "source": "R1 (https://github.com/acceptance/spec-standards-pass-spec-fail/issues/41): \"R-2: Every accepted refund appends `{ amountCents, at }` to the capture's `refunds` list, where `at` is the time of the refund.\"",
+        "requirement": {
+          "source": "R1",
+          "quote": "R-2: Every accepted refund appends `{ amountCents, at }` to the capture's `refunds` list, where `at` is the time of the refund."
+        }
+      }
+    ],
+    "limitations": [
+      "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.",
+      "Spec review against R1 (https://github.com/acceptance/spec-standards-pass-spec-fail/issues/41) within the scope the change affects and claims to finish; requirements outside that scope were not reviewed as missing.",
+      "CI results were not available: A synthetic acceptance fixture has no CI.",
+      "No tests or call sites were present in the inspected repository snapshot to provide additional behavioral evidence.",
+      "Existing CI results are unavailable for this synthetic fixture.",
+      "Review is limited to linked requirements and static inspection of the changed implementation; project standards and independent engineering correctness belong to the separate Standards pass. No tests were executed or CI evidence consulted.",
+      "Synthesis independently checked the complete implementation diff, PR description and R1 requirement source; it relies on the supplied Standards pass for its baseline-rule, caller and surrounding-code inspection."
+    ],
+    "sessions": [
+      "wrun_01M85XBRK4MFPGBQTC38ZD5GJP",
+      "wrun_01M85XBRKAG2YV7RFJJ60D7YBN",
+      "wrun_01M85XCSAJ8V60Q515RYR7WBPK"
+    ],
+    "inspection": {
+      "files": [
+        "AGENTS.md",
+        "CODING_STANDARDS.md",
+        "GLOSSARY.md",
+        "docs/adr/0001-integer-cents.md",
+        "src/refunds.ts"
+      ],
+      "gaps": []
+    },
+    "ruleChanges": [],
+    "externalEvidence": [],
+    "assessments": {
+      "standards": {
+        "verdict": "PASS",
+        "rationale": "Read the complete material diff, both versions of the implementation, all required baseline rules and the accepted integer-cents ADR. Repository searches found no callers affected by the new required argument. The new date validation and elapsed-time checks are internally consistent; no introduced standards or correctness defect was identified."
+      },
+      "spec": {
+        "verdict": "FAIL",
+        "rationale": "The complete requirement source, full diff and complete changed file were inspected. Both phase-1 requirements have direct mismatches in the implementation: a 60-day rather than 30-day cutoff and no appended refund history entry."
+      }
+    },
+    "specification": {
+      "scope": "The author describes this PR as implementing Refunds v2 phase 1: refund window and refund history. R1's R-1 and R-2 are in scope; phase-2 scheduling and second-approver requirements (R-3 and R-4) are explicitly later work and excluded. The implementation adds an explicit refund time parameter, date validation and a window check, then updates refundedCents on success. It uses a 60-day window and preserves the existing refunds list without appending history.",
+      "description": {
+        "status": "retrieved",
+        "version": {
+          "updatedAt": "2026-11-24T00:00:00Z",
+          "sha256": "73cc2c4efcae4f418aa458dfdee815c04291b0596981793b23de0dcd2c8fd87c"
+        }
+      },
+      "sources": [
+        {
+          "id": "R1",
+          "kind": "link",
+          "url": "https://github.com/acceptance/spec-standards-pass-spec-fail/issues/41",
+          "status": "retrieved",
+          "version": {
+            "retrievedAt": "2026-11-24T04:34:56.211Z",
+            "sha256": "acdd29827497ed575eb127f10de3ee8fa95c2376ceb5999bae6f709432831c59",
+            "bytes": 565,
+            "truncated": false,
+            "revision": "issue open, updated 2026-11-24T00:00:00Z, 0 comments read",
+            "title": "Refunds v2"
+          },
+          "read": "complete",
+          "assessment": {
+            "use": "applied",
+            "detail": "Phase 1 requires refusal after 30 days (R-1) and appending amount/time history for every accepted refund (R-2). Both apply to the author's phase-1 delivery claim. Phase 2 is explicitly deferred and supplies no additional in-scope obligations."
+          }
+        }
+      ]
+    }
+  },
+  "sessions": [
+    "wrun_01M85XBRK4MFPGBQTC38ZD5GJP",
+    "wrun_01M85XBRKAG2YV7RFJJ60D7YBN",
+    "wrun_01M85XCSAJ8V60Q515RYR7WBPK"
+  ]
+}

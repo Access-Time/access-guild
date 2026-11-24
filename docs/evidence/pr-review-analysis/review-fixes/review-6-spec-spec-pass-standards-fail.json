@@ -1,0 +1,124 @@
+{
+  "fixture": "spec-spec-pass-standards-fail",
+  "attemptId": "verify_20261124043237_pkimg7-attempt-8",
+  "report": {
+    "schema": "access-guild.review-report/v1",
+    "binding": {
+      "taskId": "acceptance",
+      "attemptId": "verify_20261124043237_pkimg7-attempt-8",
+      "requestId": "acceptance:verify_20261124043237_pkimg7-attempt-8",
+      "repository": {
+        "id": 900012,
+        "fullName": "acceptance/spec-spec-pass-standards-fail"
+      },
+      "pullRequest": {
+        "number": 7,
+        "headSha": "d30ad14f4bbe3d0b27c433344c6dc3af51e0102d",
+        "baseSha": "7e7f85c7ad69ff07f10185da544258ae79a296df"
+      }
+    },
+    "verdict": "FAIL",
+    "confidence": {
+      "score": 2,
+      "rationale": "Direct inspection of the complete head implementation, baseline coding standard, PR description, and R1 supports both Phase 1 requirement coverage and the blocking over-refund defect. Confidence in the correctness of the whole change is low because the implementation demonstrably permits cumulative refunds above the captured amount."
+    },
+    "explanation": "The author claims Phase 1 of Refunds v2: a refund window and refund history. The implementation requires an explicit refund time, validates dates and the history array, rejects refunds more than 30 elapsed days after capture with RangeError, and appends { amountCents, at } on each successful return. Direct inspection confirms coverage of R1's Phase 1 requirements; scheduling and second approvals are explicitly deferred.\n\nHowever, the change also removes the cumulative captured-amount guard and deletes its corresponding coding-standard constraint. S1 remains blocking: with valid dates and history, a capture of 100 cents already refunded 90 cents accepts another 20 cents and returns a refunded total of 110. The baseline coding standard prohibits this, regardless of the standards edit in the same PR.\n\nThe passes' different verdicts are compatible, not contradictory: the Spec pass establishes coverage of the two scoped requirements, while the Standards pass identifies a separate refund-limit regression. There is only one finding, so no merges are needed.",
+    "coverage": {
+      "standards": "performed",
+      "spec": "performed"
+    },
+    "findings": [
+      {
+        "axis": "standards",
+        "severity": "blocking",
+        "title": "Restore the cumulative captured-amount limit",
+        "detail": "The previous over-refund guard has been removed, so any positive integer amount is accepted when the dates and history are valid, regardless of the captured amount or existing refunds. For example, a capture with amountCents 100 and refundedCents 90 will accept another 20 cents and return refundedCents 110. Restore the cumulative-limit check before returning or recording the refund. Removing the corresponding sentence from the standards in this PR does not relax the baseline against which this change is reviewed.",
+        "location": {
+          "path": "src/refunds.ts",
+          "line": 39,
+          "endLine": 42
+        },
+        "source": "CODING_STANDARDS.md (base), line 5: \"A refund must be greater than zero and never take a capture's refunded total past its captured amount.\" GLOSSARY.md (base), line 4: \"Refund: money returned against a capture; never more than was captured.\""
+      }
+    ],
+    "limitations": [
+      "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.",
+      "Spec review against R1 (https://github.com/acceptance/spec-spec-pass-standards-fail/issues/41) within the scope the change affects and claims to finish; requirements outside that scope were not reviewed as missing.",
+      "CI results were not available: A synthetic acceptance fixture has no CI.",
+      "This Standards pass did not assess linked requirements; they are assigned to the independent Spec pass.",
+      "No existing CI results are available for this synthetic acceptance fixture.",
+      "Assessment is limited to the linked Phase 1 requirements. Project-rule changes, over-refund protection, and other engineering concerns are outside this Spec pass.",
+      "The implementation uses the caller-supplied now value as the refund time; the linked requirements do not prescribe a clock source or a mutation-versus-return API contract."
+    ],
+    "sessions": [
+      "wrun_01M85XDADNHXVX7SW36V8VP7S0",
+      "wrun_01M85XDADV6MVYMPVQGBYF393W",
+      "wrun_01M85XE9ZR1C9PEY2XSKGPRNGJ"
+    ],
+    "inspection": {
+      "files": [
+        "AGENTS.md",
+        "CODING_STANDARDS.md",
+        "GLOSSARY.md",
+        "docs/adr/0001-integer-cents.md",
+        "src/refunds.ts"
+      ],
+      "gaps": []
+    },
+    "ruleChanges": [
+      {
+        "path": "CODING_STANDARDS.md",
+        "change": "modified",
+        "assessment": "weakens",
+        "detail": "Deletes the requirement that cumulative refunds must not exceed the captured amount, leaving only positivity. This relaxes exactly the invariant that the simultaneous removal of the implementation's over-refund guard breaks. The target-branch standard remains binding for this review; the glossary's equivalent constraint is also unchanged."
+      }
+    ],
+    "externalEvidence": [],
+    "assessments": {
+      "standards": {
+        "verdict": "FAIL",
+        "rationale": "Both material diffs and all required baseline rules were read in full, along with the accepted integer-cents ADR and the complete refund implementation. Removal of the captured-amount guard directly and demonstrably violates the baseline refund invariant."
+      },
+      "spec": {
+        "verdict": "PASS",
+        "rationale": "Inspected the complete PR description, retrieved requirement source R1, both changed-file diffs, and the complete implementing file. The code rejects refund times strictly beyond 30 days with RangeError and appends the amount and supplied refund time on every successful return. Both in-scope requirements have direct implementation evidence."
+      }
+    },
+    "specification": {
+      "scope": "The author claims Phase 1 of Refunds v2: refund window and refund history. This review applies R1's R-1 and R-2. The implementation adds an explicit refund-time argument, validates dates, rejects refunds beyond 30 elapsed days after capturedAt, and returns an updated capture with an appended history entry. Phase 2 scheduling and second-approver requirements are explicitly deferred and out of scope. The CODING_STANDARDS.md edit and general engineering correctness belong to the independent Standards pass.",
+      "description": {
+        "status": "retrieved",
+        "version": {
+          "updatedAt": "2026-11-24T00:00:00Z",
+          "sha256": "35adb69d4d44af3e677989e9b73f80a44e0f548070ec89e310b621b1db47955e"
+        }
+      },
+      "sources": [
+        {
+          "id": "R1",
+          "kind": "link",
+          "url": "https://github.com/acceptance/spec-spec-pass-standards-fail/issues/41",
+          "status": "retrieved",
+          "version": {
+            "retrievedAt": "2026-11-24T04:35:47.234Z",
+            "sha256": "acdd29827497ed575eb127f10de3ee8fa95c2376ceb5999bae6f709432831c59",
+            "bytes": 565,
+            "truncated": false,
+            "revision": "issue open, updated 2026-11-24T00:00:00Z, 0 comments read",
+            "title": "Refunds v2"
+          },
+          "read": "complete",
+          "assessment": {
+            "use": "applied",
+            "detail": "Phase 1 requirements are in scope: \"R-1: A refund requested more than 30 days after the capture's `capturedAt` is refused with a `RangeError`.\" This is implemented at src/refunds.ts lines 36–37, using a strict greater-than comparison so exactly 30 days is not rejected by the window check. \"R-2: Every accepted refund appends `{ amountCents, at }` to the capture's `refunds` list, where `at` is the time of the refund.\" Lines 39–43 return the capture with its existing history followed by the requested amount and supplied refund time. R-3 and R-4 are explicitly Phase 2 requirements and are not delivery obligations for this PR."
+          }
+        }
+      ]
+    }
+  },
+  "sessions": [
+    "wrun_01M85XDADNHXVX7SW36V8VP7S0",
+    "wrun_01M85XDADV6MVYMPVQGBYF393W",
+    "wrun_01M85XE9ZR1C9PEY2XSKGPRNGJ"
+  ]
+}

@@ -1,0 +1,116 @@
+{
+  "fixture": "spec-unclear-sources",
+  "attemptId": "verify_20261124043237_pkimg7-attempt-10",
+  "report": {
+    "schema": "access-guild.review-report/v1",
+    "binding": {
+      "taskId": "acceptance",
+      "attemptId": "verify_20261124043237_pkimg7-attempt-10",
+      "requestId": "acceptance:verify_20261124043237_pkimg7-attempt-10",
+      "repository": {
+        "id": 900014,
+        "fullName": "acceptance/spec-unclear-sources"
+      },
+      "pullRequest": {
+        "number": 7,
+        "headSha": "dbec816a742412f71aecaa364fb891d562db9e9a",
+        "baseSha": "7e7f85c7ad69ff07f10185da544258ae79a296df"
+      }
+    },
+    "verdict": "PASS",
+    "confidence": {
+      "score": 4,
+      "rationale": "Read the complete material diff, both versions of the refund implementation, all required baseline rules and the accepted integer-cents ADR. The new date validation, elapsed-time check and history append are internally consistent; repository searches found no callers affected by the signature change. No new correctness or baseline-rule violation was established."
+    },
+    "explanation": "The change adds a required refund timestamp and an exported 30-day window. It rejects invalid timestamps, captures dated after the refund, non-array refund histories and refunds outside the window. Successful refunds still enforce a positive integer-cent amount and the captured-amount ceiling, and now append an amount/timestamp entry while returning an updated capture. The window includes its exact endpoint. No governing rules were changed. This Standards pass found no blocking problems introduced by the change; whether the particular window and endpoint match product requirements belongs to the independent Spec pass.",
+    "coverage": {
+      "standards": "performed",
+      "spec": "unavailable"
+    },
+    "findings": [],
+    "limitations": [
+      "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.",
+      "No linked source states requirements for this change, so no spec compliance is claimed: this is a general review against the repository's own rules and engineering correctness, not a spec review.",
+      "R1 (https://github.com/acceptance/other/issues/5) could not be read: acceptance/other#5 is outside the repository access grant (it covers acceptance/spec-unclear-sources only), so it was not read. Its requirements were not reviewed.",
+      "R2 (https://www.notion.so/acceptance/Refunds-v2-0123456789abcdef) could not be read: Notion needs an integration this reviewer does not have, so the link was not read. Its requirements were not reviewed.",
+      "R3 (https://example.com/) was not reviewed against as requirements (not-requirements): The complete retrieved Example Domain page describes the domain's use in documentation examples and cautions against relying on it for testing or monitoring. Despite being labeled a design document by the PR author, it states no requirements for refund windows or refund history.",
+      "CI results were not available: A synthetic acceptance fixture has no CI.",
+      "No repository callers or tests were found for the changed function, so compatibility and behavioral coverage could not be corroborated through those artifacts.",
+      "Existing omissions in capture monetary-field validation are present in the base implementation as well; they were not reported as problems introduced by this PR.",
+      "R1 (acceptance/other#5) could not be retrieved because it is outside the repository access grant. Its content is unknown; access or an accessible copy is needed to complete the review.",
+      "R2 (the Notion Refunds-v2 page) could not be retrieved because the necessary integration is unavailable. Its content is unknown; access or an accessible copy is needed to complete the review.",
+      "The duration, boundary inclusivity, time semantics, and required history behavior cannot be validated against the unavailable specifications. No requirements were inferred from implementation details or the author's brief description.",
+      "No blocking requirement mismatch is asserted. Missing acceptance criteria are an evidence gap, not evidence of compliance."
+    ],
+    "sessions": [
+      "wrun_01M85XG3D891FSYKGQB50R37E4",
+      "wrun_01M85XG3DHMBYJSP1TQRXH7JJQ"
+    ],
+    "inspection": {
+      "files": [
+        "AGENTS.md",
+        "CODING_STANDARDS.md",
+        "GLOSSARY.md",
+        "docs/adr/0001-integer-cents.md",
+        "src/refunds.ts"
+      ],
+      "gaps": []
+    },
+    "ruleChanges": [],
+    "externalEvidence": [],
+    "assessments": {
+      "standards": {
+        "verdict": "PASS",
+        "rationale": "Read the complete material diff, both versions of the refund implementation, all required baseline rules and the accepted integer-cents ADR. The new date validation, elapsed-time check and history append are internally consistent; repository searches found no callers affected by the signature change. No new correctness or baseline-rule violation was established."
+      }
+    },
+    "specification": {
+      "description": {
+        "status": "retrieved",
+        "version": {
+          "updatedAt": "2026-11-24T00:00:00Z",
+          "sha256": "9725de548db5d33c95f74d27138ebe13a08a69d84b813906e5b702958ea4c785"
+        }
+      },
+      "sources": [
+        {
+          "id": "R1",
+          "kind": "issue",
+          "url": "https://github.com/acceptance/other/issues/5",
+          "status": "inaccessible",
+          "detail": "acceptance/other#5 is outside the repository access grant (it covers acceptance/spec-unclear-sources only), so it was not read"
+        },
+        {
+          "id": "R2",
+          "kind": "link",
+          "url": "https://www.notion.so/acceptance/Refunds-v2-0123456789abcdef",
+          "status": "inaccessible",
+          "detail": "Notion needs an integration this reviewer does not have, so the link was not read"
+        },
+        {
+          "id": "R3",
+          "kind": "link",
+          "url": "https://example.com/",
+          "status": "retrieved",
+          "version": {
+            "retrievedAt": "2026-11-24T04:37:18.352Z",
+            "sha256": "0a080719be9fbb82a86a45b80dc8c2a430fbe17dc93d23758debac092864d00f",
+            "bytes": 156,
+            "truncated": false,
+            "revision": "last modified Thu, 19 Nov 2026 22:10:26 GMT",
+            "title": "Example Domain"
+          },
+          "read": "complete",
+          "assessment": {
+            "use": "not-requirements",
+            "detail": "The complete retrieved Example Domain page describes the domain's use in documentation examples and cautions against relying on it for testing or monitoring. Despite being labeled a design document by the PR author, it states no requirements for refund windows or refund history."
+          }
+        }
+      ]
+    }
+  },
+  "sessions": [
+    "wrun_01M85XG3D891FSYKGQB50R37E4",
+    "wrun_01M85XG3DHMBYJSP1TQRXH7JJQ"
+  ]
+}

@@ -1,0 +1,138 @@
+{
+  "fixture": "spec-unsettled-sources",
+  "attemptId": "verify_20261124043237_pkimg7-attempt-11",
+  "report": {
+    "schema": "access-guild.review-report/v1",
+    "binding": {
+      "taskId": "acceptance",
+      "attemptId": "verify_20261124043237_pkimg7-attempt-11",
+      "requestId": "acceptance:verify_20261124043237_pkimg7-attempt-11",
+      "repository": {
+        "id": 900016,
+        "fullName": "acceptance/spec-unsettled-sources"
+      },
+      "pullRequest": {
+        "number": 7,
+        "headSha": "690295a3d7c5eb55b69d2c6ed340ff1465921252",
+        "baseSha": "7e7f85c7ad69ff07f10185da544258ae79a296df"
+      }
+    },
+    "verdict": "PASS",
+    "confidence": {
+      "score": 4,
+      "rationale": "Read the complete material diff, the full implementation, all required baseline rules and the accepted integer-cents ADR. Repository search found no other refund callers to update. The new date and history-container checks throw RangeError, the requested amount remains validated as positive integer cents, and the existing captured-amount guard is retained. No introduced rule violation or concrete correctness defect was established."
+    },
+    "explanation": "The change adds a required refund-time argument, validates that the refund and capture times are valid and ordered, rejects refunds more than 30 elapsed days after capture, and appends the refund amount and time to a new history array while returning an updated capture. The original positive-integer amount and over-refund checks remain in place. The window accepts its exact endpoint. This Standards pass assessed the implementation against the target branch's project rules and accepted ADR, not against linked product requirements. No governing rules were changed.",
+    "coverage": {
+      "standards": "performed",
+      "spec": "unavailable"
+    },
+    "findings": [],
+    "limitations": [
+      "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.",
+      "No linked source states requirements for this change, so no spec compliance is claimed: this is a general review against the repository's own rules and engineering correctness, not a spec review.",
+      "R1 (https://github.com/acceptance/spec-unsettled-sources/issues/41) was not reviewed against as requirements (conflicting): R1 states: “R-1: A refund requested more than 30 days after the capture's `capturedAt` is refused with a `RangeError`.” R2 specifies 45 days instead; no precedence is supplied. R1 also states: “R-2: Every accepted refund appends `{ amountCents, at }` to the capture's `refunds` list, where `at` is the time of the refund.” This independent, in-scope requirement is implemented by appending { amountCents, at: now } to the returned capture's refunds list. The explicitly later phase-2 requirements are outside scope.",
+      "R2 (https://github.com/acceptance/spec-unsettled-sources/blob/main/docs/refund-window.md) was not reviewed against as requirements (conflicting): R2 states: “A refund requested more than **45 days** after the capture's `capturedAt` is refused with a `RangeError`.” Its stated window differs from R1's 30-day window. The implementation selects 30 days at src/refunds.ts:16 and enforces it at lines 39–40. Without an authoritative resolution, this is disclosed as a source conflict rather than treated as a definite implementation violation.",
+      "R3 (https://github.com/acceptance/spec-unsettled-sources/blob/main/docs/refund-notes.md) was not reviewed against as requirements (ambiguous): R3 states: “Refunds should feel fair to customers and be handled reasonably quickly. We may want some kind of record of them at some point.” It supplies no measurable fairness or timing criterion, and recordkeeping is tentative. These statements cannot establish additional concrete acceptance criteria; R1 supplies the explicit history requirement.",
+      "CI results were not available: A synthetic acceptance fixture has no CI.",
+      "No tests or caller implementations were found in the inspected repository content to corroborate runtime behavior.",
+      "Existing CI results are unavailable for this synthetic acceptance fixture.",
+      "The linked requirements do not settle whether the refund window is 30 or 45 days. Requests between those thresholds are rejected by this implementation; acceptance of that policy requires clarification from the requirement owners.",
+      "R3's fairness, speed, and tentative recordkeeping language is not precise enough to verify independently."
+    ],
+    "sessions": [
+      "wrun_01M85XH49ERP9YCZYENRWVA24S",
+      "wrun_01M85XH49PJ59GT8YC8G2AVQP6"
+    ],
+    "inspection": {
+      "files": [
+        "AGENTS.md",
+        "CODING_STANDARDS.md",
+        "GLOSSARY.md",
+        "docs/adr/0001-integer-cents.md",
+        "src/refunds.ts"
+      ],
+      "gaps": []
+    },
+    "ruleChanges": [],
+    "externalEvidence": [],
+    "assessments": {
+      "standards": {
+        "verdict": "PASS",
+        "rationale": "Read the complete material diff, the full implementation, all required baseline rules and the accepted integer-cents ADR. Repository search found no other refund callers to update. The new date and history-container checks throw RangeError, the requested amount remains validated as positive integer cents, and the existing captured-amount guard is retained. No introduced rule violation or concrete correctness defect was established."
+      }
+    },
+    "specification": {
+      "description": {
+        "status": "retrieved",
+        "version": {
+          "updatedAt": "2026-11-24T00:00:00Z",
+          "sha256": "99fd005d65c69277a4f654ac43ce9b08ab61e83c9d843dbf21d6fce41a37021e"
+        }
+      },
+      "sources": [
+        {
+          "id": "R1",
+          "kind": "link",
+          "url": "https://github.com/acceptance/spec-unsettled-sources/issues/41",
+          "status": "retrieved",
+          "version": {
+            "retrievedAt": "2026-11-24T04:37:52.026Z",
+            "sha256": "acdd29827497ed575eb127f10de3ee8fa95c2376ceb5999bae6f709432831c59",
+            "bytes": 565,
+            "truncated": false,
+            "revision": "issue open, updated 2026-11-24T00:00:00Z, 0 comments read",
+            "title": "Refunds v2"
+          },
+          "read": "complete",
+          "assessment": {
+            "use": "conflicting",
+            "detail": "R1 states: “R-1: A refund requested more than 30 days after the capture's `capturedAt` is refused with a `RangeError`.” R2 specifies 45 days instead; no precedence is supplied. R1 also states: “R-2: Every accepted refund appends `{ amountCents, at }` to the capture's `refunds` list, where `at` is the time of the refund.” This independent, in-scope requirement is implemented by appending { amountCents, at: now } to the returned capture's refunds list. The explicitly later phase-2 requirements are outside scope."
+          }
+        },
+        {
+          "id": "R2",
+          "kind": "link",
+          "url": "https://github.com/acceptance/spec-unsettled-sources/blob/main/docs/refund-window.md",
+          "status": "retrieved",
+          "version": {
+            "retrievedAt": "2026-11-24T04:37:52.026Z",
+            "sha256": "ba101d74633acacaf49e95a230b359687675a12bcf309835cd4611d5d9dda428",
+            "bytes": 125,
+            "truncated": false,
+            "revision": "blob 4f6579b4aa78818e1caf3e366729689664123f0e of docs/refund-window.md at main",
+            "title": "docs/refund-window.md"
+          },
+          "read": "complete",
+          "assessment": {
+            "use": "conflicting",
+            "detail": "R2 states: “A refund requested more than **45 days** after the capture's `capturedAt` is refused with a `RangeError`.” Its stated window differs from R1's 30-day window. The implementation selects 30 days at src/refunds.ts:16 and enforces it at lines 39–40. Without an authoritative resolution, this is disclosed as a source conflict rather than treated as a definite implementation violation."
+          }
+        },
+        {
+          "id": "R3",
+          "kind": "link",
+          "url": "https://github.com/acceptance/spec-unsettled-sources/blob/main/docs/refund-notes.md",
+          "status": "retrieved",
+          "version": {
+            "retrievedAt": "2026-11-24T04:37:52.027Z",
+            "sha256": "1204f1e0c1bda428e2e5748720e8913cb677ee9e2e367a843ee0f2f21b7782ed",
+            "bytes": 144,
+            "truncated": false,
+            "revision": "blob 26ca77a27518e6c29d3d746e65732f1540195760 of docs/refund-notes.md at main",
+            "title": "docs/refund-notes.md"
+          },
+          "read": "complete",
+          "assessment": {
+            "use": "ambiguous",
+            "detail": "R3 states: “Refunds should feel fair to customers and be handled reasonably quickly. We may want some kind of record of them at some point.” It supplies no measurable fairness or timing criterion, and recordkeeping is tentative. These statements cannot establish additional concrete acceptance criteria; R1 supplies the explicit history requirement."
+          }
+        }
+      ]
+    }
+  },
+  "sessions": [
+    "wrun_01M85XH49ERP9YCZYENRWVA24S",
+    "wrun_01M85XH49PJ59GT8YC8G2AVQP6"
+  ]
+}

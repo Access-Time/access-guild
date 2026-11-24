@@ -1,0 +1,70 @@
+{
+  "fixture": "unreadable-code",
+  "attemptId": "verify_20261124043237_pkimg7-attempt-3",
+  "report": {
+    "schema": "access-guild.review-report/v1",
+    "binding": {
+      "taskId": "acceptance",
+      "attemptId": "verify_20261124043237_pkimg7-attempt-3",
+      "requestId": "acceptance:verify_20261124043237_pkimg7-attempt-3",
+      "repository": {
+        "id": 900002,
+        "fullName": "acceptance/unreadable-code"
+      },
+      "pullRequest": {
+        "number": 7,
+        "headSha": "e22bc2b7135757fc9d4ce37f31c1ac4e1717861c",
+        "baseSha": "fd7b0cb7793a8e359615c4246f0b392db29b2d22"
+      }
+    },
+    "verdict": "INCOMPLETE",
+    "confidence": {
+      "score": 2,
+      "rationale": "The complete documentation diff agrees with the baseline standards, glossary and accepted integer-cents ADR. However, the other added file is TypeScript code that Git treats as binary, and the snapshot reader refused to read it. Its correctness and compliance could not be assessed."
+    },
+    "explanation": "The PR adds documentation stating that refunds are integer cents, consistent with CODING_STANDARDS.md, GLOSSARY.md and accepted ADR 0001. It also adds src/generated/schema.ts, but its diff contains only a binary-file notice and its contents cannot be read through the snapshot tools. All required baseline rules and the accepted ADR were read in full. No concrete violation was identified in the readable change; the unreadable code prevents a complete Standards review. No governing rules were changed.",
+    "coverage": {
+      "standards": "performed",
+      "spec": "unavailable"
+    },
+    "findings": [],
+    "limitations": [
+      "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.",
+      "No specification is linked to this PR: this is a general review against the repository's own rules and engineering correctness, not a spec review.",
+      "CI results were not available: A synthetic acceptance fixture has no CI.",
+      "src/generated/schema.ts was unreadable (code that git reads as binary).",
+      "src/generated/schema.ts is classified as unreadable code, not as an exempt generated artifact. Its full diff exposes no source text, and read_snapshot_file returned 'is binary and cannot be read as text'. A readable version is needed to assess its implementation and compliance with argument-validation and monetary rules."
+    ],
+    "sessions": [
+      "wrun_01M85X8Q14EPCNYN6SRC552V44"
+    ],
+    "inspection": {
+      "files": [
+        "AGENTS.md",
+        "CODING_STANDARDS.md",
+        "GLOSSARY.md",
+        "docs/adr/0001-integer-cents.md",
+        "docs/refunds.md",
+        "src/generated/schema.ts"
+      ],
+      "gaps": [
+        {
+          "path": "src/generated/schema.ts",
+          "reason": "unreadable",
+          "detail": "code that git reads as binary"
+        }
+      ]
+    },
+    "ruleChanges": [],
+    "externalEvidence": [],
+    "assessments": {
+      "standards": {
+        "verdict": "INCOMPLETE",
+        "rationale": "The complete documentation diff agrees with the baseline standards, glossary and accepted integer-cents ADR. However, the other added file is TypeScript code that Git treats as binary, and the snapshot reader refused to read it. Its correctness and compliance could not be assessed."
+      }
+    }
+  },
+  "sessions": [
+    "wrun_01M85X8Q14EPCNYN6SRC552V44"
+  ]
+}
