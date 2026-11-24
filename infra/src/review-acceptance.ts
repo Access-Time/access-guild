@@ -255,32 +255,28 @@ export function callsInStream(
   return [...calls.values()];
 }
 
-/** Tool names in Eve's `/eve/v1/info` payload, wherever it lists them. */
-export function toolNamesInInfo(info: unknown): string[] {
-  const names = new Set<string>();
-  const visit = (value: unknown, key: string) => {
-    if (Array.isArray(value)) {
-      for (const entry of value) {
-        if (
-          key === "tools" &&
-          entry &&
-          typeof entry === "object" &&
-          typeof (entry as { name?: unknown }).name === "string"
-        ) {
-          names.add((entry as { name: string }).name);
-        } else visit(entry, key);
-      }
-      return;
-    }
-    if (value && typeof value === "object") {
-      for (const [child, entry] of Object.entries(value)) {
-        if (child === "tools" && entry && typeof entry === "object" && !Array.isArray(entry)) {
-          for (const name of Object.keys(entry)) names.add(name);
-        }
-        visit(entry, child);
-      }
-    }
+/**
+ * The capabilities Eve resolved for the agent (`/eve/v1/info`, agent-info version 5): authored
+ * and dynamic tools by name, subagents (each would be an agent tool) and skills. Throws when the
+ * payload does not have that shape, so a format change cannot pass as an empty inventory.
+ */
+export function capabilitiesInInfo(info: unknown): {
+  tools: string[];
+  subagents: number;
+  skills: number;
+} {
+  const shape = info as {
+    tools?: { static?: { name?: unknown }[]; dynamic?: { name?: unknown }[] };
+    subagents?: { total?: unknown };
+    skills?: { static?: unknown[]; dynamic?: unknown[] };
   };
-  visit(info, "");
-  return [...names].sort();
+  if (!Array.isArray(shape.tools?.static) || !Array.isArray(shape.tools?.dynamic)) {
+    throw new Error("agent info has no tools.static/tools.dynamic lists");
+  }
+  const tools = [...shape.tools.static, ...shape.tools.dynamic].map((tool) => String(tool.name));
+  return {
+    tools: tools.sort(),
+    subagents: Number(shape.subagents?.total ?? Number.NaN),
+    skills: (shape.skills?.static?.length ?? 0) + (shape.skills?.dynamic?.length ?? 0),
+  };
 }

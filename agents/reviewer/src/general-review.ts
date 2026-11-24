@@ -84,6 +84,9 @@ export const REVIEW_OUTPUT_SCHEMA = z.toJSONSchema(modelReport) as Record<string
 const STATIC_LIMIT =
   "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.";
 
+/** Model limitations restating what the reviewer always states itself. */
+const STANDARD_LIMIT = /^(static inspection|no specification|ci (evidence|results))/i;
+
 export interface GeneralReviewOptions {
   sessions: EveSessions;
   workspace: ReturnType<typeof repositoryWorkspace>;
@@ -416,7 +419,8 @@ function synthesize(
       `Verdict lowered from PASS to INCOMPLETE: required material was not fully inspected (${inspection.gaps.map((gap) => gap.path).join(", ")}).`,
     );
   }
-  limitations.push(...model.limitations);
+  // The standard statements above are the reviewer's own; the model's versions would repeat them.
+  limitations.push(...model.limitations.filter((limit) => !STANDARD_LIMIT.test(limit.trim())));
   const findings: ReviewFinding[] = model.findings.map((finding) => ({
     axis: "standards",
     severity: finding.severity,

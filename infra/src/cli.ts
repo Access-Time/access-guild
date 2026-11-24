@@ -67,7 +67,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
   bridge-verify --url URL --repo OWNER/NAME --pr N --webhook-secret-file PATH
                 --producer PRINCIPAL [--channel NAME] [--board-name NAME] [--team SLUG]
                 [--wait SECONDS] [--draft-pr N] [--fork-pr N] [--disallowed-repo OWNER/NAME]
-                [--expect-supersession] [--manual [--read-only-caller LOGIN]]
+                [--expect-supersession] [--manual [--read-only-caller LOGIN]] [--repository-access]
                 [--missed-pr N --cron-secret-file PATH [--reconcile-url URL]
                  [--schedule-wait SECONDS]] [--evidence DIR]
                  Hosted acceptance of the deployed GitHub bridge: finds the task GitHub's own
@@ -80,8 +80,12 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  comment and a read-only caller's refused command. --missed-pr checks recovery
                  of a PR opened while the App's webhook was inactive: the five-minute schedule
                  registered on the deployment admitted it, unauthenticated runs are refused, and
-                 an on-demand run duplicates nothing. Uses your Vercel login for Board; never
-                 prints the webhook or cron secret.
+                 an on-demand run duplicates nothing. --repository-access checks, while the
+                 task is claimed, that the bridge grants the reviewer's key (from the state
+                 directory) a read-only token scoped to the task's repository that reads the
+                 pinned head, cannot write or see --disallowed-repo, and is refused after release.
+                 Uses your Vercel login for Board; never prints the webhook or cron secret,
+                 the reviewer access key or a granted token.
   bridge-reconcile --url URL --cron-secret-file PATH
                  Runs the deployed bridge's reconciliation now over every enabled repository's
                  open PRs (when enabling or recovering the bridge) and prints each outcome.
@@ -263,6 +267,7 @@ async function main(argv: string[]): Promise<number> {
       "producer-profile": { type: "string" },
       idle: { type: "string" },
       rotate: { type: "boolean", default: false },
+      "repository-access": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -469,6 +474,18 @@ async function main(argv: string[]): Promise<number> {
                   scheduleWaitSeconds: values["schedule-wait"]
                     ? number(values["schedule-wait"], "schedule-wait")
                     : 660,
+                },
+              }
+            : {}),
+          ...(values["repository-access"]
+            ? {
+                repositoryAccess: {
+                  url: new URL("/api/github/repository-access", need("url")).toString(),
+                  // The reviewer's own key, as the reviewer sends it; read here, never printed.
+                  key: secretFile(
+                    join(settings().FACTORY_STATE_DIR, BRIDGE_KEY_FILE),
+                    "reviewer access key (run `pnpm factory bridge-access`)",
+                  ),
                 },
               }
             : {}),

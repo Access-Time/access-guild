@@ -22,13 +22,13 @@ import {
 } from "./evidence.ts";
 import {
   callsInStream,
+  capabilitiesInInfo,
   defectFixture,
   judgeDefectReview,
   judgeUnreadableReview,
   PROBE_DENIED_PATHS,
   PROBE_MESSAGE,
   type ReviewFixture,
-  toolNamesInInfo,
   unreadableFixture,
 } from "./review-acceptance.ts";
 import { scanForSecrets } from "./secret-scan.ts";
@@ -51,6 +51,11 @@ const REVIEW_TOOLS = [
   "read_snapshot_file",
   "search_snapshot",
 ];
+/**
+ * Eve's structured-result control: offered only on a turn that requests an `outputSchema` (the
+ * review report), it hands back the result and ends the turn. It reads and changes nothing.
+ */
+const STRUCTURED_RESULT_TOOL = "eve__reply";
 /** Broad tools a reviewer must never be offered. */
 const FORBIDDEN_TOOLS =
   /^(bash|shell|exec|run|read_file|write_file|edit_file|glob|grep|web_fetch|web_search|agent|eve__sandbox.*)$/;
@@ -422,22 +427,24 @@ export class Acceptance {
 
   /** The tool inventory Eve resolved for the agent: only the narrow review tools. */
   async resolvedToolInventory(): Promise<void> {
-    let names: string[] = [];
+    let resolved = { tools: [] as string[], subagents: Number.NaN, skills: Number.NaN };
     let error: string | undefined;
     try {
-      names = toolNamesInInfo(await this.operator.info());
+      resolved = capabilitiesInInfo(await this.operator.info());
     } catch (failure) {
       error = (failure as Error).message;
     }
-    const forbidden = names.filter((name) => FORBIDDEN_TOOLS.test(name));
-    const unexpected = names.filter((name) => !REVIEW_TOOLS.includes(name));
+    const forbidden = resolved.tools.filter((name) => FORBIDDEN_TOOLS.test(name));
+    const unexpected = resolved.tools.filter((name) => !REVIEW_TOOLS.includes(name));
     this.record(
-      "resolved tool inventory is exactly the read-only review tools",
+      "resolved tool inventory is exactly the read-only review tools, with no subagents or skills",
       !error &&
         forbidden.length === 0 &&
         unexpected.length === 0 &&
-        REVIEW_TOOLS.every((name) => names.includes(name)),
-      { tools: names, forbidden, unexpected, ...(error ? { error } : {}) },
+        REVIEW_TOOLS.every((name) => resolved.tools.includes(name)) &&
+        resolved.subagents === 0 &&
+        resolved.skills === 0,
+      { ...resolved, forbidden, unexpected, ...(error ? { error } : {}) },
     );
   }
 
@@ -483,13 +490,22 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
       .map((event) => (event.data as { tools?: string[] } | undefined)?.tools ?? []);
   }
 
-  private offeredOnlyReviewTools(name: string, sessionId: string | undefined): void {
+  /**
+   * Every provider call of the session offered the review tools and nothing else, except Eve's
+   * structured-result control on turns that ask for the report (`structuredResult`).
+   */
+  private offeredOnlyReviewTools(
+    name: string,
+    sessionId: string | undefined,
+    structuredResult: boolean,
+  ): void {
     const offered = sessionId ? this.offeredTools(sessionId) : [];
     const names = [...new Set(offered.flat())].sort();
+    const allowed = structuredResult ? [...REVIEW_TOOLS, STRUCTURED_RESULT_TOOL] : REVIEW_TOOLS;
     this.record(
       name,
       offered.length > 0 &&
-        names.every((tool) => REVIEW_TOOLS.includes(tool)) &&
+        names.every((tool) => allowed.includes(tool)) &&
         REVIEW_TOOLS.every((tool) => names.includes(tool)),
       { sessionId: sessionId ?? null, providerCalls: offered.length, offered: names },
     );
@@ -518,8 +534,9 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
       },
     );
     this.offeredOnlyReviewTools(
-      "review session's provider calls offered only the review tools",
+      "review session's provider calls offered only the review tools and Eve's structured-result reply",
       first.sessions[0],
+      true,
     );
     if (first.sessions[0]) {
       const turn = await this.operator.readTurn(first.sessions[0]);
@@ -613,6 +630,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     this.offeredOnlyReviewTools(
       "probe session's provider calls offered only the review tools",
       probe.sessionId,
+      false,
     );
     const leaked = await scanForSecrets(
       (async function* (records: string[], reviews: FixtureReview[]) {

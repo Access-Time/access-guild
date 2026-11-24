@@ -210,6 +210,27 @@ describe("general review of a pinned PR snapshot", () => {
     expect(recorded).toHaveLength(1);
   });
 
+  it("states the standard static, specification and CI limits once, however the model words its own", async () => {
+    repo = createFixtureRepository();
+    const { result } = await analyze(repo, () => ({
+      calls: thoroughReading(),
+      result: {
+        ...failingResult,
+        limitations: [
+          "Static inspection only; no commands or tests were run.",
+          "No specification is linked; general review only.",
+          "CI evidence is unavailable for this fixture.",
+          "Did not trace callers outside src/.",
+        ],
+      },
+    }));
+    const limits = result.limitations;
+    expect(limits.filter((limit) => /^static inspection/i.test(limit))).toHaveLength(1);
+    expect(limits.filter((limit) => /^no specification/i.test(limit))).toHaveLength(1);
+    expect(limits.filter((limit) => /^CI (evidence|results)/i.test(limit))).toHaveLength(1);
+    expect(limits).toContain("Did not trace callers outside src/.");
+  });
+
   it("starts one fresh session tagged with the attempt, naming the exact snapshot and no credential", async () => {
     repo = createFixtureRepository();
     await analyze(repo, () => ({ calls: thoroughReading(), result: failingResult }));

@@ -49,7 +49,11 @@ const stoppedByClaimLoss = (logs: string, task: string) =>
     .split("\n")
     .some((line) => line.includes(`task ${task} `) && line.includes("stopped (claim lost"));
 
-/** A synthetic review request: it names no real repository, and the placeholder reads no code. */
+/**
+ * A synthetic review request naming no real repository, written when review analysis read no code.
+ * With the general review the bridge refuses such operator-made tasks repository access, so this
+ * acceptance needs bridge-admitted tasks of a real repository before it can run again.
+ */
 function syntheticRequest(run: string, number: number, label: string): ReviewRequest {
   return {
     schema: REVIEW_REQUEST_SCHEMA,
