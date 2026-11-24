@@ -15,7 +15,7 @@ The exact base and head commits one review attempt reads, verified and pinned in
 _Avoid_: Checkout, working copy
 
 **Repository access grant**:
-A short-lived, read-only installation token the GitHub bridge mints for the repository of a review task the reviewer currently holds. It stays in reviewer memory and reaches only git; it never enters Board, model context, reports or logs.
+A short-lived, read-only installation token the GitHub bridge mints for the repository of a review task the reviewer currently holds. It stays in reviewer memory and is used only by the reviewer's own code, for that one repository: git fetches of the review snapshot and read-only GitHub REST reads (the PR's description, linked issues and files, existing check runs and commit statuses). It never enters Board, model context, reports, logs or files.
 _Avoid_: GitHub credential, App key
 
 **Governing project rules**:
