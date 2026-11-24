@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SourceUnavailable } from "./public-page.ts";
 import { bridgeRepositorySource, RepositoryAccessUnconfigured } from "./repository-access.ts";
 import { RepositoryAccessRefused } from "./repository-workspace.ts";
 
@@ -13,10 +14,12 @@ let server: Server;
 let url: string;
 let keyFile: string;
 let answers: { status: number; body: unknown }[];
+let routes: Record<string, { status: number; body: unknown }>;
 let seen: { path: string; authorization: string; body: string }[];
 
 beforeEach(async () => {
   answers = [];
+  routes = {};
   seen = [];
   server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -27,6 +30,12 @@ beforeEach(async () => {
       body: Buffer.concat(chunks).toString(),
     });
     const path = req.url ?? "";
+    const routed = routes[path];
+    if (routed) {
+      res.writeHead(routed.status, { "content-type": "application/json" });
+      res.end(JSON.stringify(routed.body));
+      return;
+    }
     if (path.includes("/check-runs")) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
@@ -168,5 +177,86 @@ describe("repository access from the bridge", () => {
     const result = await from.ci?.();
     expect(result?.ci).toBeNull();
     expect(result?.unavailable).toMatch(/Checks|statuses/);
+  });
+});
+
+describe("requirement sources read with the repository access grant", () => {
+  const ISSUE = {
+    title: "Refund window",
+    body: "Refunds are refused more than 30 days after capture.",
+    state: "open",
+    updated_at: "2026-11-20T09:00:00Z",
+    html_url: "https://github.com/acme/web/issues/7",
+  };
+
+  it("reads an issue with its comments, the PR description and a file at a ref, all with the grant's token", async () => {
+    answers.push(grant("ghs_req", { contents: "read", issues: "read", pull_requests: "read" }));
+    routes["/repos/acme/web/issues/7"] = { status: 200, body: ISSUE };
+    routes["/repos/acme/web/issues/7/comments?per_page=30"] = {
+      status: 200,
+      body: [
+        {
+          user: { login: "pm" },
+          body: "Clarified: 30 calendar days.",
+          created_at: "2026-11-21T09:00:00Z",
+        },
+      ],
+    };
+    routes["/repos/acme/web/pulls/12"] = {
+      status: 200,
+      body: { title: "Refund window", body: "Closes #7", updated_at: "2026-11-22T09:00:00Z" },
+    };
+    routes["/repos/acme/web/contents/docs/spec.md?ref=main"] = {
+      status: 200,
+      body: {
+        type: "file",
+        encoding: "base64",
+        sha: "f".repeat(40),
+        content: Buffer.from("# Spec\n").toString("base64"),
+      },
+    };
+    const github = source().github;
+
+    expect(github?.repository).toBe("acme/web");
+    expect(await github?.issue(7)).toEqual({
+      title: "Refund window",
+      body: ISSUE.body,
+      state: "open",
+      updatedAt: "2026-11-20T09:00:00Z",
+      comments: [
+        { author: "pm", body: "Clarified: 30 calendar days.", createdAt: "2026-11-21T09:00:00Z" },
+      ],
+    });
+    expect(await github?.pullRequest(12)).toEqual({
+      title: "Refund window",
+      body: "Closes #7",
+      updatedAt: "2026-11-22T09:00:00Z",
+    });
+    const file = await github?.file("docs/spec.md", "main");
+    expect(file?.content.toString()).toBe("# Spec\n");
+    expect(file?.sha).toBe("f".repeat(40));
+    const reads = seen.filter((call) => call.path.startsWith("/repos/"));
+    expect(reads).toHaveLength(4);
+    expect(reads.every((call) => call.authorization === "Bearer ghs_req")).toBe(true);
+    expect(seen.filter((call) => call.path === "/api/github/repository-access")).toHaveLength(1);
+  });
+
+  it("says a source is unavailable when the installation does not grant its read, without asking GitHub", async () => {
+    answers.push(grant("ghs_min"));
+    const github = source().github;
+    await expect(github?.issue(7)).rejects.toThrow(/Issues read/);
+    await expect(github?.pullRequest(12)).rejects.toThrow(/Pull requests read/);
+    expect(seen.filter((call) => call.path.startsWith("/repos/"))).toEqual([]);
+  });
+
+  it("says a missing issue or file is unavailable, and a directory is not a requirement file", async () => {
+    answers.push(grant("ghs_req", { contents: "read", issues: "read" }));
+    routes["/repos/acme/web/issues/404"] = { status: 404, body: { message: "Not Found" } };
+    routes["/repos/acme/web/contents/docs?ref=main"] = { status: 200, body: [{ type: "file" }] };
+    const github = source().github;
+
+    await expect(github?.issue(404)).rejects.toBeInstanceOf(SourceUnavailable);
+    await expect(github?.file("docs", "main")).rejects.toThrow(/directory|not a file/);
+    await expect(github?.file("absent.md", "main")).rejects.toBeInstanceOf(Error);
   });
 });

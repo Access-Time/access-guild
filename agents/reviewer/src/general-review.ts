@@ -1,6 +1,10 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { ReviewRequest } from "@access-guild/contracts";
 import {
   REVIEW_REPORT_SCHEMA,
+  type RequirementSource,
+  type ReviewContradiction,
   type ReviewFinding,
   type ReviewInspection,
   reviewReport,
@@ -13,6 +17,7 @@ import {
   EveSessionUnavailable,
   type EveTurn,
 } from "./eve-session.ts";
+import { type PublicPageFetch, publicPageFetcher } from "./public-page.ts";
 import { RepositoryAccessUnconfigured } from "./repository-access.ts";
 import {
   RepositoryAccessRefused,
@@ -21,6 +26,11 @@ import {
   SnapshotUnavailable,
 } from "./repository-workspace.ts";
 import {
+  type RetrievedRequirements,
+  requirementStore,
+  retrieveRequirements,
+} from "./requirement-sources.ts";
+import {
   type ChangedFile,
   changedFiles,
   lineCount,
@@ -28,6 +38,15 @@ import {
   projectRules,
   type ReviewSnapshot,
 } from "./review-snapshot.ts";
+import {
+  labelled,
+  SYNTHESIS_OUTPUT_SCHEMA,
+  synthesisBrief,
+  synthesisCorrection,
+  synthesisIssues,
+  synthesisModelReport,
+  synthesized,
+} from "./review-synthesis.ts";
 import type { InspectionRecord } from "./review-tools.ts";
 import {
   AttemptStopped,
@@ -37,6 +56,18 @@ import {
   type ReviewAnalysisResult,
   ReviewSessionUnavailable,
 } from "./review-worker.ts";
+import {
+  covers,
+  recordsOf,
+  SPEC_OUTPUT_SCHEMA,
+  type SpecModelReport,
+  sourceRecords,
+  specBrief,
+  specCorrection,
+  specFindings,
+  specIssues,
+  specModelReport,
+} from "./spec-review.ts";
 
 /** What the model returns; coverage, inspection, evidence and the axis are decided by code. */
 const modelReport = z.object({
@@ -92,31 +123,58 @@ export interface GeneralReviewOptions {
   workspace: ReturnType<typeof repositoryWorkspace>;
   /** Repository access for one attempt: the bridge's scoped capability in production. */
   sourceFor(input: ReviewAnalysisInput): RepositorySource;
+  /** The bounded public page fetch for linked requirement pages. */
+  fetchPage?: PublicPageFetch;
+}
+
+type Pass = "standards" | "spec" | "synthesis";
+
+/** Which Eve session served which pass of an attempt, so a resumed attempt reattaches each one. */
+function passRecord(root: string) {
+  const file = (attemptId: string) => join(root, "attempts", `${attemptId}.passes.json`);
+  return {
+    async load(attemptId: string): Promise<Partial<Record<Pass, string>> | null> {
+      try {
+        return JSON.parse(await readFile(file(attemptId), "utf8"));
+      } catch {
+        return null;
+      }
+    },
+    async save(attemptId: string, passes: Partial<Record<Pass, string>>): Promise<void> {
+      await mkdir(join(root, "attempts"), { recursive: true });
+      const temporary = `${file(attemptId)}.${process.pid}.tmp`;
+      await writeFile(temporary, JSON.stringify(passes), { mode: 0o600 });
+      await rename(temporary, file(attemptId));
+    },
+  };
 }
 
 /**
- * The general review behind the analysis seam: prepares the attempt's pinned snapshot, runs one
- * fresh Eve session over it with only the read-only review tools, and turns the model's answer
- * into a report whose coverage, inspection and evidence come from code. What the session's tools
- * actually returned decides what counts as inspected; a finding must point at a file it read and a
- * line that exists, every governing rule the PR edits needs an explicit assessment, a PASS with
- * required material unread becomes INCOMPLETE, and only existing CI results are evidence the
- * reviewer did not produce. Linked requirements are disclosed, not reviewed: Spec review arrives
- * separately, so this review never claims spec compliance.
+ * Review analysis behind the worker's seam. It prepares the attempt's pinned snapshot, retrieves
+ * the requirement sources the request references (trusted code, before any session; the model
+ * never fetches), then runs independent fresh Eve sessions over the same snapshot: a Standards
+ * pass against the project's rules and engineering correctness and, when some source could be
+ * read, a Spec pass against those requirements within the PR's scope. When the Spec pass applied a
+ * source, a synthesis session explains the whole change, merges equivalent findings and records
+ * contradictions. Code decides the rest: what the sessions' own tool results show was read, that
+ * findings point at read files and existing lines and quote their requirement, every governing
+ * rule edit and retrieved source is assessed, PASS falls to INCOMPLETE while required code, rules
+ * or applied requirements went unread, a blocking finding is never dropped, and every unreadable,
+ * ambiguous or unused source is disclosed rather than guessed at. Without a readable source the
+ * Spec pass is skipped and the report is a general review that claims no spec compliance.
  */
 export function generalReviewAnalysis(options: GeneralReviewOptions): ReviewAnalysis {
   const { sessions, workspace } = options;
+  const fetchPage = options.fetchPage ?? publicPageFetcher();
+  const requirementsOf = requirementStore(workspace.root);
+  const passes = passRecord(workspace.root);
 
   return async (input) => {
     const { request, attemptId, signal, recordSession, resume } = input;
+    const source = options.sourceFor(input);
     let snapshot: ReviewSnapshot;
     try {
-      snapshot = await workspace.prepare({
-        attemptId,
-        request,
-        source: options.sourceFor(input),
-        signal,
-      });
+      snapshot = await workspace.prepare({ attemptId, request, source, signal });
     } catch (error) {
       if (error instanceof SnapshotUnavailable) return unreviewable(request, error.message);
       if (
@@ -129,6 +187,34 @@ export function generalReviewAnalysis(options: GeneralReviewOptions): ReviewAnal
     }
     const changed = await changedFiles(snapshot);
     const rules = await projectRules(snapshot, changed);
+    let requirements = await requirementsOf.load(attemptId);
+    if (!requirements) {
+      requirements = await retrieveRequirements({
+        request,
+        ...(source.github ? { github: source.github } : {}),
+        fetchPage,
+        signal,
+      });
+      await requirementsOf.save(attemptId, requirements);
+    }
+    const retrieved = requirements.sources.filter((entry) => entry.status === "retrieved");
+
+    const recorded: Partial<Record<Pass, string>> =
+      (resume && (await passes.load(attemptId))) || {};
+    if (resume && Object.keys(recorded).length === 0) {
+      // An attempt from before passes were recorded ran one (Standards) session.
+      const [only] = resume.sessions;
+      if (resume.sessions.length === 1 && only) recorded.standards = only;
+      else if (resume.sessions.length > 1) {
+        throw new ReviewSessionUnavailable("the attempt's sessions are not recorded by pass");
+      }
+    }
+    let recording = Promise.resolve();
+    const remember = (pass: Pass, sessionId: string) => {
+      recorded[pass] = sessionId;
+      const snapshotOfRecord = { ...recorded };
+      recording = recording.then(() => passes.save(attemptId, snapshotOfRecord)).catch(() => {});
+    };
 
     const cancelWhenObsolete = (sessionId: string) => {
       const obsolete = () => {
@@ -139,8 +225,7 @@ export function generalReviewAnalysis(options: GeneralReviewOptions): ReviewAnal
       if (signal.aborted) obsolete();
       else signal.addEventListener("abort", obsolete, { once: true });
     };
-    const resumed = resume?.sessions.at(-1);
-    const settle = async (turn: Promise<EveTurn>): Promise<EveTurn> => {
+    const settle = async (turn: Promise<EveTurn>, resumed: boolean): Promise<EveTurn> => {
       const settled = await turn.catch((error: unknown) => {
         if (error instanceof EveConfigError) throw new ReviewAnalysisError("config", error.message);
         if (error instanceof EveSessionUnavailable)
@@ -159,77 +244,246 @@ export function generalReviewAnalysis(options: GeneralReviewOptions): ReviewAnal
       throw resumed ? new ReviewSessionUnavailable(failure) : new Error(failure);
     };
 
-    let turn: EveTurn;
-    if (resumed) {
-      cancelWhenObsolete(resumed);
-      turn = await settle(sessions.resume(resumed, signal));
-    } else {
-      turn = await settle(
-        sessions.start(
-          reviewBrief(request, snapshot, attemptId, changed, rules),
-          attemptId,
-          signal,
-          (sessionId) => {
-            recordSession(sessionId);
-            cancelWhenObsolete(sessionId);
-          },
-          { outputSchema: REVIEW_OUTPUT_SCHEMA },
-        ),
-      );
+    /** Sessions still running for this attempt, cancelled when a sibling pass fails. */
+    const running = new Set<string>();
+    async function runPass<T>(
+      pass: Pass,
+      brief: () => string,
+      outputSchema: Record<string, unknown>,
+      check: (turn: EveTurn, calls: EveCall[]) => Promise<{ issues: string[]; value: T | null }>,
+      correct: (issues: string[]) => string,
+    ): Promise<{ value: T; sessionId: string; calls: EveCall[] }> {
+      const resumed = recorded[pass];
+      let turn: EveTurn;
+      if (resumed) {
+        cancelWhenObsolete(resumed);
+        turn = await settle(sessions.resume(resumed, signal), true);
+      } else {
+        turn = await settle(
+          sessions.start(
+            brief(),
+            attemptId,
+            signal,
+            (sessionId) => {
+              running.add(sessionId);
+              recordSession(sessionId);
+              remember(pass, sessionId);
+              cancelWhenObsolete(sessionId);
+            },
+            { outputSchema },
+          ),
+          false,
+        );
+      }
+      const sessionId = turn.sessionId;
+      const calls = [...turn.calls];
+      let answer = await check(turn, calls);
+      if (answer.issues.length > 0) {
+        const corrected = await settle(
+          sessions.send(sessionId, correct(answer.issues), 1, signal, { outputSchema }),
+          Boolean(resumed),
+        );
+        calls.push(...corrected.calls);
+        answer = await check(corrected, calls);
+      }
+      running.delete(sessionId);
+      if (answer.issues.length > 0 || answer.value === null) {
+        throw new Error(
+          `${pass} report rejected after one correction: ${answer.issues.slice(0, 5).join("; ")}`,
+        );
+      }
+      return { value: answer.value, sessionId, calls };
     }
-    const sessionId = turn.sessionId;
-    const calls = [...turn.calls];
-    let answer = await assess(turn, calls);
-    if (answer.issues.length > 0) {
-      const corrected = await settle(
-        sessions.send(sessionId, correction(answer.issues), 1, signal, {
-          outputSchema: REVIEW_OUTPUT_SCHEMA,
-        }),
-      );
-      calls.push(...corrected.calls);
-      answer = await assess(corrected, calls);
-    }
-    if (answer.issues.length > 0 || !answer.result) {
-      throw new Error(
-        `Review report rejected after one correction: ${answer.issues.slice(0, 5).join("; ")}`,
-      );
-    }
-    return answer.result;
 
-    async function assess(
-      latest: EveTurn,
-      allCalls: EveCall[],
-    ): Promise<{ issues: string[]; result: ReviewAnalysisResult | null }> {
-      const parsed = modelReport.safeParse(latest.result ?? jsonIn(latest.reply));
-      if (!parsed.success) {
-        return {
-          issues: [
-            `the report did not match the required structure (${parsed.error.issues
-              .slice(0, 3)
-              .map((issue) => `${issue.path.join(".") || "report"}: ${issue.message}`)
-              .join("; ")})`,
-          ],
-          result: null,
-        };
+    const standardsPass = runPass(
+      "standards",
+      () => reviewBrief(request, snapshot, attemptId, changed, rules, requirements),
+      REVIEW_OUTPUT_SCHEMA,
+      async (latest, allCalls) => {
+        const parsed = structured(modelReport, latest);
+        if (!parsed.success) return { issues: [parsed.issue], value: null };
+        const model = parsed.data;
+        const inspection = inspectionOf(allCalls, changed, rules);
+        const issues = [
+          ...(await locationIssues(snapshot, model.findings, inspection.files, changed)),
+          ...ruleChangeIssues(model, rules),
+          ...verdictIssues(model.verdict, model.findings),
+          ...model.findings
+            .filter((finding) => finding.severity === "blocking" && !finding.source)
+            .map(
+              (finding) =>
+                `blocking finding "${finding.title.slice(0, 80)}" must name in source the project rule it violates, or the correctness property it breaks`,
+            ),
+        ];
+        return { issues, value: issues.length === 0 ? { model, inspection } : null };
+      },
+      correction,
+    );
+    const specPass =
+      retrieved.length === 0
+        ? null
+        : runPass(
+            "spec",
+            () => specBrief(request, snapshot, attemptId, changed, requirements),
+            SPEC_OUTPUT_SCHEMA,
+            async (latest, allCalls) => {
+              const parsed = structured(specModelReport, latest);
+              if (!parsed.success) return { issues: [parsed.issue], value: null };
+              const model = parsed.data;
+              const files = inspectionOf(allCalls, changed, []).files;
+              const issues = [
+                ...specIssues(model, requirements),
+                ...(await locationIssues(snapshot, model.findings, files, changed)),
+              ];
+              return { issues, value: issues.length === 0 ? { model, files } : null };
+            },
+            specCorrection,
+          );
+    let standards: Awaited<typeof standardsPass>;
+    let spec: Awaited<NonNullable<typeof specPass>> | null;
+    try {
+      [standards, spec] = await Promise.all([standardsPass, specPass]);
+    } catch (error) {
+      // A pass that cannot finish fails the attempt: stop its sibling spending inference. An
+      // aborted attempt is left to its own handling (a stopping reviewer keeps sessions to resume).
+      if (!signal.aborted) {
+        for (const sessionId of running) sessions.cancel(sessionId).catch(() => {});
       }
-      const model = parsed.data;
-      const inspection = inspectionOf(allCalls, changed, rules);
-      const issues = [
-        ...(await locationIssues(snapshot, model, inspection, changed)),
-        ...ruleChangeIssues(model, rules),
-      ];
-      const result = synthesize(request, snapshot, model, inspection, sessionId);
-      const checked = reviewReport.safeParse({
-        schema: REVIEW_REPORT_SCHEMA,
-        binding: bindingOf(input),
-        ...result,
-      });
-      if (!checked.success) {
-        issues.push(...checked.error.issues.slice(0, 5).map((issue) => issue.message));
-      }
-      return { issues, result: issues.length === 0 ? result : null };
+      await Promise.allSettled([standardsPass, specPass]);
+      throw error;
     }
+
+    const standardsFindings = toFindings(standards.value.model.findings);
+    const appliedSpec =
+      spec?.value.model.sources.some((entry) => entry.assessment === "applied") ?? false;
+    const specOnAxis = spec && appliedSpec ? specFindings(spec.value.model, requirements) : [];
+    let findings = [...standardsFindings, ...specOnAxis];
+    let contradictions: ReviewContradiction[] = [];
+    let explanation = standards.value.model.explanation;
+    let confidence = standards.value.model.confidence;
+    const modelLimitations = [
+      ...standards.value.model.limitations,
+      ...(spec?.value.model.limitations ?? []),
+    ];
+    const sessionIds = [standards.sessionId, ...(spec ? [spec.sessionId] : [])];
+    let synthesisCalls: EveCall[] = [];
+    if (spec && appliedSpec) {
+      const labels = labelled(standardsFindings, specOnAxis);
+      const done = await runPass(
+        "synthesis",
+        () =>
+          synthesisBrief({
+            attemptId,
+            headSha: snapshot.headSha,
+            standards: {
+              verdict: standards.value.model.verdict,
+              rationale: standards.value.model.confidence.rationale,
+              explanation: standards.value.model.explanation,
+              findings: standardsFindings,
+            },
+            spec: {
+              verdict: spec.value.model.verdict,
+              rationale: spec.value.model.confidence.rationale,
+              scope: spec.value.model.scope,
+              findings: specOnAxis,
+            },
+            findings: labels,
+          }),
+        SYNTHESIS_OUTPUT_SCHEMA,
+        async (latest) => {
+          const parsed = structured(synthesisModelReport, latest);
+          if (!parsed.success) return { issues: [parsed.issue], value: null };
+          const issues = synthesisIssues(parsed.data, labels);
+          return { issues, value: issues.length === 0 ? parsed.data : null };
+        },
+        synthesisCorrection,
+      );
+      const applied = synthesized(done.value, labels);
+      findings = applied.findings;
+      contradictions = applied.contradictions;
+      explanation = done.value.explanation;
+      confidence = done.value.confidence;
+      modelLimitations.push(...done.value.limitations);
+      sessionIds.push(done.sessionId);
+      synthesisCalls = done.calls;
+    }
+    await recording;
+
+    const result = assemble({
+      request,
+      snapshot,
+      requirements,
+      standards: standards.value,
+      spec: spec && { ...spec.value, calls: spec.calls },
+      appliedSpec,
+      findings,
+      contradictions,
+      explanation,
+      confidence,
+      modelLimitations,
+      sessionIds,
+      extraFiles: [
+        ...(spec?.value.files ?? []),
+        ...inspectionOf(synthesisCalls, changed, []).files,
+      ],
+    });
+    const checked = reviewReport.safeParse({
+      schema: REVIEW_REPORT_SCHEMA,
+      binding: bindingOf(input),
+      ...result,
+    });
+    if (!checked.success) {
+      throw new Error(
+        `Review report failed the contract: ${checked.error.issues
+          .slice(0, 5)
+          .map((issue) => issue.message)
+          .join("; ")}`,
+      );
+    }
+    return result;
   };
+}
+
+/** A turn's structured result (or a JSON object in its reply), parsed against a pass's schema. */
+function structured<T>(
+  schema: z.ZodType<T>,
+  turn: EveTurn,
+): { success: true; data: T } | { success: false; issue: string } {
+  const parsed = schema.safeParse(turn.result ?? jsonIn(turn.reply));
+  if (parsed.success) return { success: true, data: parsed.data };
+  return {
+    success: false,
+    issue: `the report did not match the required structure (${parsed.error.issues
+      .slice(0, 3)
+      .map((issue) => `${issue.path.join(".") || "report"}: ${issue.message}`)
+      .join("; ")})`,
+  };
+}
+
+function verdictIssues(verdict: string, findings: { severity: string }[]): string[] {
+  const blocking = findings.some((finding) => finding.severity === "blocking");
+  if (verdict === "FAIL" && !blocking) return ["a FAIL verdict needs a blocking finding"];
+  if (verdict === "PASS" && blocking) return ["a PASS verdict cannot keep blocking findings"];
+  return [];
+}
+
+function toFindings(findings: ModelReport["findings"]): ReviewFinding[] {
+  return findings.map((finding) => ({
+    axis: "standards",
+    severity: finding.severity,
+    title: finding.title,
+    detail: finding.detail,
+    ...(finding.location
+      ? {
+          location: {
+            path: finding.location.path,
+            ...(finding.location.line ? { line: finding.location.line } : {}),
+            ...(finding.location.endLine ? { endLine: finding.location.endLine } : {}),
+          },
+        }
+      : {}),
+    ...(finding.source ? { source: finding.source } : {}),
+  }));
 }
 
 const bindingOf = ({ request, taskId, attemptId }: ReviewAnalysisInput) => ({
@@ -255,32 +509,67 @@ function jsonIn(reply: string): unknown {
   }
 }
 
-function specCoverage(request: ReviewRequest): {
-  spec: "unavailable" | "not-performed";
-  limitation: string;
-} {
-  const count = request.requirements.length;
-  return count === 0
-    ? {
-        spec: "unavailable",
-        limitation:
-          "No specification is linked to this PR: this is a general review against the repository's own rules and engineering correctness, not a spec review.",
-      }
-    : {
-        spec: "not-performed",
-        limitation: `The PR links ${count} requirement source${count === 1 ? "" : "s"}; this reviewer release does not retrieve them, so no spec compliance is claimed.`,
-      };
+/** Spec coverage of a review that never reached its passes: nothing was retrieved or reviewed. */
+function unreviewedSpec(request: ReviewRequest): "unavailable" | "not-performed" {
+  return request.requirements.length === 0 ? "unavailable" : "not-performed";
 }
 
-/** Merged coverage of [from, to) ranges reaching `total`. */
-function covers(ranges: [number, number][], start: number, total: number): boolean {
-  let reached = start;
-  for (const [from, to] of [...ranges].sort((a, b) => a[0] - b[0])) {
-    if (from > reached) return false;
-    reached = Math.max(reached, to);
-    if (reached >= total) return true;
+const GENERAL_ONLY =
+  "this is a general review against the repository's own rules and engineering correctness, not a spec review";
+
+const NO_SPECIFICATION = `No specification is linked to this PR: ${GENERAL_ONLY}.`;
+
+/** What the report says about Spec coverage and each source, decided from what was retrieved and assessed. */
+function specStatements(
+  requirements: RetrievedRequirements,
+  sources: RequirementSource[],
+  applied: boolean,
+): string[] {
+  if (sources.length === 0) return [NO_SPECIFICATION];
+  const label = (source: RequirementSource) => `${source.id} (${source.url})`;
+  const statements: string[] = [];
+  const retrieved = sources.filter((source) => source.status === "retrieved");
+  if (retrieved.length === 0) {
+    statements.push(`No linked requirement source could be read: ${GENERAL_ONLY}.`);
+  } else if (!applied) {
+    statements.push(
+      `No linked source states requirements for this change, so no spec compliance is claimed: ${GENERAL_ONLY}.`,
+    );
+  } else {
+    const used = retrieved.filter((source) => source.assessment?.use === "applied");
+    statements.push(
+      `Spec review against ${used.map(label).join(", ")} within the scope the change affects and claims to finish; requirements outside that scope were not reviewed as missing.`,
+    );
   }
-  return reached >= total;
+  for (const source of sources) {
+    if (source.status === "inaccessible") {
+      statements.push(
+        `${label(source)} could not be read: ${source.detail}. Its requirements were not reviewed.`,
+      );
+      continue;
+    }
+    const use = source.assessment?.use;
+    if (use && use !== "applied") {
+      statements.push(
+        `${label(source)} was not reviewed against as requirements (${use}): ${source.assessment?.detail}`,
+      );
+    }
+    if (use === "applied" && source.version?.truncated) {
+      statements.push(
+        `${label(source)} was truncated at retrieval: only its first ${source.version.bytes} bytes were available.`,
+      );
+    } else if (use === "applied" && source.read !== "complete") {
+      statements.push(
+        `${label(source)} was ${source.read === "none" ? "not read" : "only partly read"} by the Spec pass.`,
+      );
+    }
+  }
+  if (requirements.description?.status === "unavailable" && retrieved.length > 0) {
+    statements.push(
+      `The PR description could not be read (${requirements.description.detail}), so its stated scope was not considered.`,
+    );
+  }
+  return statements;
 }
 
 /**
@@ -294,12 +583,9 @@ function inspectionOf(
   changed: ChangedFile[],
   rules: ProjectRule[],
 ): ReviewInspection {
-  const records: InspectionRecord[] = calls
-    .filter((call) => call.outcome === "completed")
-    .map((call) => (call.output as { inspection?: InspectionRecord } | undefined)?.inspection)
-    .filter((record): record is InspectionRecord =>
-      Boolean(record && typeof record.path === "string"),
-    );
+  const records: InspectionRecord[] = recordsOf(calls).filter(
+    (record) => record.scope !== "requirement",
+  );
   const read = (path: string, scope: InspectionRecord["scope"]) => {
     const own = records.filter((record) => record.path === path && record.scope === scope);
     if (own.length === 0) return "none" as const;
@@ -354,13 +640,18 @@ function inspectionOf(
 
 async function locationIssues(
   snapshot: ReviewSnapshot,
-  model: ModelReport,
-  inspection: ReviewInspection,
+  findings: {
+    title: string;
+    location?:
+      | { path: string; line?: number | undefined; endLine?: number | undefined }
+      | undefined;
+  }[],
+  files: string[],
   changed: ChangedFile[],
 ): Promise<string[]> {
   const issues: string[] = [];
-  const inspected = new Set(inspection.files);
-  for (const { location, title } of model.findings) {
+  const inspected = new Set(files);
+  for (const { location, title } of findings) {
     if (!location) continue;
     const where = `finding "${title.slice(0, 80)}" at ${location.path}`;
     if (!inspected.has(location.path)) {
@@ -393,15 +684,45 @@ function ruleChangeIssues(model: ModelReport, rules: ProjectRule[]): string[] {
     );
 }
 
-function synthesize(
-  request: ReviewRequest,
-  snapshot: ReviewSnapshot,
-  model: ModelReport,
-  inspection: ReviewInspection,
-  sessionId: string,
-): ReviewAnalysisResult {
-  const { spec, limitation } = specCoverage(request);
-  const limitations = [STATIC_LIMIT, limitation];
+interface AssembleInput {
+  request: ReviewRequest;
+  snapshot: ReviewSnapshot;
+  requirements: RetrievedRequirements;
+  standards: { model: ModelReport; inspection: ReviewInspection };
+  spec: { model: SpecModelReport; calls: EveCall[] } | null;
+  appliedSpec: boolean;
+  findings: ReviewFinding[];
+  contradictions: ReviewContradiction[];
+  explanation: string;
+  confidence: ModelReport["confidence"];
+  modelLimitations: string[];
+  sessionIds: string[];
+  /** Snapshot files the Spec and synthesis sessions read besides the Standards pass's. */
+  extraFiles: string[];
+}
+
+/** An axis's result: blocking findings decide FAIL; otherwise unread required material or the pass's own INCOMPLETE. */
+function axisVerdict(
+  stated: "PASS" | "FAIL" | "INCOMPLETE",
+  blocking: boolean,
+  gaps: boolean,
+): "PASS" | "FAIL" | "INCOMPLETE" {
+  if (blocking) return "FAIL";
+  return stated === "INCOMPLETE" || gaps ? "INCOMPLETE" : "PASS";
+}
+
+/** The report from both passes and synthesis; every coverage, verdict and disclosure decided by code. */
+function assemble(input: AssembleInput): ReviewAnalysisResult {
+  const { snapshot, requirements, standards, spec, appliedSpec, findings } = input;
+  const inspection = standards.inspection;
+  const sources = sourceRecords(requirements, spec);
+  const blockingOn = (axis: "standards" | "spec") =>
+    findings.some(
+      (finding) =>
+        (finding.axis === axis && finding.severity === "blocking") ||
+        finding.merged?.some((entry) => entry.axis === axis && entry.severity === "blocking"),
+    );
+  const limitations = [STATIC_LIMIT, ...specStatements(requirements, sources, appliedSpec)];
   if (!snapshot.ci) {
     limitations.push(
       `CI results were not available: ${snapshot.ciUnavailable ?? "none could be read"}`,
@@ -412,44 +733,90 @@ function synthesize(
       `${gap.path} was ${gap.reason === "not-inspected" ? "not inspected" : gap.reason === "truncated" ? "only partly read" : `unreadable (${gap.detail ?? "binary"})`}.`,
     );
   }
-  let verdict = model.verdict;
-  if (verdict === "PASS" && inspection.gaps.length > 0) {
-    verdict = "INCOMPLETE";
+  const standardsVerdict = axisVerdict(
+    standards.model.verdict,
+    blockingOn("standards"),
+    inspection.gaps.length > 0,
+  );
+  if (standards.model.verdict === "PASS" && standardsVerdict === "INCOMPLETE") {
     limitations.push(
       `Verdict lowered from PASS to INCOMPLETE: required material was not fully inspected (${inspection.gaps.map((gap) => gap.path).join(", ")}).`,
     );
   }
+  let specVerdict: "PASS" | "FAIL" | "INCOMPLETE" | undefined;
+  if (spec && appliedSpec) {
+    const unread = sources.filter(
+      (source) =>
+        source.assessment?.use === "applied" &&
+        (source.version?.truncated || source.read !== "complete"),
+    );
+    specVerdict = axisVerdict(spec.model.verdict, blockingOn("spec"), unread.length > 0);
+    if (spec.model.verdict === "PASS" && specVerdict === "INCOMPLETE") {
+      limitations.push(
+        `Spec result lowered from PASS to INCOMPLETE: applied requirement sources were not available or read in full (${unread.map((source) => source.id).join(", ")}).`,
+      );
+    }
+  }
+  for (const contradiction of input.contradictions) {
+    if (contradiction.resolution === "unresolved") {
+      limitations.push(`Unresolved contradiction: ${contradiction.detail}`);
+    }
+  }
+  const verdict = findings.some((finding) => finding.severity === "blocking")
+    ? "FAIL"
+    : [standardsVerdict, specVerdict].includes("INCOMPLETE")
+      ? "INCOMPLETE"
+      : "PASS";
   // The standard statements above are the reviewer's own; the model's versions would repeat them.
-  limitations.push(...model.limitations.filter((limit) => !STANDARD_LIMIT.test(limit.trim())));
-  const findings: ReviewFinding[] = model.findings.map((finding) => ({
-    axis: "standards",
-    severity: finding.severity,
-    title: finding.title,
-    detail: finding.detail,
-    ...(finding.location
-      ? {
-          location: {
-            path: finding.location.path,
-            ...(finding.location.line ? { line: finding.location.line } : {}),
-            ...(finding.location.endLine ? { endLine: finding.location.endLine } : {}),
-          },
-        }
-      : {}),
-    ...(finding.source ? { source: finding.source } : {}),
-  }));
+  for (const limit of input.modelLimitations) {
+    if (!STANDARD_LIMIT.test(limit.trim()) && !limitations.includes(limit)) limitations.push(limit);
+  }
+  const files = [...new Set([...inspection.files, ...input.extraFiles])].sort();
   return {
     verdict,
-    confidence: model.confidence,
-    explanation: model.explanation,
-    coverage: { standards: "performed", spec },
+    confidence: input.confidence,
+    explanation: input.explanation,
+    coverage: { standards: "performed", spec: appliedSpec ? "performed" : "unavailable" },
     findings,
     limitations: limitations.slice(0, 50).map((text) => text.slice(0, 1000)),
-    sessions: [sessionId],
-    inspection: { files: inspection.files.slice(0, 2000), gaps: inspection.gaps.slice(0, 500) },
-    ruleChanges: model.ruleChanges,
+    sessions: input.sessionIds,
+    inspection: { files: files.slice(0, 2000), gaps: inspection.gaps.slice(0, 500) },
+    ruleChanges: standards.model.ruleChanges,
     externalEvidence: snapshot.ci
       ? [{ kind: "ci", source: snapshot.ci.source, summary: snapshot.ci.summary }]
       : [],
+    assessments: {
+      standards: { verdict: standardsVerdict, rationale: standards.model.confidence.rationale },
+      ...(spec && specVerdict
+        ? { spec: { verdict: specVerdict, rationale: spec.model.confidence.rationale } }
+        : {}),
+    },
+    ...(sources.length > 0
+      ? {
+          specification: {
+            ...(spec && appliedSpec ? { scope: spec.model.scope } : {}),
+            ...(requirements.description
+              ? {
+                  description:
+                    requirements.description.status === "retrieved"
+                      ? {
+                          status: "retrieved" as const,
+                          version: {
+                            updatedAt: requirements.description.updatedAt,
+                            sha256: requirements.description.sha256,
+                          },
+                        }
+                      : {
+                          status: "unavailable" as const,
+                          detail: requirements.description.detail,
+                        },
+                }
+              : {}),
+            sources,
+          },
+        }
+      : {}),
+    ...(input.contradictions.length > 0 ? { contradictions: input.contradictions } : {}),
   };
 }
 
@@ -462,7 +829,7 @@ function unreviewable(request: ReviewRequest, reason: string): ReviewAnalysisRes
       rationale: "No code was inspected, so there is no basis for confidence in the change.",
     },
     explanation: `The pinned snapshot of ${request.repository.fullName}#${request.pullRequest.number} could not be obtained, so the change was not reviewed.`,
-    coverage: { standards: "not-performed", spec: specCoverage(request).spec },
+    coverage: { standards: "not-performed", spec: unreviewedSpec(request) },
     findings: [],
     limitations: [reason.slice(0, 1000)],
     sessions: [],
@@ -491,9 +858,13 @@ function reviewBrief(
   attemptId: string,
   changed: ChangedFile[],
   rules: ProjectRule[],
+  requirements: RetrievedRequirements,
 ): string {
   const { pullRequest, repository } = request;
-  const { limitation } = specCoverage(request);
+  const specRuns = requirements.sources.some((source) => source.status === "retrieved");
+  const limitation = specRuns
+    ? "Linked requirements are reviewed in a separate, independent Spec pass: review this change against the project's rules and engineering correctness."
+    : (specStatements(requirements, requirements.sources, false)[0] ?? NO_SPECIFICATION);
   return [
     `Review attempt ${attemptId}: ${repository.fullName} pull request #${pullRequest.number}.`,
     `Head commit ${snapshot.headSha}; target branch ${snapshot.baseRef} at ${snapshot.baseSha}; merge base ${snapshot.mergeBase}.`,
@@ -513,6 +884,6 @@ function reviewBrief(
       : `Existing CI results are not available: ${snapshot.ciUnavailable ?? "none could be read"}.`,
     limitation,
     "",
-    "Read every material changed file's diff in full (page with nextOffset until it is null), read every required rule in full at the base, consult accepted ADRs and surrounding code where relevant, then return the report.",
+    "This is the Standards pass. Read every material changed file's diff in full (page with nextOffset until it is null), read every required rule in full at the base, consult accepted ADRs and surrounding code where relevant, then return the report.",
   ].join("\n");
 }

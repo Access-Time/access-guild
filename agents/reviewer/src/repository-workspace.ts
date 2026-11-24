@@ -18,11 +18,34 @@ export interface RepositoryRemote {
   allowFile?: boolean;
 }
 
+/**
+ * GitHub content of the review task's repository, read by trusted reviewer code with the same
+ * capability as the snapshot: requirement sources and the PR's description. Each read throws
+ * `SourceUnavailable` with the reason when the content cannot be read (no permission, not found);
+ * other errors are transient.
+ */
+export interface GitHubReader {
+  /** The one repository the access covers; content anywhere else is outside it. */
+  repository: string;
+  pullRequest(number: number): Promise<{ title: string; body: string; updatedAt: string }>;
+  issue(number: number): Promise<{
+    title: string;
+    body: string;
+    state: string;
+    updatedAt: string;
+    comments: { author: string; body: string; createdAt: string }[];
+  }>;
+  /** A file at a ref (branch, tag or commit); `sha` is its blob. */
+  file(path: string, ref: string): Promise<{ content: Buffer; sha: string }>;
+}
+
 /** Hands out remotes for one review task, and existing CI results with the same capability. */
 export interface RepositorySource {
   /** `refresh`: the previous credential was refused; get a new one. */
   remote(options: { refresh: boolean }): Promise<RepositoryRemote>;
   ci?(): Promise<{ ci: CiEvidence | null; unavailable?: string }>;
+  /** Requirement sources in the repository, when this source can read GitHub. */
+  github?: GitHubReader;
 }
 
 /** The pinned commits cannot be obtained: the review must not go on against anything else. */
@@ -186,6 +209,8 @@ export function repositoryWorkspace(root: string) {
   }
 
   return {
+    /** The workspace volume: attempt records beside the snapshots live under it. */
+    root,
     /** The snapshot an attempt was bound to, if any. */
     load: (attemptId: string) => store.load(attemptId),
 

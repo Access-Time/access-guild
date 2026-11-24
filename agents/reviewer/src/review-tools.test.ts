@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { requirementStore } from "./requirement-sources.ts";
 import type { ReviewSnapshot } from "./review-snapshot.ts";
 import { REVIEW_TOOL_NAMES, reviewTools, snapshotStore } from "./review-tools.ts";
 import {
@@ -34,6 +35,34 @@ beforeAll(async () => {
     },
   };
   await snapshotStore(root).save(snapshot);
+  await requirementStore(root).save(ATTEMPT, {
+    sources: [
+      {
+        id: "R1",
+        kind: "link",
+        url: "https://docs.example.org/spec.md",
+        status: "retrieved",
+        text: `# Spec\n\n${"Refunds are refused after 30 days. ".repeat(2000)}`,
+        version: {
+          retrievedAt: "2026-11-24T10:00:00.000Z",
+          sha256: "d".repeat(64),
+          bytes: 70_008,
+          truncated: false,
+        },
+      },
+      {
+        id: "R2",
+        kind: "link",
+        url: "https://www.notion.so/acme/x",
+        status: "inaccessible",
+        detail: "Notion needs an integration this reviewer does not have",
+      },
+    ],
+    description: {
+      status: "unavailable",
+      detail: "the installation does not grant Pull requests read",
+    },
+  });
   tools = reviewTools(root);
 });
 
@@ -48,6 +77,7 @@ describe("review tools over a pinned snapshot", () => {
       "list_snapshot_directory",
       "read_ci_evidence",
       "read_diff",
+      "read_requirement_source",
       "read_snapshot_file",
       "search_snapshot",
     ]);
@@ -220,10 +250,47 @@ describe("review tools over a pinned snapshot", () => {
             ? { path: "AGENTS.md" }
             : name === "search_snapshot"
               ? { pattern: "x" }
-              : {},
+              : name === "read_requirement_source"
+                ? { id: "R1" }
+                : {},
       );
     expect(fixtureGit(repo.dir, "for-each-ref")).toBe(refsBefore);
     expect(fixtureGit(repo.dir, "status", "--porcelain")).toBe("");
     expect(readdirSync(repo.dir).sort()).toEqual(filesBefore);
+  });
+
+  it("reads a retrieved requirement source in pages and records what was read, never guessing an unread one", async () => {
+    const first = (await call("read_requirement_source", { id: "R1" })) as {
+      content: string;
+      nextOffset: number | null;
+      inspection: { path: string; scope: string; from: number; to: number; total: number };
+    };
+    expect(first.content.startsWith("# Spec")).toBe(true);
+    expect(first.inspection).toEqual({
+      path: "R1",
+      scope: "requirement",
+      from: 0,
+      to: 40_000,
+      total: 70_008,
+    });
+    const second = (await call("read_requirement_source", {
+      id: "R1",
+      offset: first.nextOffset,
+    })) as { nextOffset: number | null; inspection: { to: number } };
+    expect(second.nextOffset).toBeNull();
+    expect(second.inspection.to).toBe(70_008);
+
+    await expect(call("read_requirement_source", { id: "R2" })).rejects.toThrow(
+      /could not be retrieved.*integration.*do not assume/,
+    );
+    await expect(call("read_requirement_source", { id: "PR" })).rejects.toThrow(
+      /description could not be read.*Pull requests read/,
+    );
+    await expect(call("read_requirement_source", { id: "R9" })).rejects.toThrow(
+      /No requirement source R9/,
+    );
+    await expect(call("read_requirement_source", { id: "R1" }, "review-999-e1-a1")).rejects.toThrow(
+      /No review snapshot/,
+    );
   });
 });

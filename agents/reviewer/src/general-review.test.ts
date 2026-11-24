@@ -361,11 +361,11 @@ describe("general review of a pinned PR snapshot", () => {
     expect(result.ruleChanges?.[0]?.assessment).toBe("weakens");
   });
 
-  it("discloses linked requirements it does not review without claiming spec compliance", async () => {
+  it("discloses a linked requirement it cannot read and stays a general review, claiming no spec compliance", async () => {
     repo = createFixtureRepository();
     const request = {
       ...requestFor(repo),
-      requirements: [{ kind: "link" as const, url: "https://example.test/spec.md" }],
+      requirements: [{ kind: "link" as const, url: "https://www.notion.so/acme/spec-0123" }],
     };
     const { result } = await analyze(
       repo,
@@ -373,10 +373,10 @@ describe("general review of a pinned PR snapshot", () => {
       { request },
     );
 
-    expect(result.coverage).toEqual({ standards: "performed", spec: "not-performed" });
-    expect(result.limitations.join("\n")).toMatch(
-      /links 1 requirement source.*no spec compliance is claimed/i,
-    );
+    expect(eve?.sessions).toEqual(["ses_1"]);
+    expect(result.coverage).toEqual({ standards: "performed", spec: "unavailable" });
+    expect(result.limitations.join("\n")).toMatch(/No linked requirement source could be read/);
+    expect(result.limitations.join("\n")).toMatch(/R1 .*notion.*could not be read/i);
     expect(result.findings.every((finding) => finding.axis === "standards")).toBe(true);
   });
 

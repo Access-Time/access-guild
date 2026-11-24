@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { readCredential } from "./credentials.ts";
-import { RepositoryAccessRefused, type RepositorySource } from "./repository-workspace.ts";
+import { SourceUnavailable } from "./public-page.ts";
+import {
+  type GitHubReader,
+  RepositoryAccessRefused,
+  type RepositorySource,
+} from "./repository-workspace.ts";
 import type { CiEvidence } from "./review-snapshot.ts";
 
 /** Repository access is not set up: the bridge URL or the reviewer access key is missing. */
@@ -48,6 +53,45 @@ export interface BridgeSourceOptions {
 }
 
 const MAX_CHECKS = 100;
+const MAX_COMMENTS = 30;
+const MAX_TEXT = 60_000;
+
+const issueResponse = z.object({
+  title: z.string(),
+  body: z.string().nullable().optional(),
+  state: z.string(),
+  updated_at: z.string(),
+});
+const commentsResponse = z.array(
+  z.object({
+    user: z.object({ login: z.string() }).nullable().optional(),
+    body: z.string().nullable().optional(),
+    created_at: z.string(),
+  }),
+);
+const pullResponse = z.object({
+  title: z.string(),
+  body: z.string().nullable().optional(),
+  updated_at: z.string(),
+});
+const fileResponse = z.union([
+  z.object({
+    type: z.string(),
+    encoding: z.string().optional(),
+    content: z.string().optional(),
+    sha: z.string(),
+  }),
+  z.array(z.unknown()),
+]);
+
+/** GitHub refused or lacks the content: a reason to disclose, not a failure to retry. */
+class GitHubRefused extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`GitHub answered ${status}`);
+    this.status = status;
+  }
+}
 
 /**
  * Repository access through the GitHub bridge: a read-only, single-repository installation token
@@ -106,7 +150,7 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
     return parsed.data;
   }
 
-  async function github<T>(schema: z.ZodType<T>, path: string, token: string, apiUrl: string) {
+  async function getJson<T>(schema: z.ZodType<T>, path: string, token: string, apiUrl: string) {
     const response = await send(`${apiUrl}${path}`, {
       headers: {
         accept: "application/vnd.github+json",
@@ -115,11 +159,96 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
       },
       signal: options.signal,
     });
+    if ([401, 403, 404, 410, 422].includes(response.status)) {
+      throw new GitHubRefused(response.status);
+    }
     if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
     return schema.parse(await response.json());
   }
 
+  /** A read the grant must permit; refused or missing content is disclosed, not retried. */
+  async function read<T>(
+    permission: string,
+    label: string,
+    schema: z.ZodType<T>,
+    path: string,
+  ): Promise<T> {
+    const current = latest ?? (await grant());
+    if (!current.permissions[permission]) {
+      throw new SourceUnavailable(
+        `the GitHub App installation does not grant ${label} read, so it was not read`,
+      );
+    }
+    try {
+      return await getJson(schema, path, current.token, current.apiUrl ?? "https://api.github.com");
+    } catch (error) {
+      if (error instanceof GitHubRefused) {
+        throw new SourceUnavailable(
+          error.status === 404 || error.status === 410
+            ? `GitHub has no such ${label.toLowerCase()} content in ${options.repository.fullName} (${error.status})`
+            : `GitHub refused the read (${error.status})`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  const repo = `/repos/${options.repository.fullName}`;
+  const reader: GitHubReader = {
+    repository: options.repository.fullName,
+    async pullRequest(number) {
+      const pull = await read(
+        "pull_requests",
+        "Pull requests",
+        pullResponse,
+        `${repo}/pulls/${number}`,
+      );
+      return {
+        title: pull.title,
+        body: (pull.body ?? "").slice(0, MAX_TEXT),
+        updatedAt: pull.updated_at,
+      };
+    },
+    async issue(number) {
+      const issue = await read("issues", "Issues", issueResponse, `${repo}/issues/${number}`);
+      const comments = await read(
+        "issues",
+        "Issues",
+        commentsResponse,
+        `${repo}/issues/${number}/comments?per_page=${MAX_COMMENTS}`,
+      );
+      return {
+        title: issue.title,
+        body: (issue.body ?? "").slice(0, MAX_TEXT),
+        state: issue.state,
+        updatedAt: issue.updated_at,
+        comments: comments.map((comment) => ({
+          author: comment.user?.login ?? "(deleted account)",
+          body: (comment.body ?? "").slice(0, MAX_TEXT),
+          createdAt: comment.created_at,
+        })),
+      };
+    },
+    async file(path, ref) {
+      const encoded = path.split("/").map(encodeURIComponent).join("/");
+      const file = await read(
+        "contents",
+        "Contents",
+        fileResponse,
+        `${repo}/contents/${encoded}?ref=${encodeURIComponent(ref)}`,
+      );
+      if (Array.isArray(file) || file.type !== "file") {
+        throw new SourceUnavailable(`${path} at ${ref} is a directory, not a file`);
+      }
+      if (file.encoding !== "base64" || file.content === undefined) {
+        throw new SourceUnavailable(`${path} at ${ref} is too large for GitHub's contents read`);
+      }
+      return { content: Buffer.from(file.content, "base64"), sha: file.sha };
+    },
+  };
+
   return {
+    github: reader,
     async remote({ refresh }) {
       const current = refresh || !latest ? await grant() : latest;
       return { url: current.repository.cloneUrl, token: current.token };
@@ -139,7 +268,7 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
       const checks: CiEvidence["checks"] = [];
       const parts: string[] = [];
       if (permissions.checks) {
-        const runs = await github(
+        const runs = await getJson(
           checkRuns,
           `${commit}/check-runs?per_page=${MAX_CHECKS}`,
           token,
@@ -155,7 +284,7 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
         parts.push(`${runs.total_count} check runs`);
       }
       if (permissions.statuses) {
-        const status = await github(combinedStatus, `${commit}/status`, token, apiUrl);
+        const status = await getJson(combinedStatus, `${commit}/status`, token, apiUrl);
         checks.push(
           ...status.statuses.map((entry) => ({
             name: entry.context,
