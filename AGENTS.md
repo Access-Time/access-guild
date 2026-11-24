@@ -17,8 +17,8 @@ Self-hosted AI development factory. Start with [architecture](docs/architecture.
 
 - Node 24, pnpm 10. `pnpm install`, then `pnpm validate` before committing (format/lint via Biome, `tsc`, Vitest, builds).
 - `pnpm format` fixes formatting. Each package has `typecheck`, `test` and, where relevant, `build`.
-- Runtime changes need the real acceptance run: `pnpm factory up && pnpm factory verify`. Container health alone is not proof.
-- Bridge changes need hosted acceptance on the deployed bridge: `pnpm factory bridge-verify` (see README). Local rehearsal tests do not prove hosted delivery.
+- Runtime changes need the real acceptance run: `pnpm factory up && pnpm factory verify`. Container health alone is not proof. Review analysis or review tool changes add `--review` (real-model fixture reviews, tool inventory, denied capabilities).
+- Bridge changes need hosted acceptance on the deployed bridge: `pnpm factory bridge-verify` (see README; `--repository-access` for the reviewer's repository access). Local rehearsal tests do not prove hosted delivery.
 - Reviewer Board lifecycle changes need hosted Board acceptance: `pnpm factory board-verify` (see README). Local-backend tests do not prove hosted claim semantics.
 
 ## Hard rules

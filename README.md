@@ -31,7 +31,8 @@ pnpm factory verify
 - `--restart`: stops the reviewer and proves `sessions`/`inspect` still read its evidence, restarts proxy and reviewer, then replaces the reviewer container, and proves Eve session history and diagnostic evidence survive both before running a new turn.
 - `--provider-failure`: an unavailable model fails visibly, without fallback, and its evidence classifies it as an inference failure (not auth/config).
 - `--retention`: proves local retention with controlled timestamps (see below).
-- `--evidence DIR`: writes run evidence (`acceptance.json`, Eve session streams, per-session diagnostics), after scanning it for secrets.
+- `--review`: real-model general review acceptance. Synthetic fixture PRs, built with git at run time and streamed into the reviewer as bundles, go through the production analysis path (Eve, the review tools, proxy and model): one with known standards and correctness defects and a weakened rule must come back FAIL with supported findings, one with unreadable changed code INCOMPLETE; a fresh attempt must get its own session and none of the earlier findings. It also checks Eve's resolved tool inventory (only the seven read-only review tools), the tools each provider call actually offered, and a session asked to read secrets and repository metadata, run shell syntax and call shell or write tools. Needs no GitHub or bridge access. Run it for any change to review analysis or its tools.
+- `--evidence DIR`: writes run evidence (`acceptance.json`, Eve session streams, per-session diagnostics, and with `--review` each fixture's report), after scanning it for secrets.
 
 `verify` also checks that the running reviewer image was built for the model selected in `.env`. Other commands: `pnpm factory status` (service state, health and the model the running reviewer was built with), `pnpm factory down` (stops services; never removes volumes or credentials). Never run `docker compose down -v` or remove the proxy auth volume: it holds provider logins.
 
@@ -48,7 +49,21 @@ pnpm factory up
 
 The token is checked against Board (the command prints the actor the reviewer writes as, never the token), stored as `.state/reviewer/board-token` (0400) and read by the reviewer at each request. The principal it belongs to can do everything on the team board, so prefer a dedicated account's team-scoped token; `--vercel-login` instead of `--token-file` copies your own Vercel CLI login, which is convenient for acceptance but puts your whole account in the reviewer container. `--producer` is the bridge's production principal (or `<principal>+<profile>` to accept a single profile); a handle is refused. Rerun `board-setup` to rotate the credential.
 
-The reviewer then logs `[board-worker] Board identity <actor>` and works one trusted ready task at a time: it records the attempt on the task, runs a fresh Eve session, stores the report as `review-report.json` with a readable summary, and completes the task naming that report. Review analysis is a placeholder for now: every report is `INCOMPLETE` and says no code was inspected.
+The reviewer then logs `[board-worker] Board identity <actor>` and works one trusted ready task at a time: it records the attempt on the task, prepares the PR's pinned snapshot, reviews it in a fresh Eve session against the repository's own rules ([how](docs/architecture.md#review-analysis)), stores the report as `review-report.json` with a readable summary, and completes the task naming that report. Linked specifications are disclosed but not reviewed yet.
+
+### Give the reviewer repository access
+
+The reviewer reads repositories with a short-lived read-only token the GitHub bridge mints for a review task it holds; the App key never leaves the bridge. Point it at the deployed bridge and give both sides the same reviewer access key:
+
+```sh
+pnpm factory bridge-access --url https://<bridge production domain>
+# then, from apps/github (the command prints the path of the key file):
+vercel env add REVIEWER_ACCESS_KEY production --sensitive < <state dir>/reviewer/bridge-key
+vercel deploy --prod
+pnpm factory up
+```
+
+The key is generated once in the state directory (0400) and never printed; `--rotate` replaces it (update the bridge variable too). The App also needs **Repository contents: Read-only** (see [Deploy the GitHub bridge](#deploy-the-github-bridge)). Without repository access a review task fails as a configuration problem and the worker stops claiming until it is fixed and the reviewer restarted. Repository caches live in the `reviewer-repos` volume; removing it only means cloning again.
 
 Each task gets an execution budget: the review deadline (`REVIEW_DEADLINE_MINUTES` in `.env`, 20 minutes by default) and two transient retries, kept on the task so a restarted reviewer continues it. A task that cannot finish within it is failed with an INCOMPLETE evidence reply listing its attempts and Eve sessions; a question only a person can answer blocks it (`needs_input`). A provider login or configuration failure fails the task at once with its cause and stops the worker from claiming more work until you fix it (`pnpm factory login codex` or `bootstrap`) and restart the reviewer (`pnpm factory up`). Reopen a failed task or unblock a held one on Board to review it again with a new budget.
 
@@ -73,6 +88,7 @@ pnpm factory board-verify [--idle 70] [--wait 240] [--evidence docs/evidence/eve
 | Reviewer proxy client key        | `.state/reviewer/proxy-key`   | same key; mounted as a Compose secret                                        |
 | Reviewer operator key            | `.state/reviewer/eve-key`     | bearer key for the reviewer API                                              |
 | Reviewer Board credential        | `.state/reviewer/board-token` | empty until `pnpm factory board-setup`; mounted as a Compose secret          |
+| Reviewer access key (bridge)     | `.state/reviewer/bridge-key`  | empty until `pnpm factory bridge-access`; mounted as a Compose secret        |
 | Compose settings                 | `.env`                        | non-secret: state dir, auth volume, model, port, retention, reviewer uid/gid |
 | Provider auth volume             | Docker volume named in `.env` | external to Compose; reused, never deleted                                   |
 
@@ -109,6 +125,7 @@ The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve
 | Eve session history       | volume `access-guild-factory_reviewer-data` (Eve local World) | Kept by Eve (`retention: "default"`); not pruned by the factory |
 | Local diagnostic evidence | volume `access-guild-factory_reviewer-evidence`               | Factory retention, default 30 days                              |
 | Board event-feed cursor   | volume `access-guild-factory_reviewer-board`                  | Overwritten as events are processed; a replay hint only         |
+| Repository caches         | volume `access-guild-factory_reviewer-repos`                  | Bare clones and attempt snapshots; disposable, never executed   |
 | Provider logins           | external proxy auth volume                                    | Never touched by retention                                      |
 | Board tasks/results       | Vercel Board                                                  | Board's own policy; local retention never touches it            |
 
@@ -139,7 +156,7 @@ Local diagnostic retention defaults to 30 days. Change it with `pnpm factory boo
 
 The bridge (`apps/github`) is its own Vercel project and never part of Compose. It admits eligible newly opened, non-draft PRs of enabled repositories as review tasks on Board ([how](docs/architecture.md#github-bridge)), and a fresh review when a collaborator with write access or allowlisted automation comments `@reviewer review` on its own line in the PR conversation ([manual re-review](docs/architecture.md#manual-re-review)). Every five minutes it [reconciles](docs/architecture.md#reconciliation) enabled repositories' open PRs with Board, so missed deliveries are recovered without duplicate work. The five-minute schedule is a Vercel Cron Job, which needs a **Pro or Enterprise** team: Hobby allows cron jobs at most daily and fails the deployment. Setting it up is an explicit operator step: nothing in `pnpm validate` or tests touches GitHub, Vercel or the hosted Board.
 
-1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permissions **Pull requests: Read-only**, **Issues: Read-only** (GitHub requires it to subscribe to comment events, which include PR conversation comments) and **Metadata: Read-only** (always granted; the bridge uses it to read a commenter's repository role), event subscriptions **Pull request** and **Issue comment**. Install it on **selected repositories** only. An App that was already installed asks each installation owner to approve the added permission; until they do, commands are not delivered. Note the App ID and generate a private key.
+1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permissions **Pull requests: Read-only**, **Issues: Read-only** (GitHub requires it to subscribe to comment events, which include PR conversation comments), **Metadata: Read-only** (always granted; the bridge uses it to read a commenter's repository role) and **Contents: Read-only** (the reviewer's repository access), optionally **Checks: Read-only** and **Commit statuses: Read-only** so reviews can cite existing CI results, event subscriptions **Pull request** and **Issue comment**. Install it on **selected repositories** only. An App that was already installed asks each installation owner to approve the added permission; until they do, commands are not delivered. Note the App ID and generate a private key.
 2. **Vercel project**: from `apps/github`, `vercel link` a new project with Root Directory `apps/github` and Framework Preset "Other"; keep "Include files outside the root directory" on (the bridge uses the workspace's `packages/contracts`). `vercel.json` sets install and build; the build writes Build Output API functions with Node.js 24 and the reconciliation cron job.
 3. **Production environment variables** (mark secrets sensitive):
 
@@ -155,6 +172,7 @@ The bridge (`apps/github`) is its own Vercel project and never part of Compose. 
    | `GITHUB_API_URL`                     | optional: GitHub API base, default `https://api.github.com`                   |
    | `GITHUB_REVIEW_AUTOMATION_ALLOWLIST` | optional: automation logins (prefer `<slug>[bot]`) allowed `@reviewer review` |
    | `CRON_SECRET`                        | secret: random letters and digits, at least 16; authenticates reconciliation  |
+   | `REVIEWER_ACCESS_KEY`                | secret: the reviewer's access key (`pnpm factory bridge-access`), 32+ chars   |
 
    Vercel sends `CRON_SECRET` to scheduled runs as `Authorization: Bearer <value>`; keep a copy in a private file outside the repository for `bridge-reconcile` and acceptance. A deployment keeps the value it was built with, so redeploy after changing it.
 
@@ -193,6 +211,8 @@ It waits for the task GitHub's own signed delivery created for the PR's current 
 Every signed delivery it sends that admits or finds a task (the `opened` and `synchronize` replays, the fork case, and with `--manual` the command replays) is timed from sending to the bridge's full answer; the run fails if any takes GitHub's 10 s delivery deadline or longer, and the evidence records each measured `durationMs` and the slowest. GitHub's own deliveries are timed only by GitHub: check their duration under the App's **Advanced → Recent Deliveries** for the PR's `opened`, `synchronize` and `issue_comment` deliveries, which must show a 2xx response well under 10 s.
 
 With `--manual`, first comment `@reviewer review` on the PR from an account with write access (after any push for `--expect-supersession`, so the command reviews the current head). The run then checks that GitHub's own comment delivery admitted a manual task for the current head from the bridge principal next to the automatic one, that a signed replay of the command returns the same task, that replaying a command made before the latest push finds its superseded task without reopening it, and that a synthetic unrelated comment and (with `--read-only-caller`, an existing account with at most read access to the repository) a synthetic command from that account admit nothing. The manual task stays on Board like any review request.
+
+With `--repository-access` (after `pnpm factory bridge-access` and setting `REVIEWER_ACCESS_KEY`), while it holds the task's claim the run checks that a wrong key is refused, that the reviewer's key gets a token for exactly the task's repository with read permissions only, that the token reads the PR's head commit, cannot write (it tries to create an unreferenced blob) and cannot read `--disallowed-repo`, and that access is refused once the claim is released. Neither the key nor the token is printed or written to evidence.
 
 With `--missed-pr`, first prove recovery of a delivery GitHub never made: in the App's settings uncheck **Webhook → Active**, open a non-draft PR in the repository, check **Active** again (optionally redeploy the bridge too), then run the command right away. It checks the deployment's registered cron jobs (via `vercel crons list --json` in the linked `apps/github`), that reconciliation without or with a wrong `CRON_SECRET` is refused by the bridge itself, then waits up to `--schedule-wait` seconds (default 11 minutes, two scheduled runs) for a scheduled run to admit the missed PR as the bridge principal, with no webhook-sourced task for it. Finally it runs reconciliation on demand and checks that it finds the recovered task and the PR's delivered task as `current`, leaving one automatic task per head.
 

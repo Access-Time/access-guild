@@ -10,6 +10,17 @@ _Avoid_: Chat history
 Requirements identified in GitHub or referenced by a link in a PR, against which its changes are reviewed when accessible. A specification is optional; without accessible requirements, review coverage is general rather than spec-based.
 _Avoid_: Inferred intent
 
+**Review snapshot**:
+The exact base and head commits one review attempt reads, verified and pinned in the reviewer's repository cache and bound to that attempt. Review tools read only it; a later fetch or another attempt cannot change it, and an unobtainable head is never replaced by another commit.
+_Avoid_: Checkout, working copy
+
+**Repository access grant**:
+A short-lived, read-only installation token the GitHub bridge mints for the repository of a review task the reviewer currently holds. It stays in reviewer memory and reaches only git; it never enters Board, model context, reports or logs.
+_Avoid_: GitHub credential, App key
+
+**Governing project rules**:
+A repository's agent guides, coding standards, glossary and accepted ADRs on the PR's target branch, the baseline a review applies. A PR's edits to them are assessed explicitly, never adopted as the baseline.
+
 **General review**:
 A review of PR changes against repository standards and engineering correctness, without claiming compliance with an unavailable specification.
 
