@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ReviewRequest } from "@access-guild/contracts";
@@ -129,6 +129,24 @@ async function startReviewer() {
 
 const taskOf = async (id: string) => (await board.bridge.thread(id)).message.task;
 
+describe("staged acceptance fixtures", () => {
+  it("serves nothing from a staged record that is not a fixture record", async () => {
+    const request = requestOf("board-verify:run-1:malformed");
+    await stage(request.requestId, request);
+    const fixtures = acceptanceFixtures(root);
+    expect(fixtures.sourceFor(request)).not.toBeNull();
+
+    const [record] = readdirSync(join(root, "acceptance-fixtures")).filter((file) =>
+      file.endsWith(".json"),
+    );
+    writeFileSync(
+      join(root, "acceptance-fixtures", record ?? ""),
+      JSON.stringify({ requestId: request.requestId }),
+    );
+    expect(fixtures.sourceFor(request)).toBeNull();
+  });
+});
+
 describe("review tasks worked through the reviewer's real analysis", () => {
   it("completes a staged board-verify task with the report its analysis made of the fixture snapshot", async () => {
     const requestId = "board-verify:run-1:trusted";
@@ -175,7 +193,13 @@ describe("review tasks worked through the reviewer's real analysis", () => {
     );
     expect(task?.reason).toMatch(/^config: Repository access is not set up: GITHUB_BRIDGE_URL/);
     expect(eve?.sessions).toEqual([]);
-    expect(logs.join("\n")).toMatch(/halted: .*bridge-access/);
+    // The worker logs the halt only after Board took the failure, so wait for it.
+    const log = await until(
+      async () => logs.join("\n"),
+      (text) => /halted: /.test(text),
+      5_000,
+    );
+    expect(log).toMatch(/halted: .*bridge-access/);
   }, 30_000);
 
   it("does not serve a board-verify request whose staged fixture names other commits", async () => {

@@ -130,6 +130,18 @@ describe("repository access from the bridge", () => {
     expect((rejected as Error).message).toMatch(/REVIEWER_ACCESS_KEY.*bridge-access/);
     expect((rejected as Error).message).not.toContain(KEY);
 
+    // The bridge's own setup is broken (App key rejected, REVIEWER_ACCESS_KEY unset): every task
+    // would fail alike, so the reviewer stops instead of spending each task's budget.
+    answers.push({
+      status: 500,
+      body: { outcome: "failed", reason: "bridge misconfigured: REVIEWER_ACCESS_KEY is unset" },
+    });
+    const misconfigured = await source()
+      .remote({ refresh: false })
+      .catch((error: unknown) => error);
+    expect(misconfigured).toBeInstanceOf(RepositoryAccessUnconfigured);
+    expect((misconfigured as Error).message).toMatch(/bridge misconfigured.*REVIEWER_ACCESS_KEY/);
+
     await expect(source({ bridgeUrl: "" }).remote({ refresh: false })).rejects.toBeInstanceOf(
       RepositoryAccessUnconfigured,
     );

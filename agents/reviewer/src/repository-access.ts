@@ -147,6 +147,12 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
         `GitHub bridge refused repository access (${response.status}${reason ? `: ${reason}` : ""})`,
       );
     }
+    if (response.status === 500 && reason.startsWith("bridge misconfigured")) {
+      // The bridge's own setup is broken (App key, REVIEWER_ACCESS_KEY): every task would fail alike.
+      throw new RepositoryAccessUnconfigured(
+        `GitHub bridge answered 500: ${reason}; fix the bridge's Vercel settings (see \`pnpm factory bridge-access\`)`,
+      );
+    }
     if (!response.ok) {
       throw new Error(`GitHub bridge answered ${response.status}${reason ? `: ${reason}` : ""}`);
     }

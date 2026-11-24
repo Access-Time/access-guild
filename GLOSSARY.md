@@ -28,7 +28,7 @@ A review of PR changes against repository standards and engineering correctness,
 A review of PR changes against accessible, linked requirements, reported separately from standards findings. It runs as its own fresh pass over the same review snapshot as the Standards pass and is skipped when no requirement source can be read.
 
 **Requirement source**:
-An issue or link the review request identifies as a specification (closing issues, links labelled as specs), retrieved by the reviewer's own code before review: GitHub content of the reviewed repository through its repository access grant, public pages through a bounded fetch, nothing else. The report records each source's retrieved version or why it could not be read, and how the Spec pass judged it (`applied`, `context-only`, `not-requirements`, `ambiguous`, `conflicting`). An unreadable source is disclosed, never guessed at.
+An issue or link the review request identifies as a specification (closing issues, links labelled as specs), retrieved by the reviewer's own code before review: GitHub content of the reviewed repository through its repository access grant, public pages through a bounded fetch, nothing else (a `board-verify` acceptance task's fixture repository stands in for the GitHub content, from what the operator staged). The report records each source's retrieved version or why it could not be read, and how the Spec pass judged it (`applied`, `context-only`, `not-requirements`, `ambiguous`, `conflicting`). An unreadable source is disclosed, never guessed at.
 _Avoid_: Spec URL, ticket
 
 **Spec scope**:

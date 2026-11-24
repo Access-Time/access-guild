@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ReviewRequest } from "@access-guild/contracts";
+import { z } from "zod";
 import { SourceUnavailable } from "./public-page.ts";
 import type { GitHubReader, RepositorySource } from "./repository-workspace.ts";
 
@@ -11,10 +12,10 @@ const BOARD_VERIFY_REQUEST = /^board-verify:\S{1,180}$/;
 
 /** A fixture repository's GitHub content, standing in for what a repository access grant reads. */
 export interface FixtureGitHubContent {
-  issues?: Record<string, { title: string; body: string; state?: string }>;
+  issues?: Record<string, { title: string; body: string; state?: string | undefined }> | undefined;
   /** Files by `path@ref`. */
-  files?: Record<string, string>;
-  pullRequest?: { title: string; body: string };
+  files?: Record<string, string> | undefined;
+  pullRequest?: { title: string; body: string } | undefined;
 }
 
 /** A synthetic repository and PR an operator acceptance run stages for one of its review tasks. */
@@ -26,6 +27,30 @@ export interface StagedFixture {
   pullRequest: { number: number; baseRef: string; baseSha: string; headSha: string };
   github?: FixtureGitHubContent;
 }
+
+/** A staged record as `stage` wrote it; anything else is never served. */
+const stagedRecord = z.object({
+  requestId: z.string(),
+  repository: z.object({ id: z.number(), fullName: z.string() }),
+  pullRequest: z.object({
+    number: z.number(),
+    baseRef: z.string(),
+    baseSha: z.string(),
+    headSha: z.string(),
+  }),
+  github: z
+    .object({
+      issues: z
+        .record(
+          z.string(),
+          z.object({ title: z.string(), body: z.string(), state: z.string().optional() }),
+        )
+        .optional(),
+      files: z.record(z.string(), z.string()).optional(),
+      pullRequest: z.object({ title: z.string(), body: z.string() }).optional(),
+    })
+    .optional(),
+});
 
 const FIXTURE_TIME = "2026-11-24T00:00:00Z";
 
@@ -114,10 +139,11 @@ export function acceptanceFixtures(root: string) {
     sourceFor(request: ReviewRequest): RepositorySource | null {
       if (!BOARD_VERIFY_REQUEST.test(request.requestId)) return null;
       const base = name(request.requestId);
-      let staged: Omit<StagedFixture, "bundle">;
+      let staged: z.infer<typeof stagedRecord>;
       try {
-        staged = JSON.parse(readFileSync(`${base}.json`, "utf8"));
+        staged = stagedRecord.parse(JSON.parse(readFileSync(`${base}.json`, "utf8")));
       } catch {
+        // Nothing staged, or not a fixture record: the bridge serves the request.
         return null;
       }
       const { repository, pullRequest } = request;
