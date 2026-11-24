@@ -1,14 +1,15 @@
 import { join } from "node:path";
 import { BoardError } from "@vercel/board";
+import { acceptanceFixtures } from "./acceptance-fixtures.ts";
 import { boardSettings, reviewerBoard } from "./board-access.ts";
 import { DEFAULT_SECRET_FILES, readCredential } from "./credentials.ts";
-import { eveSessions } from "./eve-session.ts";
+import { type EveSessions, eveSessions } from "./eve-session.ts";
 import { fileEventCursor } from "./event-cursor.ts";
 import { bridgeRepositorySource } from "./repository-access.ts";
 import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
-import { type ReviewWorker, startReviewWorker } from "./review-worker.ts";
+import { type ReviewAnalysis, type ReviewWorker, startReviewWorker } from "./review-worker.ts";
 
 const READY_POLL_MS = 1_000;
 /** The reviewer's own Board volume: only its processed event-feed cursor lives there. */
@@ -32,6 +33,33 @@ async function eveReady(baseUrl: string, signal: AbortSignal): Promise<void> {
   }
 }
 
+/**
+ * The review analysis the Board worker runs: real Eve sessions over the attempt's pinned snapshot,
+ * with repository access from the GitHub bridge for the task the reviewer holds. A task that
+ * `pnpm factory board-verify` made is read from the fixture that run staged for it instead (see
+ * `acceptanceFixtures`). Repository access is checked when a review needs it: a missing bridge URL
+ * or key fails that task as a configuration problem and halts the worker, with the fix in the
+ * cause; a repository the bridge refuses fails only its task.
+ */
+export function runtimeAnalysis(env: NodeJS.ProcessEnv, sessions: EveSessions): ReviewAnalysis {
+  const workspace = repositoryWorkspace(env.REVIEW_WORKSPACE_DIR ?? DEFAULT_WORKSPACE_DIR);
+  const fixtures = acceptanceFixtures(workspace.root);
+  return reviewAnalysis({
+    sessions,
+    workspace,
+    sourceFor: ({ request, taskId, signal }) =>
+      fixtures.sourceFor(request) ??
+      bridgeRepositorySource({
+        bridgeUrl: env.GITHUB_BRIDGE_URL?.trim() ?? "",
+        keyFile: env.BRIDGE_KEY_FILE ?? DEFAULT_SECRET_FILES.bridgeKey,
+        taskId,
+        repository: { id: request.repository.id, fullName: request.repository.fullName },
+        headSha: request.pullRequest.head.sha,
+        signal,
+      }),
+  });
+}
+
 export interface BoardRuntime {
   stop(): Promise<void>;
 }
@@ -52,24 +80,10 @@ export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRu
   readCredential(settings.tokenFile, "Board credential");
   const board = reviewerBoard(settings);
   const baseUrl = `http://127.0.0.1:${env.PORT ?? "3000"}`;
-  // Repository access is checked when a review needs it: a missing bridge URL or key fails that
-  // task as a configuration problem and halts the worker, with the fix in the cause.
-  const analysis = reviewAnalysis({
-    sessions: eveSessions({
-      baseUrl,
-      keyFile: env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey,
-    }),
-    workspace: repositoryWorkspace(env.REVIEW_WORKSPACE_DIR ?? DEFAULT_WORKSPACE_DIR),
-    sourceFor: ({ request, taskId, signal }) =>
-      bridgeRepositorySource({
-        bridgeUrl: env.GITHUB_BRIDGE_URL?.trim() ?? "",
-        keyFile: env.BRIDGE_KEY_FILE ?? DEFAULT_SECRET_FILES.bridgeKey,
-        taskId,
-        repository: { id: request.repository.id, fullName: request.repository.fullName },
-        headSha: request.pullRequest.head.sha,
-        signal,
-      }),
-  });
+  const analysis = runtimeAnalysis(
+    env,
+    eveSessions({ baseUrl, keyFile: env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey }),
+  );
   const stopping = new AbortController();
   let worker: ReviewWorker | undefined;
 

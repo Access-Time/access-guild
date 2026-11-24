@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import {
   REVIEW_REQUEST_SCHEMA,
@@ -6,14 +5,15 @@ import {
   type ReviewRequest,
 } from "@access-guild/contracts";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
+import {
+  acceptanceFixtures,
+  type FixtureGitHubContent,
+  fixtureSource,
+  type StagedFixture,
+} from "./acceptance-fixtures.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { eveSessions } from "./eve-session.ts";
-import { SourceUnavailable } from "./public-page.ts";
-import {
-  type GitHubReader,
-  type RepositorySource,
-  repositoryWorkspace,
-} from "./repository-workspace.ts";
+import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
 
@@ -37,43 +37,7 @@ export interface AcceptanceFixture {
    * reads: issues by number, files by `path@ref`, the PR's title and description. Public links
    * go through the reviewer's real bounded page fetch.
    */
-  github?: {
-    issues?: Record<string, { title: string; body: string; state?: string }>;
-    files?: Record<string, string>;
-    pullRequest?: { title: string; body: string };
-  };
-}
-
-const FIXTURE_TIME = "2026-11-24T00:00:00Z";
-
-/** The fixture's GitHub content behind the same reader the bridge's grant provides. */
-function fixtureGitHub(fixture: AcceptanceFixture): GitHubReader {
-  const content = fixture.github ?? {};
-  return {
-    repository: fixture.repository.fullName,
-    async pullRequest() {
-      if (!content.pullRequest) throw new SourceUnavailable("the fixture PR has no description");
-      return { ...content.pullRequest, updatedAt: FIXTURE_TIME };
-    },
-    async issue(number) {
-      const issue = content.issues?.[String(number)];
-      if (!issue) throw new SourceUnavailable(`GitHub has no such issue ${number} (404)`);
-      return {
-        title: issue.title,
-        body: issue.body,
-        state: issue.state ?? "open",
-        updatedAt: FIXTURE_TIME,
-        comments: [],
-      };
-    },
-    async file(path, ref) {
-      const text = content.files?.[`${path}@${ref}`];
-      if (text === undefined) throw new SourceUnavailable(`GitHub has no ${path} at ${ref} (404)`);
-      const blob = Buffer.from(text);
-      const sha = createHash("sha1").update(`blob ${blob.length}\0`).update(blob).digest("hex");
-      return { content: blob, sha };
-    },
-  };
+  github?: FixtureGitHubContent;
 }
 
 function requestOf(fixture: AcceptanceFixture): ReviewRequest {
@@ -107,11 +71,7 @@ function requestOf(fixture: AcceptanceFixture): ReviewRequest {
 export async function acceptanceReview(fixture: AcceptanceFixture): Promise<unknown> {
   const bundlePath = `/tmp/${fixture.attemptId}.bundle`;
   writeFileSync(bundlePath, Buffer.from(fixture.bundle, "base64"));
-  const source: RepositorySource = {
-    remote: async () => ({ url: bundlePath, allowFile: true }),
-    ci: async () => ({ ci: null, unavailable: "A synthetic acceptance fixture has no CI." }),
-    github: fixtureGitHub(fixture),
-  };
+  const source = fixtureSource(bundlePath, fixture.repository.fullName, fixture.github);
   const request = requestOf(fixture);
   const workspace = repositoryWorkspace(process.env.REVIEW_WORKSPACE_DIR ?? DEFAULT_WORKSPACE_DIR);
   const signal = AbortSignal.timeout(15 * 60_000);
@@ -168,4 +128,20 @@ export async function acceptanceReview(fixture: AcceptanceFixture): Promise<unkn
       recorded,
     };
   }
+}
+
+/**
+ * Stages fixtures for `pnpm factory board-verify`'s review tasks in the reviewer's workspace
+ * volume (run inside the reviewer container), or clears them after the run.
+ */
+export async function boardVerifyFixtures(
+  change: { stage: StagedFixture[] } | { clear: true },
+): Promise<{ staged: number } | { cleared: true }> {
+  const fixtures = acceptanceFixtures(process.env.REVIEW_WORKSPACE_DIR ?? DEFAULT_WORKSPACE_DIR);
+  if ("clear" in change) {
+    await fixtures.clear();
+    return { cleared: true };
+  }
+  for (const fixture of change.stage) await fixtures.stage(fixture);
+  return { staged: change.stage.length };
 }

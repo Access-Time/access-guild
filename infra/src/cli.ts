@@ -110,7 +110,9 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  Hosted acceptance of the reviewer's Board lifecycle with your Vercel login:
                  zero idle inference, untrusted, mislabelled, wrong-channel and directly
                  referenced tasks left unclaimed, and a trusted task claimed, reviewed in a
-                 fresh Eve session and completed with an accepted report. Needs BOARD_TRUSTED_PRODUCER
+                 fresh Eve session and completed with an accepted report. Each trusted task
+                 reviews a synthetic fixture PR the run stages in the reviewer (no bridge
+                 needed), with real analysis; --wait defaults to 600. Needs BOARD_TRUSTED_PRODUCER
                  to be your own \`<principal>+<profile>\` actor for the run (see README).`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -584,7 +586,7 @@ async function main(argv: string[]): Promise<number> {
       return (await boardAcceptance(ctx, current, {
         producerProfile: values["producer-profile"],
         idleSeconds: values.idle ? Number(values.idle) : 90,
-        waitSeconds: values.wait ? Number(values.wait) : 240,
+        waitSeconds: values.wait ? Number(values.wait) : 600,
         ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
       }))
         ? 0

@@ -1,0 +1,136 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ReviewRequest } from "@access-guild/contracts";
+import { SourceUnavailable } from "./public-page.ts";
+import type { GitHubReader, RepositorySource } from "./repository-workspace.ts";
+
+/** Request ids of the review tasks `pnpm factory board-verify` makes; the bridge's start `github:`. */
+const BOARD_VERIFY_REQUEST = /^board-verify:\S{1,180}$/;
+
+/** A fixture repository's GitHub content, standing in for what a repository access grant reads. */
+export interface FixtureGitHubContent {
+  issues?: Record<string, { title: string; body: string; state?: string }>;
+  /** Files by `path@ref`. */
+  files?: Record<string, string>;
+  pullRequest?: { title: string; body: string };
+}
+
+/** A synthetic repository and PR an operator acceptance run stages for one of its review tasks. */
+export interface StagedFixture {
+  requestId: string;
+  /** Base64 git bundle holding `refs/heads/<baseRef>` and `refs/pull/<number>/head`. */
+  bundle: string;
+  repository: { id: number; fullName: string };
+  pullRequest: { number: number; baseRef: string; baseSha: string; headSha: string };
+  github?: FixtureGitHubContent;
+}
+
+const FIXTURE_TIME = "2026-11-24T00:00:00Z";
+
+/** The fixture's GitHub content behind the same reader the bridge's grant provides. */
+export function fixtureGitHub(
+  repository: string,
+  content: FixtureGitHubContent = {},
+): GitHubReader {
+  return {
+    repository,
+    async pullRequest() {
+      if (!content.pullRequest) throw new SourceUnavailable("the fixture PR has no description");
+      return { ...content.pullRequest, updatedAt: FIXTURE_TIME };
+    },
+    async issue(number) {
+      const issue = content.issues?.[String(number)];
+      if (!issue) throw new SourceUnavailable(`GitHub has no such issue ${number} (404)`);
+      return {
+        title: issue.title,
+        body: issue.body,
+        state: issue.state ?? "open",
+        updatedAt: FIXTURE_TIME,
+        comments: [],
+      };
+    },
+    async file(path, ref) {
+      const text = content.files?.[`${path}@${ref}`];
+      if (text === undefined) throw new SourceUnavailable(`GitHub has no ${path} at ${ref} (404)`);
+      const blob = Buffer.from(text);
+      const sha = createHash("sha1").update(`blob ${blob.length}\0`).update(blob).digest("hex");
+      return { content: blob, sha };
+    },
+  };
+}
+
+/** A fixture repository read from a local git bundle, with its GitHub content and no CI. */
+export function fixtureSource(
+  bundlePath: string,
+  repository: string,
+  github?: FixtureGitHubContent,
+): RepositorySource {
+  return {
+    remote: async () => ({ url: bundlePath, allowFile: true }),
+    ci: async () => ({ ci: null, unavailable: "A synthetic acceptance fixture has no CI." }),
+    github: fixtureGitHub(repository, github),
+  };
+}
+
+/**
+ * Fixtures `pnpm factory board-verify` stages in the reviewer's workspace volume so its own review
+ * tasks get real analysis without the bridge, which grants repository access only to tasks it
+ * admitted. A staged fixture serves exactly one request: a `board-verify:` request id with the
+ * same repository, PR and pinned commits. A bridge-admitted request is never served from one.
+ * Only the operator stages fixtures (through `docker compose exec`); the model's tools cannot
+ * write, and nothing is staged outside an acceptance run.
+ */
+export function acceptanceFixtures(root: string) {
+  const dir = join(root, "acceptance-fixtures");
+  const name = (requestId: string) =>
+    join(dir, createHash("sha256").update(requestId).digest("hex"));
+
+  return {
+    async stage(fixture: StagedFixture): Promise<void> {
+      if (!BOARD_VERIFY_REQUEST.test(fixture.requestId)) {
+        throw new Error("only board-verify review requests can be staged");
+      }
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const base = name(fixture.requestId);
+      const { bundle, ...record } = fixture;
+      for (const [file, contents] of [
+        [`${base}.bundle`, Buffer.from(bundle, "base64")],
+        [`${base}.json`, JSON.stringify(record)],
+      ] as const) {
+        const temporary = `${file}.${process.pid}.tmp`;
+        await writeFile(temporary, contents, { mode: 0o600 });
+        await rename(temporary, file);
+      }
+    },
+
+    /** Removes every staged fixture. */
+    async clear(): Promise<void> {
+      await rm(dir, { recursive: true, force: true });
+    },
+
+    /** The staged fixture serving `request`, or null: then the bridge serves it. */
+    sourceFor(request: ReviewRequest): RepositorySource | null {
+      if (!BOARD_VERIFY_REQUEST.test(request.requestId)) return null;
+      const base = name(request.requestId);
+      let staged: Omit<StagedFixture, "bundle">;
+      try {
+        staged = JSON.parse(readFileSync(`${base}.json`, "utf8"));
+      } catch {
+        return null;
+      }
+      const { repository, pullRequest } = request;
+      const same =
+        staged.requestId === request.requestId &&
+        staged.repository.id === repository.id &&
+        staged.repository.fullName === repository.fullName &&
+        staged.pullRequest.number === pullRequest.number &&
+        staged.pullRequest.baseRef === pullRequest.base.ref &&
+        staged.pullRequest.baseSha === pullRequest.base.sha &&
+        staged.pullRequest.headSha === pullRequest.head.sha &&
+        pullRequest.checkoutRef === `refs/pull/${pullRequest.number}/head`;
+      return same ? fixtureSource(`${base}.bundle`, repository.fullName, staged.github) : null;
+    },
+  };
+}

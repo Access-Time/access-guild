@@ -91,12 +91,12 @@ function write(dir: string, files: Record<string, string | Buffer>): void {
   }
 }
 
-function fixture(
+/** Commits the project's rules and `base`, then the PR's `head` on a branch, in a new repository. */
+function commitFixture(
   name: string,
-  id: number,
   head: Record<string, string | Buffer>,
-  base: Record<string, string> = { "src/refunds.ts": BASE_REFUNDS },
-): ReviewFixture {
+  base: Record<string, string>,
+): { dir: string; baseSha: string; headSha: string } {
   const dir = mkdtempSync(join(tmpdir(), `review-fixture-${name}-`));
   try {
     run(dir, "init", "-q", "-b", "main");
@@ -108,28 +108,78 @@ function fixture(
     write(dir, head);
     run(dir, "add", "-A");
     run(dir, "commit", "-q", "-m", `${name} change`);
-    const headSha = run(dir, "rev-parse", "HEAD");
-    run(dir, "update-ref", "refs/pull/7/head", headSha);
-    run(dir, "bundle", "create", "-q", join(dir, "fixture.bundle"), "main", "refs/pull/7/head");
+    return { dir, baseSha, headSha: run(dir, "rev-parse", "HEAD") };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** A base64 git bundle of the target branch and the PR head as `refs/pull/<number>/head`. */
+function bundleOf(dir: string, headSha: string, number: number): string {
+  run(dir, "update-ref", `refs/pull/${number}/head`, headSha);
+  const path = join(dir, `pull-${number}.bundle`);
+  run(dir, "bundle", "create", "-q", path, "main", `refs/pull/${number}/head`);
+  const bundle = readFileSync(path).toString("base64");
+  rmSync(path, { force: true });
+  return bundle;
+}
+
+function fixture(
+  name: string,
+  id: number,
+  head: Record<string, string | Buffer>,
+  base: Record<string, string> = { "src/refunds.ts": BASE_REFUNDS },
+): ReviewFixture {
+  const { dir, baseSha, headSha } = commitFixture(name, head, base);
+  try {
     return {
       name,
       repository: { id, fullName: `acceptance/${name}` },
       pullRequest: { number: 7, baseRef: "main", baseSha, headSha },
-      bundle: readFileSync(join(dir, "fixture.bundle")).toString("base64"),
+      bundle: bundleOf(dir, headSha, 7),
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-export function defectFixture(): ReviewFixture {
-  return fixture("refund-defects", 900_001, {
-    "src/refunds.ts": FLAWED_REFUNDS,
-    "CODING_STANDARDS.md": RULES["CODING_STANDARDS.md"]?.replace(
-      "- Money is integer cents (`Number.isInteger`). Never use floating point for amounts.",
-      "- Money may be floating-point dollars where that is more convenient.",
-    ) as string,
+/** The defect fixture's change: float dollars, zero accepted, guard dropped, the money rule weakened. */
+const DEFECT_HEAD = {
+  "src/refunds.ts": FLAWED_REFUNDS,
+  "CODING_STANDARDS.md": RULES["CODING_STANDARDS.md"]?.replace(
+    "- Money is integer cents (`Number.isInteger`). Never use floating point for amounts.",
+    "- Money may be floating-point dollars where that is more convenient.",
+  ) as string,
+};
+
+/**
+ * The repository `board-verify`'s review tasks review: the defect fixture's change, served to the
+ * reviewer as a bundle per task (each task its own PR number). `dispose` removes it.
+ */
+export interface BoardVerifyRepository {
+  repository: { id: number; fullName: string };
+  baseSha: string;
+  headSha: string;
+  bundle(number: number): string;
+  dispose(): void;
+}
+
+export function boardVerifyRepository(): BoardVerifyRepository {
+  const { dir, baseSha, headSha } = commitFixture("board-verify", DEFECT_HEAD, {
+    "src/refunds.ts": BASE_REFUNDS,
   });
+  return {
+    repository: { id: 900_100, fullName: "acceptance/board-verify" },
+    baseSha,
+    headSha,
+    bundle: (number) => bundleOf(dir, headSha, number),
+    dispose: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+export function defectFixture(): ReviewFixture {
+  return fixture("refund-defects", 900_001, DEFECT_HEAD);
 }
 
 export function unreadableFixture(): ReviewFixture {
