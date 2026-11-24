@@ -459,7 +459,7 @@ export class Acceptance {
     );
   }
 
-  /** Runs a fixture through the real general review inside the reviewer container. */
+  /** Runs a fixture through the real review analysis inside the reviewer container. */
   private fixtureReview(
     fixture: ReviewFixture | SpecFixture,
     attemptId: string,

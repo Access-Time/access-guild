@@ -8,7 +8,7 @@ import {
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { eveSessions } from "./eve-session.ts";
-import { generalReviewAnalysis } from "./general-review.ts";
+import { reviewAnalysis } from "./review-analysis.ts";
 import { SourceUnavailable } from "./public-page.ts";
 import {
   type GitHubReader,
@@ -124,7 +124,7 @@ export async function acceptanceReview(fixture: AcceptanceFixture): Promise<unkn
     });
     return { prepared: { attemptId: snapshot.attemptId, headSha: snapshot.headSha } };
   }
-  const analysis = generalReviewAnalysis({
+  const analysis = reviewAnalysis({
     sessions: eveSessions({
       baseUrl: `http://127.0.0.1:${process.env.PORT ?? "3000"}`,
       keyFile: process.env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey,

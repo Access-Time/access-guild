@@ -6,7 +6,7 @@ import type { RequirementReference, ReviewRequest } from "@access-guild/contract
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eveSessions } from "./eve-session.ts";
-import { generalReviewAnalysis } from "./general-review.ts";
+import { reviewAnalysis } from "./review-analysis.ts";
 import { type PublicPage, SourceUnavailable } from "./public-page.ts";
 import type { GitHubReader, RepositorySource } from "./repository-workspace.ts";
 import { repositoryWorkspace } from "./repository-workspace.ts";
@@ -182,7 +182,7 @@ async function analyze(
 ): Promise<{ result: ReviewAnalysisResult; input: ReviewAnalysisInput; recorded: string[] }> {
   eve ??= await startScriptedEve(root, (message) => script[passOf(message)](message));
   const fetched: string[] = [];
-  const analysis = generalReviewAnalysis({
+  const analysis = reviewAnalysis({
     sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile }),
     workspace: repositoryWorkspace(root),
     sourceFor: () => sourceWith(fixture, options.github ?? githubDouble()),

@@ -118,7 +118,7 @@ const STATIC_LIMIT =
 /** Model limitations restating what the reviewer always states itself. */
 const STANDARD_LIMIT = /^(static inspection|no specification|ci (evidence|results))/i;
 
-export interface GeneralReviewOptions {
+export interface ReviewAnalysisOptions {
   sessions: EveSessions;
   workspace: ReturnType<typeof repositoryWorkspace>;
   /** Repository access for one attempt: the bridge's scoped capability in production. */
@@ -166,7 +166,7 @@ function passRecord(root: string) {
  * ambiguous or unused source is disclosed rather than guessed at. Without a readable source the
  * Spec pass is skipped and the report is a general review that claims no spec compliance.
  */
-export function generalReviewAnalysis(options: GeneralReviewOptions): ReviewAnalysis {
+export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
   const { sessions, workspace } = options;
   const fetchPage = options.fetchPage ?? publicPageFetcher();
   const requirementsOf = requirementStore(workspace.root);

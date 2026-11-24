@@ -5,7 +5,7 @@ import type { ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eveSessions } from "./eve-session.ts";
-import { generalReviewAnalysis } from "./general-review.ts";
+import { reviewAnalysis } from "./review-analysis.ts";
 import { RepositoryAccessUnconfigured } from "./repository-access.ts";
 import {
   RepositoryAccessRefused,
@@ -139,7 +139,7 @@ async function analyze(
     ...(options.hang ? { hang: true } : {}),
     ...(options.droppedStreams ? { droppedStreams: options.droppedStreams } : {}),
   });
-  const analysis = generalReviewAnalysis({
+  const analysis = reviewAnalysis({
     sessions: eveSessions({ baseUrl: eve.url, keyFile: options.keyFile ?? eve.keyFile }),
     workspace: repositoryWorkspace(root),
     sourceFor: () => options.source ?? localSource(fixture),
