@@ -249,8 +249,10 @@ describe("review journey rehearsal (built bridge, real reviewer worker, local Bo
     const reviews = rehearsal.github.reviews("acme/web", fixture.number);
     expect(reviews).toHaveLength(2);
     expect(reviews.map((review) => review.commitId)).toEqual([fixture.headSha, fixture.headSha]);
-    expect(reviews[0]?.body).toContain(`task=${first.taskId} `);
-    expect(reviews[1]?.body).toContain(`task=${rerun} `);
+    // The reviewer may finish the two tasks in either order; each needs its own review.
+    for (const taskId of [first.taskId, rerun]) {
+      expect(reviews.filter((review) => review.body.includes(`task=${taskId} `))).toHaveLength(1);
+    }
   }, 30_000);
 
   it("recovers delivery after a GitHub outage from the saved report, with the reviewer offline", async () => {
