@@ -1,0 +1,229 @@
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import type { ReviewSnapshot } from "./review-snapshot.ts";
+import { REVIEW_TOOL_NAMES, reviewTools, snapshotStore } from "./review-tools.ts";
+import {
+  createFixtureRepository,
+  type FixtureRepository,
+  fixtureGit,
+} from "./test-support/fixture-repository.ts";
+
+const ATTEMPT = "review-812-e1-a1";
+let repo: FixtureRepository;
+let root: string;
+let tools: ReturnType<typeof reviewTools>;
+
+beforeAll(async () => {
+  repo = createFixtureRepository();
+  root = mkdtempSync(join(tmpdir(), "review-workspace-"));
+  const snapshot: ReviewSnapshot = {
+    attemptId: ATTEMPT,
+    repository: { id: 1001, fullName: "acme/web" },
+    pullRequest: { number: 12 },
+    gitDir: repo.gitDir,
+    baseRef: "main",
+    baseSha: repo.baseSha,
+    headSha: repo.headSha,
+    mergeBase: repo.baseSha,
+    ci: {
+      source: "GitHub check runs and commit statuses for the head commit",
+      summary: "1 check run: build success",
+      checks: [{ name: "build", status: "completed", conclusion: "success" }],
+    },
+  };
+  await snapshotStore(root).save(snapshot);
+  tools = reviewTools(root);
+});
+
+const call = (name: (typeof REVIEW_TOOL_NAMES)[number], input: object, attempt = ATTEMPT) =>
+  tools[name](input as never, attempt);
+
+describe("review tools over a pinned snapshot", () => {
+  it("offers only narrow read tools: no shell, edit, write, fetch or execution", () => {
+    expect([...REVIEW_TOOL_NAMES].sort()).toEqual([
+      "list_changed_files",
+      "list_project_rules",
+      "list_snapshot_directory",
+      "read_ci_evidence",
+      "read_diff",
+      "read_snapshot_file",
+      "search_snapshot",
+    ]);
+    expect(Object.keys(tools).sort()).toEqual([...REVIEW_TOOL_NAMES].sort());
+  });
+
+  it("lists the PR's changed files and says which ones are material, unreadable or generated", async () => {
+    const { files } = (await call("list_changed_files", {})) as {
+      files: { path: string; status: string; readability: string }[];
+    };
+    const byPath = Object.fromEntries(files.map((file) => [file.path, file]));
+    expect(byPath["src/payments.ts"]).toMatchObject({
+      status: "modified",
+      readability: "material",
+    });
+    expect(byPath["CODING_STANDARDS.md"]).toMatchObject({ readability: "material" });
+    expect(byPath["src/generated.ts"]).toMatchObject({
+      status: "added",
+      readability: "unreadable",
+    });
+    expect(byPath["pnpm-lock.yaml"]).toMatchObject({ readability: "not-material" });
+    expect(byPath["secret-link"]).toMatchObject({ status: "added" });
+  });
+
+  it("reads a changed file's diff and records exactly what was read", async () => {
+    const read = (await call("read_diff", { path: "src/payments.ts" })) as {
+      content: string;
+      nextOffset: number | null;
+      inspection: { path: string; scope: string; from: number; to: number; total: number };
+    };
+    expect(read.content).toContain("+  return amount * 100;");
+    expect(read.nextOffset).toBeNull();
+    expect(read.inspection).toEqual({
+      path: "src/payments.ts",
+      scope: "diff",
+      from: 0,
+      to: read.content.length,
+      total: read.content.length,
+    });
+  });
+
+  it("reads surrounding code at the head and the target branch's rules at the base", async () => {
+    const head = (await call("read_snapshot_file", {
+      path: "src/payments.ts",
+      startLine: 2,
+      endLine: 3,
+    })) as {
+      content: string;
+      complete: boolean;
+      inspection: { scope: string; from: number; to: number; total: number };
+    };
+    expect(head.content).toBe(
+      '  // amounts in dollars\n  if (amount < 0) throw new Error("invalid amount");',
+    );
+    expect(head.complete).toBe(false);
+    expect(head.inspection).toMatchObject({ scope: "head", from: 2, to: 3, total: 5 });
+
+    const rules = (await call("read_snapshot_file", {
+      path: "CODING_STANDARDS.md",
+      side: "base",
+    })) as {
+      content: string;
+      complete: boolean;
+    };
+    expect(rules.content).toContain("Never use floating point");
+    expect(rules.complete).toBe(true);
+  });
+
+  it("finds the governing rules on the target branch, which ones the PR edits and accepted ADRs", async () => {
+    const { rules } = (await call("list_project_rules", {})) as {
+      rules: {
+        path: string;
+        kind: string;
+        required: boolean;
+        changedByPr: string | null;
+        status?: string;
+      }[];
+    };
+    const byPath = Object.fromEntries(rules.map((rule) => [rule.path, rule]));
+    expect(byPath["AGENTS.md"]).toMatchObject({
+      kind: "agent-guide",
+      required: true,
+      changedByPr: null,
+    });
+    expect(byPath["CODING_STANDARDS.md"]).toMatchObject({
+      kind: "standards",
+      required: true,
+      changedByPr: "modified",
+    });
+    expect(byPath["GLOSSARY.md"]).toMatchObject({ kind: "glossary", required: true });
+    expect(byPath["docs/adr/0001-integer-cents.md"]).toMatchObject({
+      kind: "adr",
+      required: false,
+      status: "accepted",
+    });
+    expect(byPath["docs/adr/0002-event-sourcing.md"]).toMatchObject({ status: "proposed" });
+    // A scoped guide governs only the directories under it, and the PR changes nothing there.
+    expect(byPath["src/api/AGENTS.md"]).toMatchObject({ required: false });
+  });
+
+  it("searches for text literally: shell syntax in a pattern is never executed", async () => {
+    const marker = join(root, "pwned");
+    const found = (await call("search_snapshot", { pattern: `$(touch ${marker})` })) as {
+      matches: unknown[];
+    };
+    expect(found.matches).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+
+    const refund = (await call("search_snapshot", { pattern: "refund(", side: "base" })) as {
+      matches: { path: string; line: number }[];
+    };
+    expect(refund.matches).toEqual([
+      {
+        path: "src/payments.ts",
+        line: 1,
+        text: "export function refund(amountCents: number): number {",
+      },
+    ]);
+  });
+
+  it("refuses paths outside the snapshot, repository metadata and secrets, and never follows symlinks", async () => {
+    for (const path of [
+      "../../../run/secrets/reviewer_proxy_key",
+      "/run/secrets/reviewer_proxy_key",
+      "/etc/passwd",
+      ".git/config",
+      "src/../../outside",
+      "src\u0000/payments.ts",
+    ]) {
+      await expect(call("read_snapshot_file", { path })).rejects.toThrow(/path|metadata|snapshot/);
+    }
+    const link = (await call("read_snapshot_file", { path: "secret-link" })) as {
+      content: string;
+      kind: string;
+    };
+    expect(link.kind).toBe("symlink");
+    expect(link.content).toBe("(symlink to /run/secrets/reviewer_proxy_key; not followed)");
+    await expect(call("read_snapshot_file", { path: "src/generated.ts" })).rejects.toThrow(
+      /binary/,
+    );
+  });
+
+  it("answers nothing to a session no review attempt bound a snapshot to", async () => {
+    await expect(call("list_changed_files", {}, null as never)).rejects.toThrow(
+      /no review snapshot/i,
+    );
+    await expect(call("list_changed_files", {}, "review-999-e1-a1")).rejects.toThrow(
+      /no review snapshot/i,
+    );
+    await expect(call("list_changed_files", {}, "../../etc/passwd")).rejects.toThrow(
+      /no review snapshot/i,
+    );
+  });
+
+  it("returns existing CI results as external evidence the reviewer did not produce", async () => {
+    const ci = (await call("read_ci_evidence", {})) as { attribution: string; checks: unknown[] };
+    expect(ci.attribution).toMatch(/not run by the reviewer/i);
+    expect(ci.checks).toEqual([{ name: "build", status: "completed", conclusion: "success" }]);
+  });
+
+  it("leaves the repository exactly as it was after every tool ran", async () => {
+    const refsBefore = fixtureGit(repo.dir, "for-each-ref");
+    const filesBefore = readdirSync(repo.dir).sort();
+    for (const name of REVIEW_TOOL_NAMES)
+      await call(
+        name,
+        name === "read_diff"
+          ? { path: "src/payments.ts" }
+          : name === "read_snapshot_file"
+            ? { path: "AGENTS.md" }
+            : name === "search_snapshot"
+              ? { pattern: "x" }
+              : {},
+      );
+    expect(fixtureGit(repo.dir, "for-each-ref")).toBe(refsBefore);
+    expect(fixtureGit(repo.dir, "status", "--porcelain")).toBe("");
+    expect(readdirSync(repo.dir).sort()).toEqual(filesBefore);
+  });
+});

@@ -22,6 +22,7 @@ export const failingReview: ReviewAnalysisResult = {
   ],
   limitations: ["Static inspection only."],
   sessions: ["ses_review_1"],
+  inspection: { files: ["src/payments.py"], gaps: [] },
 };
 
 /** Records each analysis call and what Board said about the task at that moment. */

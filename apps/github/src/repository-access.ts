@@ -183,6 +183,7 @@ export function createRepositoryAccessHandler(
           cloneUrl: `${repository.url}.git`,
         },
         permissions,
+        apiUrl: config.githubApiUrl,
       },
       { headers: { "cache-control": "no-store" } },
     );

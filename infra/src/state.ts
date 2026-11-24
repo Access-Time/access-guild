@@ -28,6 +28,8 @@ export interface ComposeSettings {
   BOARD_TRUSTED_PRODUCER?: string;
   /** Review deadline in minutes: a review task's execution budget; the reviewer defaults to 20. */
   REVIEW_DEADLINE_MINUTES?: string;
+  /** The bridge's repository-access URL, set by `pnpm factory bridge-access`. */
+  GITHUB_BRIDGE_URL?: string;
 }
 
 const BOARD_SETTINGS = [
@@ -101,6 +103,7 @@ export function checkReviewerSecretAccess(settings: ComposeSettings, host: HostU
     SECRET_FILES.reviewerProxyKey,
     SECRET_FILES.reviewerEveKey,
     BOARD_TOKEN_FILE,
+    BRIDGE_KEY_FILE,
   ]) {
     const path = join(settings.FACTORY_STATE_DIR, file);
     const owner = statSync(path).uid;
@@ -167,6 +170,15 @@ export const SECRET_FILES = {
  * not provisioned, and the reviewer refuses to run its Board worker with it.
  */
 export const BOARD_TOKEN_FILE = "reviewer/board-token";
+
+/**
+ * The reviewer access key the GitHub bridge accepts for repository access (`REVIEWER_ACCESS_KEY`
+ * in the bridge's Vercel project). Bootstrap creates it empty; `pnpm factory bridge-access`
+ * generates it.
+ */
+export const BRIDGE_KEY_FILE = "reviewer/bridge-key";
+
+const REPOSITORY_ACCESS_PATH = "/api/github/repository-access";
 
 const SECRET_MODE = 0o400;
 const PRIVATE_DIR_MODE = 0o700;
@@ -295,6 +307,8 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   // Older state predates the Board credential; it starts empty until board-setup.
   const boardToken = join(stateDir, BOARD_TOKEN_FILE);
   if (!existsSync(boardToken)) writeSecret(boardToken, "");
+  const bridgeKey = join(stateDir, BRIDGE_KEY_FILE);
+  if (!existsSync(bridgeKey)) writeSecret(bridgeKey, "");
 
   const previous = readComposeSettings(envFile);
   const settings: ComposeSettings = {
@@ -308,7 +322,7 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
     REVIEWER_UID: ids.uid,
     REVIEWER_GID: ids.gid,
   };
-  for (const key of BOARD_SETTINGS) {
+  for (const key of [...BOARD_SETTINGS, "GITHUB_BRIDGE_URL"] as const) {
     const value = previous[key];
     if (value) settings[key] = value;
   }
@@ -362,4 +376,53 @@ export function configureBoard(setup: BoardSetup): void {
   if (setup.boardName) settings.BOARD_NAME = setup.boardName;
   else delete settings.BOARD_NAME;
   writeComposeSettings(setup.envFile, settings);
+}
+
+export interface BridgeAccessSetup {
+  envFile: string;
+  /** The bridge's production domain or its repository-access URL. */
+  url: string;
+  /** Replace an existing key (the bridge's `REVIEWER_ACCESS_KEY` must then be updated too). */
+  rotate?: boolean;
+}
+
+/**
+ * Points the reviewer at the bridge's repository-access route and makes sure it has a reviewer
+ * access key (random, 0400, generated once; kept unless rotating, since the bridge holds a copy).
+ * The key is never printed or written to `.env`.
+ */
+export function configureBridgeAccess(setup: BridgeAccessSetup): {
+  url: string;
+  generated: boolean;
+} {
+  const previous = readComposeSettings(setup.envFile);
+  if (!previous.FACTORY_STATE_DIR) {
+    throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
+  }
+  let url: URL;
+  try {
+    url = new URL(setup.url);
+  } catch {
+    throw new Error(`Invalid bridge URL "${setup.url}".`);
+  }
+  if (url.protocol !== "https:" || url.search || url.hash || url.username) {
+    throw new Error(
+      "The bridge URL must be a plain https:// URL of the bridge's production domain.",
+    );
+  }
+  if (url.pathname === "/" || url.pathname === "") url.pathname = REPOSITORY_ACCESS_PATH;
+  if (url.pathname !== REPOSITORY_ACCESS_PATH) {
+    throw new Error(
+      `The bridge URL must be the production domain or its ${REPOSITORY_ACCESS_PATH} route.`,
+    );
+  }
+  ensurePrivateDir(join(previous.FACTORY_STATE_DIR, "reviewer"));
+  const keyPath = join(previous.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
+  const existing = existsSync(keyPath) ? readFileSync(keyPath, "utf8").trim() : "";
+  const generated = setup.rotate === true || existing === "";
+  if (generated) replaceSecret(keyPath, `${newKey()}\n`);
+  const settings = { ...previous } as ComposeSettings;
+  settings.GITHUB_BRIDGE_URL = url.toString();
+  writeComposeSettings(setup.envFile, settings);
+  return { url: url.toString(), generated };
 }

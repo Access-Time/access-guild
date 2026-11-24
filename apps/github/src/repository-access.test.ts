@@ -152,6 +152,7 @@ describe("repository access for a claimed review task", () => {
     expect(grant).toMatchObject({
       repository: { id: WEB.id, fullName: "acme/web", cloneUrl: "https://github.com/acme/web.git" },
       permissions: GRANTED,
+      apiUrl: github.url,
     });
     expect(github.mintedTokens).toEqual([grant.token]);
     expect(Date.parse(grant.expiresAt)).toBeGreaterThan(Date.now());

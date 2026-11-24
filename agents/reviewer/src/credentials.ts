@@ -6,6 +6,8 @@ export const DEFAULT_SECRET_FILES = {
   operatorKey: "/run/secrets/reviewer_eve_key",
   /** Board credential: a token Vercel's API accepts for the team. */
   boardToken: "/run/secrets/reviewer_board_token",
+  /** Reviewer access key the GitHub bridge accepts for repository access to held review tasks. */
+  bridgeKey: "/run/secrets/reviewer_bridge_key",
 } as const;
 
 /**

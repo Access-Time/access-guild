@@ -7,6 +7,7 @@ import {
   type ComposeSettings,
   checkReviewerSecretAccess,
   configureBoard,
+  configureBridgeAccess,
   type HostUser,
   loadComposeSettings,
   readComposeSettings,
@@ -302,5 +303,49 @@ describe("reviewer Board setup", () => {
       configureBoard({ envFile, ...board, producer: "github-bridge", token: "t" }),
     ).toThrow(/principal/);
     expect(read(tokenFile())).toBe("");
+  });
+});
+
+describe("repository access through the GitHub bridge", () => {
+  const keyFile = () => join(stateDir, "reviewer/bridge-key");
+  const URL = "https://bridge.example.test/api/github/repository-access";
+
+  it("bootstraps an empty reviewer access key until bridge access is set up", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    expect(read(keyFile())).toBe("");
+    expect(mode(keyFile())).toBe(0o400);
+    expect(readComposeSettings(envFile).GITHUB_BRIDGE_URL).toBeUndefined();
+  });
+
+  it("generates a private reviewer access key once and records the bridge URL as a setting", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    expect(configureBridgeAccess({ envFile, url: "https://bridge.example.test" })).toEqual({
+      url: URL,
+      generated: true,
+    });
+    const key = read(keyFile()).trim();
+    expect(key.length).toBeGreaterThanOrEqual(32);
+    expect(mode(keyFile())).toBe(0o400);
+    expect(readComposeSettings(envFile).GITHUB_BRIDGE_URL).toBe(URL);
+    expect(read(envFile)).not.toContain(key);
+
+    // Setting the URL again keeps the key the bridge already holds; rotating replaces it.
+    expect(configureBridgeAccess({ envFile, url: URL }).generated).toBe(false);
+    expect(read(keyFile()).trim()).toBe(key);
+    expect(configureBridgeAccess({ envFile, url: URL, rotate: true }).generated).toBe(true);
+    expect(read(keyFile()).trim()).not.toBe(key);
+
+    bootstrapState({ stateDir, envFile, host: mac });
+    expect(loadComposeSettings(envFile, {}).GITHUB_BRIDGE_URL).toBe(URL);
+  });
+
+  it("refuses a bridge URL that is not HTTPS", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    expect(() => configureBridgeAccess({ envFile, url: "http://bridge.example.test" })).toThrow(
+      /https/,
+    );
+    expect(read(keyFile())).toBe("");
   });
 });

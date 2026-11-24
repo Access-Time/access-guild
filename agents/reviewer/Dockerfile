@@ -2,6 +2,10 @@
 # allowlists only this package and the workspace manifests (never .state or .env).
 FROM node:24-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
 RUN npm install -g pnpm@10.34.1 --no-audit --no-fund
+# git reads reviewed repositories' objects (bare caches, never checked out); nothing else is added.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends git ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY agents/reviewer/package.json agents/reviewer/
@@ -28,14 +32,14 @@ RUN case "$REVIEWER_UID:$REVIEWER_GID" in \
   esac \
   && if [ "$REVIEWER_GID" != 1000 ]; then groupmod -o -g "$REVIEWER_GID" node; fi \
   && if [ "$REVIEWER_UID" != 1000 ]; then usermod -o -u "$REVIEWER_UID" -g "$REVIEWER_GID" node; fi
-# Mount points for the persistent volumes: Eve workflow storage, diagnostic evidence and the
-# Board event-feed cursor.
+# Mount points for the persistent volumes: Eve workflow storage, diagnostic evidence, the
+# Board event-feed cursor and repository caches.
 RUN pnpm build \
-  && mkdir -p .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/board \
-  && chown node:node .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/board
+  && mkdir -p .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/board /var/lib/reviewer/repos \
+  && chown node:node .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/board /var/lib/reviewer/repos
 USER node
 ENV NODE_ENV=production PORT=3000 WORKFLOW_LOCAL_BASE_URL=http://127.0.0.1:3000 \
-  EVIDENCE_DIR=/var/lib/reviewer/evidence
+  EVIDENCE_DIR=/var/lib/reviewer/evidence REVIEW_WORKSPACE_DIR=/var/lib/reviewer/repos
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3000/eve/v1/health').then(r=>r.json()).then(b=>process.exit(b.status==='ready'?0:1),()=>process.exit(1))"]
