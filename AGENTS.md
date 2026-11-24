@@ -19,6 +19,7 @@ Self-hosted AI development factory. Start with [architecture](docs/architecture.
 - `pnpm format` fixes formatting. Each package has `typecheck`, `test` and, where relevant, `build`.
 - Runtime changes need the real acceptance run: `pnpm factory up && pnpm factory verify`. Container health alone is not proof. Review analysis or review tool changes add `--review` (real-model fixture reviews, tool inventory, denied capabilities).
 - Bridge changes need hosted acceptance on the deployed bridge: `pnpm factory bridge-verify` (see README; `--repository-access` for the reviewer's repository access); publication changes need `pnpm factory publication-verify` (`--recovery` for scheduled publication recovery). Local rehearsal tests do not prove hosted delivery.
+- Changes to what one capability hands another (review request, report or result contract, task labels, actors, publication records) need the composed rehearsal (`infra/src/review-journey.test.ts`) to pass, and the deployed journey (`pnpm factory journey-verify`, see README) before release.
 - Reviewer Board lifecycle changes need hosted Board acceptance: `pnpm factory board-verify` (see README). Local-backend tests do not prove hosted claim semantics.
 
 ## Hard rules

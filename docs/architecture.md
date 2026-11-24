@@ -1,6 +1,6 @@
 # Architecture
 
-Status: factory foundation, GitHub review intake (signed PR events and scheduled reconciliation become Board review tasks) Board task execution (the reviewer claims review tasks, accepts a validated report on Board and completes them within an execution budget, stopping stale owners) the general review (real Eve analysis of the pinned PR snapshot against the project's own rules, over read-only repository tools) the review against linked requirements (an independent Spec pass and a synthesis over the same snapshot) and GitHub review publication (a hosted Board watcher wakes the bridge for an accepted completed result, which it publishes as one COMMENT review and records on the task; hosted acceptance pending, recovery of interrupted delivery not yet present). Agreed design is summarized here; the glossary defines terms.
+Status: factory foundation, GitHub review intake (signed PR events and scheduled reconciliation become Board review tasks) Board task execution (the reviewer claims review tasks, accepts a validated report on Board and completes them within an execution budget, stopping stale owners) the general review (real Eve analysis of the pinned PR snapshot against the project's own rules, over read-only repository tools) the review against linked requirements (an independent Spec pass and a synthesis over the same snapshot) and GitHub review publication (a hosted Board watcher wakes the bridge for an accepted completed result, which it publishes as one COMMENT review and records on the task, recovering missed or interrupted delivery on a schedule; hosted acceptance and the [deployed journey](#deployed-journey-acceptance) pending the operator). Agreed design is summarized here; the glossary defines terms.
 
 ```text
                  Vercel (public HTTPS)                    Docker host (private)
@@ -287,7 +287,26 @@ Pending, needing the operator (`pnpm factory publication-verify`, see [README](.
 - real scheduled recovery (`publication-verify --recovery`): the publication recovery cron registered on the team's plan and invoked by Vercel with `CRON_SECRET`, the 300 s function duration on that plan, and a completion made while the watcher was paused published by a scheduled run, then found already published by an operator run;
 - on the hosted board: a second write under a taken record id refused with `duplicate_id` (the local backend answers the existing record instead; both are handled), `tasks.list` with `latest`, `by` and labels, and the feed replaying a task's events from its root (`events` with `re` and `after: <task id>`) for the completing actor;
 - a hosted GitHub outage, timeout or crash between the review and its receipt cannot be induced on demand: those remain proven only by the deterministic fault tests above;
-- the full deployed journey from a signed PR event through real Eve analysis to the published review (the next publication slice).
+- the full deployed journey from a signed PR event through real Eve analysis to the published review ([deployed journey acceptance](#deployed-journey-acceptance)).
+
+### Deployed journey acceptance
+
+The five capabilities meet only on Board and GitHub: the bridge admits a review task, the reviewer claims it and completes it with an accepted report, and the bridge publishes that report. Nothing else connects them, so there is no coordinator, task database, callback into Docker or tunnel to test. Two layers prove the composition.
+
+**Rehearsal** (`infra/src/review-journey.test.ts`, run by `pnpm validate`): a signed delivery reaches the built bridge functions, which admit the task on Board's local backend; the reviewer's real Board worker (`@access-guild/reviewer/review-worker`) claims, bounds, validates, stores and completes it; the built Board function's watcher publishes to the GitHub double. Review analysis is a deterministic stand-in, since real Eve analysis is `verify --review`. It covers:
+
+- a FAIL report published as one COMMENT review on the reviewed commit, with its inline finding;
+- analysis that never finishes: a failed task with `review-incomplete` evidence, no publication record and no review;
+- an INCOMPLETE report published as not a full review, never as PASS;
+- a tampered delivery: no task, nothing claimed;
+- duplicate deliveries kept to one task and one review, and an authorized `@reviewer review` at the unchanged head as a second, distinct review;
+- a GitHub outage: `pending` with cause `unavailable`, then, with the reviewer stopped, a recovery run publishing the saved report as delivery attempt 2, with one analysis and the task's state, epoch and result unchanged;
+- a completion whose wake-up was missed, published by a scheduled recovery run with the reviewer stopped;
+- a new head: the old completed review withheld as `stale`, the new head reviewed and published.
+
+**Deployed** (`pnpm factory journey-verify`, see [README](../README.md#deployed-review-journey)): the operator's run on the deployed bridge, the hosted Board, the controlled repository and the Docker reviewer with its configured model. It composes `bridge-verify` (intake, with the reviewer stopped) and `publication-verify` (per seeded PR, after it starts the reviewer), then judges each report and traces it from task to GitHub review. Seeded PRs cover a general review, a Standards and Spec FAIL and an INCOMPLETE review. It checks the reviewer's own settings against the journey first: after `board-verify` the reviewer trusts the operator's acceptance profile in another channel, and it would never claim the bridge's tasks. It registers the publication watcher before it starts the reviewer, so a completion cannot come before the watcher. Behavior the hosted services cannot be made to show on demand (outage, timed-out write, crash before the receipt, claim loss) stays with the deterministic tests, listed in the evidence apart from the run's checks. Prerequisites it cannot prove in the same run, such as a paused watcher or an inactive webhook, come from the companion commands' recorded evidence. A missing or failing one is a blocker, never a pass. `infra/src/journey-acceptance.test.ts` rehearses the command itself; a rehearsal is always blocked from passing.
+
+Not yet run: the deployed journey needs the operator ([evidence](evidence/github-review-publication/README.md)).
 
 ### Hosted acceptance status
 

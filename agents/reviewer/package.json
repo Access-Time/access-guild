@@ -6,6 +6,9 @@
   "engines": {
     "node": ">=24"
   },
+  "exports": {
+    "./review-worker": "./src/review-worker.ts"
+  },
   "scripts": {
     "build": "eve build",
     "start": "eve start --host 0.0.0.0",

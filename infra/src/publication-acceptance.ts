@@ -48,6 +48,11 @@ export interface PublicationAcceptanceOptions {
   githubToken?: string;
   evidenceDir?: string;
   /**
+   * Makes the forged completion and forged wake-up (default true). A composed run that checks
+   * several PRs forges once, not once per PR.
+   */
+  forgery?: boolean;
+  /**
    * Proves scheduled publication recovery instead of the watcher: the operator paused the
    * watcher (`BOARD_PUBLICATION_WATCHER=paused`, redeployed), so the completion's wake-up is
    * missed and only a scheduled recovery run may publish it.
@@ -368,6 +373,7 @@ export async function publicationAcceptance(
     );
 
     // 5. A completion by anyone but the reviewer, on a task not the bridge's, publishes nothing.
+    if (options.forgery === false) return finish();
     const before = reviews.length;
     const forged = await deps.board.tasks.create(options.channel, {
       text: root.text,

@@ -109,5 +109,12 @@ _Avoid_: Republish, backfill
 **Publication marker**:
 The identity of one accepted result's GitHub review (task, attempt and report digest), hidden in the review body, by which the bridge finds a review it already published instead of posting another. A new review task has a new marker, so a fresh attempt at the same head is a new review, not a duplicate.
 
+**Journey acceptance**:
+The operator's proof of the whole review path on real services: a controlled repository's seeded PRs go from GitHub's signed delivery through the deployed GitHub bridge and the hosted task board to the Docker reviewer's real analysis, and come back as GitHub COMMENT reviews with publication records (`pnpm factory journey-verify`). It composes the narrower acceptance commands and lists every prerequisite it could not prove as a blocker, never as a pass.
+_Avoid_: End-to-end test, smoke test
+
+**Rehearsal**:
+An acceptance command or flow run against local doubles (built bridge functions, the GitHub double, Board's local backend, a stand-in review analysis) so the operator's hosted run is not its first run. A rehearsal proves the pieces agree; it is never deployed acceptance.
+
 **Integration**:
 Platform-specific capabilities that connect an external service to factory inputs and outputs. GitHub is the initial integration; others can be added independently.

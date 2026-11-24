@@ -261,6 +261,48 @@ Scheduled publication recovery is also pending until the operator runs it. To pr
 
 A GitHub outage, a timed-out write or a crash between the GitHub review and its Board receipt cannot be caused on demand on the hosted services; they are proven only by the deterministic fault tests ([status](docs/architecture.md#publication-acceptance-status)).
 
+### Deployed review journey
+
+Pending until the operator runs it: no complete deployed journey has been observed yet (status and what to record: [evidence](docs/evidence/github-review-publication/README.md)). `pnpm factory journey-verify` proves the whole path once on real services: a signed GitHub PR event, a trusted Board review task, a claimed real Eve review through the proxy, an accepted report on the completed task, the hosted watcher, and a GitHub COMMENT review with its Board receipt. It composes `bridge-verify` and `publication-verify` and does not repeat their checks.
+
+Prerequisites, all set up as described above:
+
+1. The bridge deployed with every production variable, including `BOARD_REVIEWER_ACTOR` and `REVIEWER_ACCESS_KEY`, its watcher registered, its cron jobs enabled.
+2. The reviewer pointed at the deployed bridge and the bridge's production principal: `pnpm factory board-setup --channel <channel> --producer vercel:project:<project id>:production …` and `pnpm factory bridge-access --url https://<production domain>`. After `board-verify`, restore these: `journey-verify` checks the reviewer's `.env` and stops with a blocker if they point elsewhere.
+3. A controlled repository, enabled in `GITHUB_ALLOWED_REPOSITORIES`, with the App installed, a repository rule file (`AGENTS.md` or a coding standard) and these seeded open, non-draft PRs, opened while the reviewer is stopped:
+   - `--general-pr`: a change with a defect against the repository's own rules and no linked specification. Expected: a disclosed general review (spec `unavailable`), no requirement invented.
+   - `--spec-pr`: a change that closes an issue in the same repository stating its requirements, with one seeded Standards defect and one seeded Spec miss. Expected: verdict FAIL with a blocking Standards finding citing the rule and a blocking Spec finding quoting the requirement.
+   - `--incomplete-pr`: a change whose changed code the reviewer cannot read (for example a changed source file with NUL bytes, which git reads as binary). Expected: an INCOMPLETE report published as not a full review, or a failed task with INCOMPLETE evidence and nothing published. Never PASS.
+   - optional: a fork PR (`--fork-pr`) and, for `--manual`, a `@reviewer review` comment from an account with write access on the general PR.
+4. Recorded passing runs of the commands the journey cannot repeat in one run (each needs a paused watcher, an inactive webhook, stand-in reviewer processes or restarts): `verify --review`, `verify --restart --provider-failure --retention`, `board-verify`, `bridge-verify --missed-pr` and `publication-verify --recovery`, each with `--evidence` at the path the journey reads (listed in its blockers when absent).
+
+Run it with the reviewer stopped. It starts the reviewer itself once intake is proven:
+
+```sh
+pnpm factory down
+pnpm factory journey-verify \
+  --url https://<production domain> --repo <owner>/<name> \
+  --webhook-secret-file <private copy of the webhook secret> \
+  --producer vercel:project:<project id>:production \
+  --reviewer-actor <BOARD_REVIEWER_ACTOR> --team <team slug> [--board-name <name>] [--channel review] \
+  --general-pr <N> --spec-pr <N> --incomplete-pr <N> \
+  --disallowed-repo <owner>/<other> --fork-pr <N> --manual --read-only-caller <login with read access> \
+  --repository-access [--github-token-file <read-only token for a private repository>] \
+  [--intake-wait 120] [--wait 1800] [--denied-wait 60] \
+  --evidence docs/evidence/github-review-publication/journey
+```
+
+In order, it:
+
+1. Lists blockers: a bridge URL that is not https, reviewer settings (`BOARD_REVIEW_CHANNEL`, `BOARD_TRUSTED_PRODUCER`, `BOARD_TEAM`, `BOARD_NAME`, `GITHUB_BRIDGE_URL`) that do not match this journey, options left out, companion runs without passing evidence, and checks nothing can prove on demand yet (headless provider credential refresh). It checks that Compose defines only the proxy and the reviewer. A configuration blocker stops the run here.
+2. Runs `bridge-verify` on the general PR with the reviewer stopped: signed intake, unsigned and tampered deliveries refused, replays deduplicated, disallowed repository and read-only requester refused, the fork PR, repository access.
+3. Registers the publication watcher, then starts the reviewer (`pnpm factory up`) and records its model.
+4. For each seeded PR, waits until its review tasks settle, then runs `publication-verify` (the forged completion and wake-up only once) and judges the accepted report: confidence 1–5 with its rationale, bound to the reviewed commit; the reviewer's static inspection stated apart from CI evidence; the trace from task to attempt, local Eve sessions, report digest and GitHub review; the PR's expectation above; and one published review per completed task (an authorized re-review is its own review).
+
+It writes `journey-acceptance.json` (and the composed commands' own evidence under `intake/` and `publication-pr-<N>/`): the run kind, the model and settings used, every check, the blockers, the trace, and the behaviors proven only by deterministic fault injection, listed apart. It prints `Journey: PASS` and exits 0 only when every check passed and nothing is blocked; `BLOCKED` means the checks it could run passed but something is unproven. Secrets are never printed or written. The reviewer's tasks, reports and the GitHub reviews stay as evidence.
+
+`infra/src/journey-acceptance.test.ts` rehearses the command against the built bridge functions, the GitHub double, a local Board and the reviewer's real Board worker with a stand-in analysis; its evidence says `rehearsal`, and a rehearsal is always blocked from passing.
+
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md) and [coding standards](CODING_STANDARDS.md). `pnpm validate` runs format/lint, typecheck, tests and build, as CI does.
