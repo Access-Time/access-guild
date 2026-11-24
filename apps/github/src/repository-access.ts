@@ -29,7 +29,7 @@ export interface RepositoryAccessOptions {
 
 /** The only permissions a grant can carry; `contents` is required, the rest when accepted. */
 const REQUIRED = "contents";
-const OPTIONAL_READS = ["metadata", "pull_requests", "checks", "statuses"] as const;
+const OPTIONAL_READS = ["metadata", "pull_requests", "issues", "checks", "statuses"] as const;
 /** A random key of this length is far beyond guessing; shorter values are refused. */
 const MIN_KEY_LENGTH = 32;
 const DEFAULT_DEADLINE_MS = 8_000;
@@ -42,7 +42,8 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
  * `POST /api/github/repository-access`: a read-only GitHub capability for the repository of a
  * review task the reviewer currently holds. The App key never leaves the bridge; the reviewer
  * gets an installation token scoped to that one repository with `contents: read` (plus metadata,
- * pull request, check and status reads when the installation accepted them), which expires
+ * pull request, issue (linked requirements), check and status reads when the installation
+ * accepted them), which expires
  * within an hour. The reviewer authenticates with `REVIEWER_ACCESS_KEY`; the task, not the
  * caller, names the repository: it must be a review task the bridge producer made in the review
  * channel, held by a live claim, for a repository still enabled. Nothing is written anywhere,

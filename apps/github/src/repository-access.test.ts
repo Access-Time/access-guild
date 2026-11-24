@@ -25,11 +25,12 @@ const REVIEW_PERMISSIONS = {
   checks: "read",
   statuses: "read",
 } as const;
-/** What a grant carries: reads a review uses, never issues or anything writable. */
+/** What a grant carries: reads a review uses (issues for linked requirements), never anything writable. */
 const GRANTED = {
   contents: "read",
   metadata: "read",
   pull_requests: "read",
+  issues: "read",
   checks: "read",
   statuses: "read",
 };
