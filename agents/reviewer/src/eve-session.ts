@@ -184,8 +184,31 @@ async function readTurns(
   return settled;
 }
 
-async function turnAt(sessionId: string, stream: Response, index: number): Promise<EveTurn> {
-  return (await readTurns(sessionId, stream, index))[index] ?? emptyTurn(sessionId);
+/** Times a turn's stream is reopened after ending before the turn settled. */
+const MAX_STREAM_REOPENS = 60;
+const REOPEN_PAUSE_MS = 500;
+
+/**
+ * The session's `index`-th turn, read from `stream` until it settles. A stream that ends before
+ * then (a connection dropped while the model works through a long call) is reopened from the
+ * session's first event, until the turn settles, the signal aborts or the reopens run out.
+ */
+async function turnAt(
+  sessionId: string,
+  stream: Response,
+  index: number,
+  reopen?: () => Promise<Response>,
+  signal?: AbortSignal,
+): Promise<EveTurn> {
+  let current = stream;
+  for (let reopened = 0; ; reopened++) {
+    const turn = (await readTurns(sessionId, current, index))[index];
+    if (turn) return turn;
+    if (!reopen || signal?.aborted || reopened >= MAX_STREAM_REOPENS) return emptyTurn(sessionId);
+    await new Promise((resolve) => setTimeout(resolve, REOPEN_PAUSE_MS));
+    current = await reopen();
+    if (!current.ok || !current.body) return emptyTurn(sessionId);
+  }
 }
 
 /**
@@ -206,6 +229,8 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
   };
   const session = (sessionId: string) =>
     `${config.baseUrl}/eve/v1/session/${encodeURIComponent(sessionId)}`;
+  const reopen = (sessionId: string, signal: AbortSignal) => () =>
+    fetch(`${session(sessionId)}/stream?startIndex=0`, { headers: headers(), signal });
   return {
     async start(message, attempt, signal, started, options = {}) {
       const created = await fetch(`${config.baseUrl}/eve/v1/session`, {
@@ -222,7 +247,7 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
       if (!stream.ok || !stream.body) {
         throw new Error(`Eve session ${sessionId} stream failed: HTTP ${stream.status}`);
       }
-      return turnAt(sessionId, stream, 0);
+      return turnAt(sessionId, stream, 0, reopen(sessionId, signal), signal);
     },
     async send(sessionId, message, turn, signal, options = {}) {
       const sent = await fetch(session(sessionId), {
@@ -245,7 +270,7 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
       if (!stream.ok || !stream.body) {
         throw new Error(`Eve session ${sessionId} stream failed: HTTP ${stream.status}`);
       }
-      return turnAt(sessionId, stream, turn);
+      return turnAt(sessionId, stream, turn, reopen(sessionId, signal), signal);
     },
     async resume(sessionId, signal) {
       // From the first line: the session's whole first turn, settled or still running.
@@ -262,7 +287,7 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
       if (!stream.ok || !stream.body) {
         throw new Error(`Eve session ${sessionId} stream failed: HTTP ${stream.status}`);
       }
-      const turn = await turnAt(sessionId, stream, 0);
+      const turn = await turnAt(sessionId, stream, 0, reopen(sessionId, signal), signal);
       if (turn.outcome === null) {
         throw new EveSessionUnavailable(`Eve session ${sessionId} ended without a settled turn`);
       }

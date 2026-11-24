@@ -128,6 +128,7 @@ async function analyze(
     resume?: { sessions: string[] };
     existing?: string[];
     hang?: boolean;
+    droppedStreams?: number;
     keyFile?: string;
     signal?: AbortSignal;
     recorded?: string[];
@@ -136,6 +137,7 @@ async function analyze(
   eve ??= await startScriptedEve(root, script, {
     ...(options.existing ? { existing: options.existing } : {}),
     ...(options.hang ? { hang: true } : {}),
+    ...(options.droppedStreams ? { droppedStreams: options.droppedStreams } : {}),
   });
   const analysis = generalReviewAnalysis({
     sessions: eveSessions({ baseUrl: eve.url, keyFile: options.keyFile ?? eve.keyFile }),
@@ -486,6 +488,21 @@ describe("general review of a pinned PR snapshot", () => {
 });
 
 describe("general review when its Eve session fails or is recovered", () => {
+  it("keeps reading a turn whose event stream ended before it settled", async () => {
+    repo = createFixtureRepository();
+    const { result } = await analyze(
+      repo,
+      () => ({ calls: thoroughReading(), result: failingResult }),
+      { droppedStreams: 2 },
+    );
+
+    expect(eve?.sessions).toEqual(["ses_1"]);
+    expect(result.verdict).toBe("FAIL");
+    expect(
+      eve?.requests.filter((r) => r.startsWith("GET /eve/v1/session/ses_1/stream")),
+    ).toHaveLength(3);
+  });
+
   it("fails rather than reporting when the Eve turn does not complete, naming its session but not the provider's words", async () => {
     repo = createFixtureRepository();
     const failure = await analyze(repo, () => ({

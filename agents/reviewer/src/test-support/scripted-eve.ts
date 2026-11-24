@@ -45,13 +45,19 @@ export interface ScriptedEve {
 export async function startScriptedEve(
   workspaceRoot: string,
   script: (message: ScriptedMessage) => ScriptedTurn,
-  options: { existing?: string[]; hang?: boolean } = {},
+  options: {
+    existing?: string[];
+    hang?: boolean;
+    /** Stream reads that end before the session's last turn settled, as a dropped connection does. */
+    droppedStreams?: number;
+  } = {},
 ): Promise<ScriptedEve> {
   const tools = reviewTools(workspaceRoot);
   const messages: ScriptedMessage[] = [];
   const sessions: string[] = [];
   const requests: string[] = [];
   const state = new Map<string, { attempt?: string; facts: object[]; turns: number }>();
+  let dropped = options.droppedStreams ?? 0;
   for (const id of options.existing ?? []) state.set(id, { facts: [], turns: 0 });
 
   async function runTurn(sessionId: string, message: ScriptedMessage): Promise<void> {
@@ -158,7 +164,13 @@ export async function startScriptedEve(
       );
       return;
     }
-    res.end(`${session.facts.map((fact) => JSON.stringify({ facts: [fact] })).join("\n")}\n`);
+    let facts = session.facts;
+    if (dropped > 0) {
+      dropped--;
+      // The connection drops before the last turn's settlement reaches the reader.
+      facts = facts.slice(0, -1);
+    }
+    res.end(`${facts.map((fact) => JSON.stringify({ facts: [fact] })).join("\n")}\n`);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const keyFile = join(mkdtempSync(join(tmpdir(), "eve-key-")), "eve-key");

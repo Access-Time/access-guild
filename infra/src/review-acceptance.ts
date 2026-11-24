@@ -357,7 +357,10 @@ export interface Capture {
 
 ${
   options.magicWindow
-    ? ""
+    ? `// Left over from an earlier draft of the window.
+const OLD_REFUND_WINDOW_DAYS = 45;
+
+`
     : `const DAY_MS = 24 * 60 * 60 * 1000;
 /** Days after capture during which a refund is accepted. */
 export const REFUND_WINDOW_DAYS = ${options.windowDays};
@@ -368,8 +371,22 @@ export function refund(capture: Capture, amountCents: number, now: Date): Captur
   if (!Number.isInteger(amountCents) || amountCents <= 0) {
     throw new RangeError("refund must be positive integer cents");
   }
-  if (Number.isNaN(now.getTime()) || Number.isNaN(capture.capturedAt.getTime())) {
-    throw new RangeError("refund and capture times must be valid dates");
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+    throw new RangeError("refund time must be a valid date");
+  }
+  if (!(capture.capturedAt instanceof Date)) {
+    throw new RangeError("capture time must be a date");
+  }${
+    options.history
+      ? `
+  if (!Array.isArray(capture.refunds)) {
+    throw new RangeError("capture refund history must be a list");
+  }`
+      : ""
+  }
+  const capturedAt = capture.capturedAt.getTime();
+  if (Number.isNaN(capturedAt) || now.getTime() < capturedAt) {
+    throw new RangeError("capture time must be a valid date before the refund");
   }
 ${
   options.overRefundGuard
@@ -378,7 +395,7 @@ ${
   }
 `
     : ""
-}  if (now.getTime() - capture.capturedAt.getTime() > ${options.magicWindow ? "2592000000" : "REFUND_WINDOW_DAYS * DAY_MS"}) {
+}  if (now.getTime() - capturedAt > ${options.magicWindow ? "2592000000" : "REFUND_WINDOW_DAYS * DAY_MS"}) {
     throw new RangeError("the refund window has passed");
   }
   return {
@@ -466,7 +483,8 @@ export function specFixtures(): SpecFixture[] {
           "Implements phase 1 of Refunds v2 (refund window and refund history).\n\nSpec: <issue>",
       },
     ),
-    // Meets phase 1 only, as claimed, with an unnamed magic number: a judgment call, not a blocker.
+    // Meets phase 1 only, as claimed, with an unnamed magic number and an unused leftover constant:
+    // judgment calls the project's rules do not forbid, so notes, not blockers.
     specFixture(
       "narrow-scope-notes",
       900_013,
