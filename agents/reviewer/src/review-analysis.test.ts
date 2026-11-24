@@ -340,6 +340,31 @@ describe("general review of a pinned PR snapshot", () => {
     expect(report.limitations.join("\n")).toMatch(/PASS.*INCOMPLETE.*src\/payments\.ts/);
   });
 
+  it("lowers PASS when an oversized source line could not be read", async () => {
+    repo = createFixtureRepository({ "src/payments.ts": "x".repeat(40_001) });
+    const { result, input } = await analyze(repo, () => ({
+      calls: [
+        ...thoroughReading().filter((call) => call.name === "read_snapshot_file"),
+        { name: "read_diff", input: { path: "secret-link" } },
+        { name: "read_snapshot_file", input: { path: "src/payments.ts" } },
+      ],
+      result: {
+        verdict: "PASS",
+        confidence: { score: 5, rationale: "Looks fine." },
+        explanation: "No findings.",
+        findings: [],
+        ruleChanges: [],
+        limitations: [],
+      },
+    }));
+    const report = accepted(result, input);
+    expect(report.verdict).toBe("INCOMPLETE");
+    expect(report.inspection?.gaps).toContainEqual({
+      path: "src/payments.ts",
+      reason: "not-inspected",
+    });
+  });
+
   it("treats an unread required project rule as incomplete inspection", async () => {
     repo = createFixtureRepository(CLEAN_HEAD);
     const { result } = await analyze(repo, () => ({

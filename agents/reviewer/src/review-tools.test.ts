@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { requirementStore } from "./requirement-sources.ts";
-import type { ReviewSnapshot } from "./review-snapshot.ts";
+import { MAX_CHUNK, type ReviewSnapshot } from "./review-snapshot.ts";
 import { REVIEW_TOOL_NAMES, reviewTools, snapshotStore } from "./review-tools.ts";
 import {
   createFixtureRepository,
@@ -292,5 +292,79 @@ describe("review tools over a pinned snapshot", () => {
     await expect(call("read_requirement_source", { id: "R1" }, "review-999-e1-a1")).rejects.toThrow(
       /No review snapshot/,
     );
+  });
+});
+
+describe("snapshot read limits", () => {
+  let limitedTools: ReturnType<typeof reviewTools>;
+  beforeAll(async () => {
+    const fixture = createFixtureRepository({
+      "src/huge.ts": "x\n".repeat(6 * 1024 * 1024),
+      "src/long.ts": "x".repeat(MAX_CHUNK + 1),
+      "src/pages.ts": `${"a".repeat(MAX_CHUNK)}\nb\n`,
+      "src/later.ts": `first\n${"x".repeat(MAX_CHUNK + 1)}\nlast\n`,
+    });
+    const workspace = mkdtempSync(join(tmpdir(), "review-limits-"));
+    await snapshotStore(workspace).save({
+      attemptId: ATTEMPT,
+      repository: { id: 1001, fullName: "acme/web" },
+      pullRequest: { number: 12 },
+      gitDir: fixture.gitDir,
+      baseRef: "main",
+      baseSha: fixture.baseSha,
+      headSha: fixture.headSha,
+      mergeBase: fixture.baseSha,
+      ci: null,
+    });
+    limitedTools = reviewTools(workspace);
+  });
+
+  it("refuses a truncated Git diff even when asked for its apparent last page", async () => {
+    for (const offset of [0, 16 * 1024 * 1024]) {
+      await expect(
+        limitedTools.read_diff({ path: "src/huge.ts", offset } as never, ATTEMPT),
+      ).rejects.toThrow(/diff exceeds the read limit/);
+    }
+  });
+
+  it("refuses an oversized line instead of issuing full line coverage", async () => {
+    await expect(
+      limitedTools.read_snapshot_file({ path: "src/long.ts" } as never, ATTEMPT),
+    ).rejects.toThrow(/line 1 exceeds the read limit/);
+  });
+
+  it("pages whole lines including a line exactly at the character limit", async () => {
+    const first = await limitedTools.read_snapshot_file({ path: "src/pages.ts" } as never, ATTEMPT);
+    expect(first).toMatchObject({
+      content: "a".repeat(MAX_CHUNK),
+      complete: false,
+      inspection: { from: 1, to: 1, total: 2 },
+    });
+    const last = await limitedTools.read_snapshot_file(
+      { path: "src/pages.ts", startLine: 2 } as never,
+      ATTEMPT,
+    );
+    expect(last).toMatchObject({ content: "b", inspection: { from: 2, to: 2, total: 2 } });
+  });
+
+  it("never credits a later oversized line, including when the caller skips past it", async () => {
+    const first = await limitedTools.read_snapshot_file({ path: "src/later.ts" } as never, ATTEMPT);
+    expect(first).toMatchObject({
+      content: "first",
+      complete: false,
+      inspection: { from: 1, to: 1, total: 3 },
+    });
+    await expect(
+      limitedTools.read_snapshot_file({ path: "src/later.ts", startLine: 2 } as never, ATTEMPT),
+    ).rejects.toThrow(/line 2 exceeds the read limit/);
+    const last = await limitedTools.read_snapshot_file(
+      { path: "src/later.ts", startLine: 3 } as never,
+      ATTEMPT,
+    );
+    expect(last).toMatchObject({
+      content: "last",
+      complete: false,
+      inspection: { from: 3, to: 3, total: 3 },
+    });
   });
 });

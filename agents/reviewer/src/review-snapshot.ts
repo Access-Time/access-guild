@@ -199,7 +199,7 @@ export async function fileDiff(
   input: { path: string; offset?: number },
 ): Promise<ContentRead & { endsAt: number }> {
   const path = snapshotPath(input.path);
-  const { stdout } = await git(
+  const { stdout, truncated } = await git(
     [
       "diff",
       "--no-color",
@@ -213,6 +213,11 @@ export async function fileDiff(
     ],
     { gitDir: snapshot.gitDir, maxBytes: 16 * 1024 * 1024 },
   );
+  if (truncated) {
+    throw new SnapshotInputRefused(
+      `${path} diff exceeds the read limit and cannot be fully inspected`,
+    );
+  }
   const whole = stdout.toString("utf8");
   if (!whole) throw new SnapshotInputRefused(`${path} is not changed by this pull request`);
   return { ...page(path, whole, input.offset ?? 0), endsAt: whole.length };
@@ -325,15 +330,20 @@ export async function readFile(
     // Long lines: return whole lines up to the character limit.
     let length = 0;
     let line = startLine - 1;
-    while (line < endLine && length + (lines[line]?.length ?? 0) + 1 <= MAX_CHUNK) {
-      length += (lines[line]?.length ?? 0) + 1;
+    while (
+      line < endLine &&
+      length + (line > startLine - 1 ? 1 : 0) + (lines[line]?.length ?? 0) <= MAX_CHUNK
+    ) {
+      length += (line > startLine - 1 ? 1 : 0) + (lines[line]?.length ?? 0);
       line++;
     }
-    endLine = Math.max(startLine, line);
-    content = lines
-      .slice(startLine - 1, endLine)
-      .join("\n")
-      .slice(0, MAX_CHUNK);
+    if (line === startLine - 1) {
+      throw new SnapshotInputRefused(
+        `${path} line ${startLine} exceeds the read limit and cannot be fully inspected`,
+      );
+    }
+    endLine = line;
+    content = lines.slice(startLine - 1, endLine).join("\n");
   }
   return {
     ...base,

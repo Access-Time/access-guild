@@ -538,12 +538,17 @@ describe("a settlement whose review-settled record never landed", () => {
   }
   /** The next fail Board refuses: the process stalls past its lease right before it. */
   function nextFailRefused(id: string) {
-    board.intercept(({ method, path }) => {
+    let refused: () => void = () => {};
+    const done = new Promise<void>((resolve) => (refused = resolve));
+    board.intercept(async ({ method, path, forward }) => {
       if (method !== "POST" || path !== `/tasks/${id}/fail`) return undefined;
       board.intercept(null);
       vi.setSystemTime(Date.now() + 6 * 60_000);
-      return undefined;
+      const response = await forward();
+      refused();
+      return response;
     });
+    return done;
   }
   /** Waits for the task's reviewer replies to include an INCOMPLETE record `count` times. */
   const incompleteRecords = (id: string, count: number) =>
@@ -625,9 +630,10 @@ describe("a settlement whose review-settled record never landed", () => {
     await settled(id, "failed");
     await outage.restored;
     // Budget B: spent, but Board refuses its fail.
-    nextFailRefused(id);
+    const failRefused = nextFailRefused(id);
     await board.bridge.tasks.reopen(id);
     await incompleteRecords(id, 2);
+    await failRefused;
 
     // B is still spent: a later claim fails the task without reviewing, counting B alone.
     const task = await until(
@@ -653,9 +659,11 @@ describe("a settlement whose review-settled record never landed", () => {
     const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
       throw new Error("provider answered 502");
     });
-    nextFailRefused(id);
+    const failRefused = nextFailRefused(id);
     const worker = start(analysis, { scanIntervalMs: 3_600_000, transientRetries: 0 });
     await incompleteRecords(id, 1);
+    // Do not replace the fault until the pending fail request has reached Board.
+    await failRefused;
     // The feed refuses the read from the evidence's position, and only that one, so live events
     // still flow: nothing is reset or settled, and each claim is let go again.
     const evidence = (await reviewerReplies(id))
@@ -700,9 +708,11 @@ describe("a settlement whose review-settled record never landed", () => {
       if (calls.length === 1) throw new Error("provider answered 502");
       return failingReview;
     });
-    nextFailRefused(id);
+    const failRefused = nextFailRefused(id);
     start(analysis, { scanIntervalMs: 100, transientRetries: 0 });
     await incompleteRecords(id, 1);
+    // Do not replace the fault until the pending fail request has reached Board.
+    await failRefused;
     board.intercept(({ method, path }) =>
       method === "GET" && path === "/events"
         ? Response.json(
