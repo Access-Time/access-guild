@@ -565,6 +565,112 @@ describe("review against linked requirements", () => {
     expect(report.limitations.join("\n")).toMatch(/R1.*not-requirements|no requirements/i);
   });
 
+  it("discloses sources judged conflicting or ambiguous without reviewing against them or inventing their content", async () => {
+    repo = createFixtureRepository(RULE_ABIDING_HEAD);
+    const policy = "https://docs.example.org/refund-policy.md";
+    const notes = "https://docs.example.org/refund-notes.md";
+    const request = requestWith(repo, [
+      ISSUE_7,
+      { kind: "link", url: policy },
+      { kind: "link", url: notes },
+    ]);
+    const { result, input, recorded } = await analyze(
+      repo,
+      {
+        standards: () => ({ calls: readCode, result: standardsPass }),
+        spec: () => ({
+          calls: [...readRequirements("PR", "R1", "R2", "R3"), ...readCode],
+          result: {
+            verdict: "PASS",
+            confidence: { score: 3, rationale: "No source states the window unambiguously." },
+            scope: "The refund window; R1 and R2 disagree on it, R3 does not decide it.",
+            sources: [
+              { id: "R1", assessment: "conflicting", detail: "Says 30 days; R2 says 45 days." },
+              { id: "R2", assessment: "conflicting", detail: "Says 45 days; R1 says 30 days." },
+              { id: "R3", assessment: "ambiguous", detail: "Says refunds should be 'timely'." },
+            ],
+            findings: [],
+            limitations: [],
+          },
+        }),
+        synthesis: () => {
+          throw new Error("no synthesis without an applied source");
+        },
+      },
+      {
+        request,
+        pages: {
+          [policy]: {
+            url: policy,
+            text: "Refunds are accepted up to 45 days after capture.",
+            bytes: 50,
+            truncated: false,
+          },
+          [notes]: {
+            url: notes,
+            text: "Refunds should be handled in a timely way.",
+            bytes: 42,
+            truncated: false,
+          },
+        },
+      },
+    );
+    const report = accepted(result, input);
+
+    expect(recorded).toHaveLength(2);
+    expect(report.verdict).toBe("PASS");
+    expect(report.coverage).toEqual({ standards: "performed", spec: "unavailable" });
+    expect(report.assessments?.spec).toBeUndefined();
+    expect(report.findings.filter((finding) => finding.axis === "spec")).toEqual([]);
+    expect(report.specification?.scope).toBeUndefined();
+    expect(
+      report.specification?.sources.map((source) => [
+        source.id,
+        source.status,
+        source.assessment?.use,
+      ]),
+    ).toEqual([
+      ["R1", "retrieved", "conflicting"],
+      ["R2", "retrieved", "conflicting"],
+      ["R3", "retrieved", "ambiguous"],
+    ]);
+    const limits = report.limitations.join("\n");
+    expect(limits).toMatch(/no spec compliance is claimed/);
+    expect(limits).toMatch(/R1 .*\(conflicting\): Says 30 days/);
+    expect(limits).toMatch(/R2 .*\(conflicting\): Says 45 days/);
+    expect(limits).toMatch(/R3 .*\(ambiguous\)/);
+  });
+
+  it("asks the Spec pass once to drop a finding that cites a source it judged ambiguous, keeping none from it", async () => {
+    repo = createFixtureRepository(RULE_ABIDING_HEAD);
+    const ambiguousSpec = {
+      ...specFail,
+      verdict: "PASS",
+      scope: "The refund window, which R1 states but its comments put in doubt.",
+      sources: [{ id: "R1", assessment: "ambiguous", detail: "Comments dispute the window." }],
+      findings: [],
+    };
+    const { result } = await analyze(repo, {
+      standards: () => ({ calls: readCode, result: standardsPass }),
+      spec: (message) => ({
+        calls: [...readRequirements("PR", "R1"), ...readCode],
+        result:
+          message.turn === 0
+            ? { ...ambiguousSpec, verdict: "FAIL", findings: [windowMiss] }
+            : ambiguousSpec,
+      }),
+      synthesis: () => {
+        throw new Error("no synthesis without an applied source");
+      },
+    });
+
+    expect(messagesOf("spec")).toHaveLength(2);
+    expect(messagesOf("spec")[1]?.message).toMatch(/cites R1, which you assessed as ambiguous/);
+    expect(result.findings.filter((finding) => finding.axis === "spec")).toEqual([]);
+    expect(result.coverage.spec).toBe("unavailable");
+    expect(result.specification?.sources[0]?.assessment?.use).toBe("ambiguous");
+  });
+
   it("reports INCOMPLETE, not PASS, when an applied requirement source was truncated", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
     const spec = "https://docs.example.org/spec.md";

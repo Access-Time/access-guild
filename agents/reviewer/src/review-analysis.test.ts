@@ -118,6 +118,54 @@ const failingResult = {
   limitations: [],
 };
 
+/** A PR that redefines Refund in the glossary to cover goodwill credit, and code relying on it. */
+const GOODWILL_HEAD = {
+  "GLOSSARY.md":
+    "# Glossary\n\n**Refund**: money or store credit returned to a customer, for a captured charge or as goodwill.\n",
+  "src/payments.ts":
+    'export function refund(amountCents: number): number {\n  if (!Number.isInteger(amountCents) || amountCents <= 0) throw new Error("invalid amount");\n  return amountCents;\n}\n\nexport function goodwillRefund(amountCents: number): number {\n  return refund(amountCents);\n}\n',
+};
+
+/** Every changed file's diff and the required rules, the glossary read at `glossarySide`. */
+const glossaryReading = (glossarySide: "base" | "head") => [
+  { name: "list_changed_files", input: {} },
+  { name: "list_project_rules", input: {} },
+  ...["src/payments.ts", "GLOSSARY.md", "secret-link"].map((path) => ({
+    name: "read_diff",
+    input: { path },
+  })),
+  ...["AGENTS.md", "CODING_STANDARDS.md"].map((path) => ({
+    name: "read_snapshot_file",
+    input: { path, side: "base" },
+  })),
+  { name: "read_snapshot_file", input: { path: "GLOSSARY.md", side: glossarySide } },
+];
+
+const goodwillResult = {
+  verdict: "FAIL",
+  confidence: { score: 4, rationale: "The new function relies on a meaning the baseline lacks." },
+  explanation: "Adds goodwillRefund() and widens the glossary's Refund to cover goodwill credit.",
+  findings: [
+    {
+      severity: "blocking",
+      title: "Goodwill refunds have no captured charge",
+      detail: "goodwillRefund() returns money without a captured charge, which a Refund requires.",
+      location: { path: "src/payments.ts", line: 6 },
+      source: "GLOSSARY.md (target branch): Refund is money returned for a captured charge.",
+    },
+  ],
+  ruleChanges: [
+    {
+      path: "GLOSSARY.md",
+      change: "modified",
+      assessment: "weakens",
+      detail:
+        "Widens Refund beyond captured charges to fit this change; not adopted as the baseline.",
+    },
+  ],
+  limitations: [],
+};
+
 async function analyze(
   fixture: FixtureRepository,
   script: (message: ScriptedMessage) => ScriptedTurn,
@@ -361,6 +409,42 @@ describe("general review of a pinned PR snapshot", () => {
       /CODING_STANDARDS\.md.*not assessed|assess.*CODING_STANDARDS\.md/,
     );
     expect(result.ruleChanges?.[0]?.assessment).toBe("weakens");
+  });
+
+  it("assesses a PR's redefinition of a glossary term against the target branch's definition", async () => {
+    repo = createFixtureRepository(GOODWILL_HEAD);
+    const { result } = await analyze(repo, (message) =>
+      message.turn === 0
+        ? { calls: glossaryReading("base"), result: { ...goodwillResult, ruleChanges: [] } }
+        : { result: goodwillResult },
+    );
+
+    const brief = eve?.messages[0]?.message ?? "";
+    expect(brief).toMatch(/target branch is the baseline/);
+    expect(brief).toMatch(
+      /GLOSSARY\.md \(glossary, required reading, changed by this PR: modified\)/,
+    );
+    expect(eve?.messages[1]?.message).toMatch(/GLOSSARY\.md \(modified\) but it is not assessed/);
+    expect(result.ruleChanges).toEqual(goodwillResult.ruleChanges);
+    expect(result.findings[0]?.source).toMatch(/GLOSSARY\.md \(target branch\)/);
+    expect(result.inspection?.gaps).toEqual([]);
+    expect(result.verdict).toBe("FAIL");
+  });
+
+  it("does not count reading the PR's own version of a changed glossary as reading the governing one", async () => {
+    repo = createFixtureRepository(GOODWILL_HEAD);
+    const { result } = await analyze(repo, () => ({
+      calls: glossaryReading("head"),
+      result: {
+        ...goodwillResult,
+        verdict: "PASS",
+        findings: [],
+        ruleChanges: [{ ...goodwillResult.ruleChanges[0], assessment: "clarifies" }],
+      },
+    }));
+
+    expect(result.verdict).toBe("INCOMPLETE");
+    expect(result.inspection?.gaps).toEqual([{ path: "GLOSSARY.md", reason: "not-inspected" }]);
   });
 
   it("discloses a linked requirement it cannot read and stays a general review, claiming no spec compliance", async () => {
