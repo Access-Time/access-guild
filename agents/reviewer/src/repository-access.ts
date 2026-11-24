@@ -8,7 +8,10 @@ import {
 } from "./repository-workspace.ts";
 import type { CiEvidence } from "./review-snapshot.ts";
 
-/** Repository access is not set up: the bridge URL or the reviewer access key is missing. */
+/**
+ * Repository access is not set up for this reviewer: the bridge URL or the reviewer access key is
+ * missing, or the bridge rejects the key. No task can be served until the operator fixes it.
+ */
 export class RepositoryAccessUnconfigured extends Error {
   constructor(message: string) {
     super(message);
@@ -131,7 +134,15 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
     }
     const body = (await response.json().catch(() => ({}))) as { reason?: unknown };
     const reason = typeof body.reason === "string" ? body.reason.slice(0, 300) : "";
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === 401) {
+      // The bridge does not know this reviewer: every task would be refused alike.
+      throw new RepositoryAccessUnconfigured(
+        "GitHub bridge rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ; run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY",
+      );
+    }
+    if (response.status === 403 || response.status === 404) {
+      // This task or its repository is refused (not enabled, App not installed or lacking Contents
+      // read, not a task the bridge admitted): other tasks may still be served.
       throw new RepositoryAccessRefused(
         `GitHub bridge refused repository access (${response.status}${reason ? `: ${reason}` : ""})`,
       );

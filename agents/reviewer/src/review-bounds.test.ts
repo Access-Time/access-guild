@@ -435,6 +435,32 @@ describe("failures only the operator can fix", () => {
     expect(calls).toHaveLength(1);
     expect(task?.reason).toMatch(/^config: Reviewer operator key is empty/);
   });
+  it("fails only the task whose repository access is refused, and goes on claiming other work", async () => {
+    const first = await admitReviewTask(board.bridge);
+    let refuse = true;
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
+      if (refuse) {
+        refuse = false;
+        throw new ReviewAnalysisError(
+          "access-refused",
+          "Repository access refused: GitHub bridge refused repository access (403: acme/web is not an enabled repository)",
+        );
+      }
+      return failingReview;
+    });
+    const reviewer = start(analysis);
+
+    const task = await settled(first.id, "failed");
+    expect(calls).toHaveLength(1);
+    expect(task?.reason).toMatch(/^access-refused: .*not an enabled repository/);
+    const evidence = await incompleteEvidence(first.id);
+    expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "access-refused" });
+
+    const second = await admitReviewTask(board.bridge);
+    await reviewer.discover();
+    await settled(second.id, "completed");
+    expect(calls).toHaveLength(2);
+  });
 });
 
 describe("questions for a person", () => {

@@ -180,11 +180,18 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       snapshot = await workspace.prepare({ attemptId, request, source, signal });
     } catch (error) {
       if (error instanceof SnapshotUnavailable) return unreviewable(request, error.message);
-      if (
-        error instanceof RepositoryAccessRefused ||
-        error instanceof RepositoryAccessUnconfigured
-      ) {
-        throw new ReviewAnalysisError("config", `Repository access: ${error.message}`);
+      if (error instanceof RepositoryAccessUnconfigured) {
+        throw new ReviewAnalysisError(
+          "config",
+          `Repository access is not set up: ${error.message}`,
+          "`pnpm factory bridge-access`, matching the bridge's REVIEWER_ACCESS_KEY",
+        );
+      }
+      if (error instanceof RepositoryAccessRefused) {
+        throw new ReviewAnalysisError(
+          "access-refused",
+          `Repository access refused: ${error.message}`,
+        );
       }
       throw error;
     }

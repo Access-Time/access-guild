@@ -70,20 +70,29 @@ export type ReviewAnalysisResult = Omit<ReviewReport, "schema" | "binding">;
 export type ReviewAnalysis = (input: ReviewAnalysisInput) => Promise<ReviewAnalysisResult>;
 
 /**
- * An analysis outcome no retry can fix. `auth`/`config`: the operator must log in or bootstrap
- * (the message says which credential or setting, never its value). `needs-input`: a person must
- * answer the message's question before the review can go on; an unavailable optional
- * specification is not one, it makes a general review.
+ * An analysis outcome no retry can fix. `auth`/`config`: the reviewer itself cannot work (a
+ * credential, a setting, the bridge rejecting its key): the task fails and the worker stops
+ * claiming until the operator applies `fix` and restarts it (the message says which credential or
+ * setting, never its value). `access-refused`: this task's repository was refused (not enabled,
+ * App not installed or lacking Contents read, task not bridge-admitted): the task fails with the
+ * reason and other work goes on. `needs-input`: a person must answer the message's question
+ * before the review can go on; an unavailable optional specification is not one, it makes a
+ * general review.
  */
 export class ReviewAnalysisError extends Error {
-  readonly kind: "auth" | "config" | "needs-input";
+  readonly kind: ReviewAnalysisErrorKind;
+  /** For `auth`/`config`: what the operator runs to fix it. */
+  readonly fix: string;
 
-  constructor(kind: "auth" | "config" | "needs-input", message: string) {
+  constructor(kind: ReviewAnalysisErrorKind, message: string, fix?: string) {
     super(message);
     this.name = "ReviewAnalysisError";
     this.kind = kind;
+    this.fix = fix ?? (kind === "auth" ? "`pnpm factory login codex`" : "`pnpm factory bootstrap`");
   }
 }
+
+export type ReviewAnalysisErrorKind = "auth" | "config" | "access-refused" | "needs-input";
 
 /**
  * An interrupted attempt's sessions cannot be continued (gone, ended, stranded by an Eve upgrade
@@ -606,10 +615,11 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
               run.outcome = error.kind;
               run.cause = errorText(error);
               const settled = await exhaust(error.kind, `${error.kind}: ${run.cause}`);
-              if (settled.outcome === "failed") {
+              // A refused repository is this task's problem; anything else stops the reviewer.
+              if (settled.outcome === "failed" && error.kind !== "access-refused") {
                 halted = `${error.kind} failure: ${run.cause}`;
                 log(
-                  `halted: ${halted}. Fix it (\`pnpm factory login\` or \`bootstrap\`) and restart the reviewer; queued tasks stay ready.`,
+                  `halted: ${halted}. Fix it (${error.fix}) and restart the reviewer (\`pnpm factory up\`); queued tasks stay ready.`,
                 );
               }
               return settled;

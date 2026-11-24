@@ -118,19 +118,17 @@ describe("repository access from the bridge", () => {
     await expect(source().remote({ refresh: false })).rejects.toThrow(/another repository/);
   });
 
-  it("reports a refused key or missing App permission as refused access, and a missing setting as unconfigured", async () => {
+  it("reports a key the bridge rejects or a missing setting as unconfigured access, naming the fix", async () => {
     answers.push({
       status: 401,
       body: { outcome: "rejected", reason: "missing or wrong reviewer access key" },
     });
-    await expect(source().remote({ refresh: false })).rejects.toBeInstanceOf(
-      RepositoryAccessRefused,
-    );
-    answers.push({
-      status: 403,
-      body: { outcome: "rejected", reason: "the App installation lacks Contents read" },
-    });
-    await expect(source().remote({ refresh: false })).rejects.toThrow(/Contents read/);
+    const rejected = await source()
+      .remote({ refresh: false })
+      .catch((error: unknown) => error);
+    expect(rejected).toBeInstanceOf(RepositoryAccessUnconfigured);
+    expect((rejected as Error).message).toMatch(/REVIEWER_ACCESS_KEY.*bridge-access/);
+    expect((rejected as Error).message).not.toContain(KEY);
 
     await expect(source({ bridgeUrl: "" }).remote({ refresh: false })).rejects.toBeInstanceOf(
       RepositoryAccessUnconfigured,
@@ -138,6 +136,26 @@ describe("repository access from the bridge", () => {
     await expect(
       source({ keyFile: join(tmpdir(), "absent-bridge-key") }).remote({ refresh: false }),
     ).rejects.toBeInstanceOf(RepositoryAccessUnconfigured);
+  });
+
+  it("reports the bridge refusing this task's repository as refused access, with its reason", async () => {
+    for (const [status, reason] of [
+      [403, "the App installation lacks Contents read"],
+      [403, "acme/web is not an enabled repository"],
+      [
+        403,
+        "the App installation cannot reach the repository (not installed, uninstalled or not selected)",
+      ],
+      [403, "not a review task this bridge admitted"],
+      [404, "no such review task"],
+    ] as const) {
+      answers.push({ status, body: { outcome: "rejected", reason } });
+      const refused = await source()
+        .remote({ refresh: false })
+        .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(RepositoryAccessRefused);
+      expect((refused as Error).message).toContain(reason);
+    }
   });
 
   it("treats an unavailable bridge or a task no longer held as transient", async () => {

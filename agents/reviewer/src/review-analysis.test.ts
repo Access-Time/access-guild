@@ -432,12 +432,22 @@ describe("general review of a pinned PR snapshot", () => {
     expect(() => accepted(result, input)).not.toThrow();
   });
 
-  it("stops for the operator when repository access is refused or not set up", async () => {
+  it("stops for the operator only when repository access is not set up, and fails just the task when it is refused", async () => {
     repo = createFixtureRepository();
-    for (const error of [
-      new RepositoryAccessRefused("GitHub bridge refused repository access (401)"),
-      new RepositoryAccessUnconfigured("GITHUB_BRIDGE_URL is not set"),
-    ]) {
+    for (const [error, kind, message] of [
+      [
+        new RepositoryAccessUnconfigured("GITHUB_BRIDGE_URL is not set"),
+        "config",
+        /GITHUB_BRIDGE_URL/,
+      ],
+      [
+        new RepositoryAccessRefused(
+          "GitHub bridge refused repository access (403: acme/web is not an enabled repository)",
+        ),
+        "access-refused",
+        /acme\/web.*not an enabled repository/,
+      ],
+    ] as const) {
       root = mkdtempSync(join(tmpdir(), "review-workspace-"));
       const source: RepositorySource = {
         remote: async () => {
@@ -448,7 +458,9 @@ describe("general review of a pinned PR snapshot", () => {
         (e: unknown) => e,
       );
       expect(failure).toBeInstanceOf(ReviewAnalysisError);
-      expect((failure as ReviewAnalysisError).kind).toBe("config");
+      expect((failure as ReviewAnalysisError).kind).toBe(kind);
+      expect((failure as Error).message).toMatch(message);
+      expect(eve?.sessions ?? []).toEqual([]);
       await eve?.close();
       eve = undefined;
     }

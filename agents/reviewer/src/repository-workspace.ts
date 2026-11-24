@@ -56,7 +56,11 @@ export class SnapshotUnavailable extends Error {
   }
 }
 
-/** The remote refused even a freshly issued capability. */
+/**
+ * Access to this review task's repository was refused: the remote refused even a freshly issued
+ * capability, or the bridge refused to grant one for this task (repository not enabled, App not
+ * installed or lacking Contents read, task not bridge-admitted). Other tasks may still be served.
+ */
 export class RepositoryAccessRefused extends Error {
   constructor(message: string) {
     super(message);
