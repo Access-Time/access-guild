@@ -53,6 +53,13 @@ export class EveClient {
     throw new Error(`Reviewer at ${this.baseUrl} was not ready within ${timeoutMs / 1000}s.`);
   }
 
+  /** The agent's resolved definition (`/eve/v1/info`), operator callers only. */
+  async info(): Promise<unknown> {
+    const response = await fetch(`${this.baseUrl}/eve/v1/info`, { headers: this.headers() });
+    if (!response.ok) throw new Error(`Agent info failed: HTTP ${response.status}`);
+    return response.json();
+  }
+
   /** Attempts to create a session and returns the HTTP status (used for rejection checks). */
   async createSessionStatus(message: string): Promise<number> {
     const response = await fetch(`${this.baseUrl}/eve/v1/session`, {

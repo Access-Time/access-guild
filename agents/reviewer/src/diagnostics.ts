@@ -46,6 +46,13 @@ function modelIdentity(provider: string, modelId: string): string {
   return `${provider.split(".")[0]}/${modelId}`;
 }
 
+/** A provider request's tool entry names the tool directly or under `function`. */
+function toolName(tool: unknown): string {
+  const entry = (tool ?? {}) as { name?: unknown; function?: { name?: unknown } };
+  const name = entry.name ?? entry.function?.name;
+  return typeof name === "string" ? name.slice(0, 100) : "(unnamed)";
+}
+
 /**
  * Maps Eve lifecycle events to durable local evidence. Handlers receive the live event
  * objects; only selected, serializable fields are recorded.
@@ -104,6 +111,18 @@ export function createDiagnostics(
           data: {
             runId: event.scope.runId,
             modelId: modelIdentity(event.operation.provider, event.operation.modelId),
+          },
+        }),
+      // The tool inventory the model was actually offered, by name: what a provider request
+      // carried, not what configuration says. Absent when the trace policy omits inputs.
+      "model.call.started": (event) =>
+        record({
+          type: event.type,
+          sessionId: event.scope.sessionId,
+          ...(event.scope.turnId ? { turnId: event.scope.turnId } : {}),
+          data: {
+            runId: event.scope.runId,
+            tools: (event.input?.tools ?? []).map((tool) => toolName(tool)),
           },
         }),
       "model.call.settled": (event) =>

@@ -18,6 +18,7 @@ export type AttemptOutcome =
   | "deadline"
   | "auth"
   | "config"
+  | "access-refused"
   | "needs-input"
   | "completed";
 

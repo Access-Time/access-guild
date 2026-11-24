@@ -7,12 +7,16 @@ const APP = resolve(import.meta.dirname, "..");
 
 /** Route of the webhook function in the deployment, also its directory under `functions/`. */
 export const WEBHOOK_ROUTE = "api/github/webhook";
+/** Route the reviewer asks for read-only repository access for a review task it holds. */
+export const REPOSITORY_ACCESS_ROUTE = "api/github/repository-access";
 
 const FUNCTIONS = [
   // Webhook admission answers within GitHub's 10 s deadline; 15 s leaves room past its budget.
   { route: WEBHOOK_ROUTE, entry: "src/vercel-webhook.ts", maxDuration: 15 },
   // A reconciliation run stops starting work after its 40 s budget and finishes within 60 s.
   { route: RECONCILE_ROUTE, entry: "src/vercel-reconcile.ts", maxDuration: 60 },
+  // One Board read and two GitHub calls within an 8 s budget.
+  { route: REPOSITORY_ACCESS_ROUTE, entry: "src/vercel-repository-access.ts", maxDuration: 15 },
 ];
 
 /**

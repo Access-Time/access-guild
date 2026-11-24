@@ -39,6 +39,11 @@ export interface BridgeConfig {
    * scheduled invocations). Without it reconciliation refuses every run.
    */
   reconciliationSecret?: string;
+  /**
+   * Bearer secret the reviewer presents to get repository access for a review task it holds
+   * (`REVIEWER_ACCESS_KEY`). Without it the repository-access route refuses every request.
+   */
+  reviewerAccessKey?: string | undefined;
 }
 
 export class BridgeConfigError extends Error {}

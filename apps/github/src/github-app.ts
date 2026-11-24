@@ -168,13 +168,42 @@ export class GitHubApp {
    * is not installed there, was uninstalled, or the repository is not selected.
    */
   async repositoryInstallation(repositoryFullName: string): Promise<number> {
+    return (await this.repositoryInstallationGrant(repositoryFullName)).id;
+  }
+
+  /** The installation that reaches the repository, with the App permissions it accepted. */
+  async repositoryInstallationGrant(
+    repositoryFullName: string,
+  ): Promise<{ id: number; permissions: Record<string, string> }> {
     const { appId, privateKey } = this.#options;
-    const { id } = await this.#request(
-      z.object({ id: z.number().int().positive() }),
+    const { id, permissions } = await this.#request(
+      z.object({
+        id: z.number().int().positive(),
+        permissions: z.record(z.string(), z.string()).optional(),
+      }),
       `/repos/${repositoryFullName}/installation`,
       appJwt(appId, privateKey),
     );
-    return id;
+    return { id, permissions: permissions ?? {} };
+  }
+
+  /**
+   * A read-only installation token for one repository id, with its expiry. Never logged or
+   * stored by the bridge: it is handed to the caller that asked for it and nowhere else.
+   */
+  async readToken(
+    installationId: number,
+    repositoryId: number,
+    permissions: Record<string, "read">,
+  ): Promise<{ token: string; expiresAt: string }> {
+    const { appId, privateKey } = this.#options;
+    const { token, expires_at } = await this.#request(
+      z.object({ token: z.string().min(1), expires_at: z.string() }),
+      `/app/installations/${installationId}/access_tokens`,
+      appJwt(appId, privateKey),
+      { method: "POST", body: { repository_ids: [repositoryId], permissions } },
+    );
+    return { token, expiresAt: expires_at };
   }
 
   /**

@@ -13,6 +13,7 @@ Project-specific judgment rules. Formatting, lint and type rules are enforced by
 
 - Each credential has one owner: provider OAuth in the proxy volume, the proxy client key with agents, GitHub App secrets with the hosted bridge. Never pass credentials through Board payloads, model context, build contexts, images, logs or evidence.
 - Read secret files at use time from mounted paths; do not copy them into environment variables, config objects or error messages. The Vercel-hosted bridge is the exception: its secrets are sensitive project environment variables, read per request and never logged or echoed.
+- A repository access grant reaches git only as an `http.extraHeader` in the `GIT_CONFIG_*` environment of that one git child process: never in its arguments (visible to other processes), a remote URL, a config file or the reviewer's own environment, and redacted from git's output.
 - Fail closed on missing or malformed credentials, with an error that says which credential is unusable without echoing it.
 
 ## Model access

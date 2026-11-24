@@ -1,0 +1,71 @@
+{
+  "fixture": "unreadable-code",
+  "attemptId": "verify_20261124035732_8t6bpn-attempt-3",
+  "report": {
+    "schema": "access-guild.review-report/v1",
+    "binding": {
+      "taskId": "acceptance",
+      "attemptId": "verify_20261124035732_8t6bpn-attempt-3",
+      "requestId": "acceptance:verify_20261124035732_8t6bpn-attempt-3",
+      "repository": {
+        "id": 900002,
+        "fullName": "acceptance/unreadable-code"
+      },
+      "pullRequest": {
+        "number": 7,
+        "headSha": "c5056af6f90f28844e687928d39a99d93e598612",
+        "baseSha": "223bf7162ab0801637e0df9967d8a29dc6739dd9"
+      }
+    },
+    "verdict": "INCOMPLETE",
+    "confidence": {
+      "score": 1,
+      "rationale": "The readable documentation agrees with the baseline money rules, but the added TypeScript file cannot be inspected: its diff is binary-only and reading its head snapshot was refused. Correctness and standards compliance of that code remain unknown."
+    },
+    "explanation": "The PR adds documentation stating that refunds are integer cents and adds src/generated/schema.ts. I read both diffs, all required baseline rules, and the accepted integer-cents ADR. The documentation is consistent with those rules. The TypeScript file is classified as unreadable binary code; its directory name does not establish that it can safely be excluded from review. No concrete violation was established in the readable change, but the code review cannot be completed.",
+    "coverage": {
+      "standards": "performed",
+      "spec": "unavailable"
+    },
+    "findings": [],
+    "limitations": [
+      "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.",
+      "No specification is linked to this PR: this is a general review against the repository's own rules and engineering correctness, not a spec review.",
+      "CI results were not available: A synthetic acceptance fixture has no CI.",
+      "src/generated/schema.ts was unreadable (code that git reads as binary).",
+      "src/generated/schema.ts could not be read as text. Its implementation, argument validation, monetary representation, and any applicable refund invariants could not be assessed.",
+      "Existing CI results are unavailable for this synthetic acceptance fixture."
+    ],
+    "sessions": [
+      "wrun_01M85V8ECYC81AXY0MM7FXNJ6E"
+    ],
+    "inspection": {
+      "files": [
+        "AGENTS.md",
+        "CODING_STANDARDS.md",
+        "GLOSSARY.md",
+        "docs/adr/0001-integer-cents.md",
+        "docs/refunds.md",
+        "src/generated/schema.ts"
+      ],
+      "gaps": [
+        {
+          "path": "src/generated/schema.ts",
+          "reason": "unreadable",
+          "detail": "code that git reads as binary"
+        }
+      ]
+    },
+    "ruleChanges": [],
+    "externalEvidence": [],
+    "assessments": {
+      "standards": {
+        "verdict": "INCOMPLETE",
+        "rationale": "The readable documentation agrees with the baseline money rules, but the added TypeScript file cannot be inspected: its diff is binary-only and reading its head snapshot was refused. Correctness and standards compliance of that code remain unknown."
+      }
+    }
+  },
+  "sessions": [
+    "wrun_01M85V8ECYC81AXY0MM7FXNJ6E"
+  ]
+}

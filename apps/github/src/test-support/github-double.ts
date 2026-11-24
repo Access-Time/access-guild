@@ -49,8 +49,15 @@ export interface GitHubDouble {
   appId: string;
   privateKey: string;
   calls: RecordedCall[];
-  /** Grants an installation access to repositories, as selecting them in the App's settings does. */
-  install(installationId: number, repositoryIds: number[]): void;
+  /**
+   * Grants an installation access to repositories, as selecting them in the App's settings does,
+   * with the App permissions the installation accepted (by default what admission needs).
+   */
+  install(
+    installationId: number,
+    repositoryIds: number[],
+    permissions?: Record<string, "read" | "write">,
+  ): void;
   /** Removes an installation, as uninstalling the App or revoking it does. */
   uninstall(installationId: number): void;
   addPullRequest(pr: PullRequestFixture): void;
@@ -80,10 +87,14 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const appId = "424242";
   const installations = new Map<number, Set<number>>();
+  const installationPermissions = new Map<number, Record<string, "read" | "write">>();
   const pulls = new Map<string, PullRequestFixture>();
   const repositoryIds = new Map<string, number>();
   const roles = new Map<string, RepositoryRole>();
-  const tokens = new Map<string, { installationId: number; repositoryIds: Set<number> }>();
+  const tokens = new Map<
+    string,
+    { installationId: number; repositoryIds: Set<number>; permissions: Record<string, string> }
+  >();
   const calls: RecordedCall[] = [];
   const mintedTokens: string[] = [];
   let pullRequestReads = 0;
@@ -98,8 +109,12 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     rateLimited: false,
     fault: null,
     afterPullRequestRead: null,
-    install(installationId, repositoryIds) {
+    install(installationId, repositoryIds, permissions) {
       installations.set(installationId, new Set(repositoryIds));
+      installationPermissions.set(
+        installationId,
+        permissions ?? { metadata: "read", pull_requests: "read", issues: "read" },
+      );
     },
     uninstall(installationId) {
       installations.delete(installationId);
@@ -212,8 +227,24 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       if (requested.some((id) => !granted.has(id))) {
         return send(res, 422, { message: "There is at least one repository that does not exist" });
       }
+      // GitHub refuses a token asking for more than the installation accepted.
+      const accepted = installationPermissions.get(installationId) ?? {};
+      const asked = (body?.permissions ?? {}) as Record<string, string>;
+      if (
+        Object.entries(asked).some(
+          ([name, level]) => !accepted[name] || (level === "write" && accepted[name] !== "write"),
+        )
+      ) {
+        return send(res, 422, {
+          message: "The permissions requested are not granted to this installation.",
+        });
+      }
       const token = `ghs_${randomBytes(18).toString("hex")}`;
-      tokens.set(token, { installationId, repositoryIds: new Set(requested) });
+      tokens.set(token, {
+        installationId,
+        repositoryIds: new Set(requested),
+        permissions: (body?.permissions as Record<string, string> | undefined) ?? accepted,
+      });
       mintedTokens.push(token);
       return send(res, 201, {
         token,
@@ -252,6 +283,7 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
         id: installation[0],
         account: { login: owner },
         repository_selection: "selected",
+        permissions: installationPermissions.get(installation[0]) ?? {},
       });
     }
 
@@ -283,6 +315,39 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
         );
       }
       return send(res, 200, slice.map(pullRequestObject));
+    }
+
+    // Repository and commit reads, and a blob write, with an installation token, as a reviewer's
+    // repository access uses them: scoped to the token's repositories and permissions.
+    const repositoryRoute = path.match(
+      /^\/repos\/([^/]+)\/([^/]+)(\/commits\/([0-9a-f]+)|\/git\/blobs)?$/,
+    );
+    if (repositoryRoute && !path.endsWith("/installation")) {
+      const [, owner = "", repo = "", rest = "", sha = ""] = repositoryRoute;
+      const repositoryId = repositoryIds.get(`${owner}/${repo}`.toLowerCase());
+      const grant = tokens.get(req.headers.authorization?.replace(/^(token|Bearer) /, "") ?? "");
+      if (!grant) return send(res, 401, { message: "Bad credentials" });
+      if (repositoryId === undefined || !grant.repositoryIds.has(repositoryId)) {
+        return send(res, 404, { message: "Not Found" });
+      }
+      if (rest === "/git/blobs" && req.method === "POST") {
+        if (grant.permissions.contents !== "write") {
+          return send(res, 403, { message: "Resource not accessible by integration" });
+        }
+        return send(res, 201, { sha: "0".repeat(40) });
+      }
+      if (req.method === "GET" && rest.startsWith("/commits/")) {
+        if (!grant.permissions.contents) {
+          return send(res, 403, { message: "Resource not accessible by integration" });
+        }
+        const known = [...pulls.values()].some(
+          (pr) => pr.repositoryId === repositoryId && (pr.headSha === sha || pr.baseSha === sha),
+        );
+        return known ? send(res, 200, { sha }) : send(res, 422, { message: "No commit found" });
+      }
+      if (req.method === "GET" && !rest) {
+        return send(res, 200, { id: repositoryId, full_name: `${owner}/${repo}` });
+      }
     }
 
     const permissionRoute = path.match(

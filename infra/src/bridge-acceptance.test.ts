@@ -10,6 +10,7 @@ import {
 import {
   BRIDGE_PRINCIPAL,
   CRON_SECRET,
+  REVIEWER_ACCESS_KEY,
   type Rehearsal,
   startRehearsal,
 } from "@access-guild/github/rehearsal";
@@ -63,7 +64,13 @@ async function githubDelivers(event: Record<string, unknown>) {
 
 beforeAll(async () => {
   rehearsal = await startRehearsal();
-  rehearsal.github.install(77, [repo.repositoryId]);
+  // The installation accepted Contents read as well, which the reviewer's repository access needs.
+  rehearsal.github.install(77, [repo.repositoryId], {
+    metadata: "read",
+    pull_requests: "read",
+    issues: "read",
+    contents: "read",
+  });
   for (const pr of [OPENED, DRAFT, FORK, UNCHANGED]) rehearsal.github.addPullRequest(pr);
   rehearsal.github.grantRole(repo.repositoryId, "maintainer", "write");
   rehearsal.github.grantRole(repo.repositoryId, "reader", "read");
@@ -111,6 +118,11 @@ beforeAll(async () => {
       missedPr: MISSED.number,
       scheduleWaitSeconds: 0,
     },
+    repositoryAccess: {
+      url: rehearsal.repositoryAccessUrl,
+      key: REVIEWER_ACCESS_KEY,
+      githubApiUrl: rehearsal.github.url,
+    },
   };
 }, 30_000);
 
@@ -128,6 +140,17 @@ describe("bridge acceptance", () => {
     expect(passed).toBe(true);
     expect(lines.join("\n")).not.toContain(WEBHOOK_SECRET);
     expect(lines.join("\n")).not.toContain(CRON_SECRET);
+    expect(lines.join("\n")).not.toContain(REVIEWER_ACCESS_KEY);
+    for (const token of rehearsal.github.mintedTokens)
+      expect(lines.join("\n")).not.toContain(token);
+    expect(lines).toContainEqual(
+      expect.stringContaining(
+        "PASS  repository access for the claimed task is a read-only token scoped to its repository",
+      ),
+    );
+    expect(lines).toContainEqual(
+      expect.stringContaining("PASS  repository access is refused once the claim is released"),
+    );
     expect(lines).toContainEqual(
       expect.stringContaining("PASS  the five-minute schedule recovered the missed PR"),
     );

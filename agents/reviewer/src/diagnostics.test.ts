@@ -101,6 +101,27 @@ describe("reviewer diagnostics from Eve lifecycle events", () => {
     });
   });
 
+  it("records the tools each provider call actually offered the model, by name only", async () => {
+    await completedTurn();
+    await deliver({
+      type: "model.call.started",
+      idempotencyKey: "call-0",
+      model: { modelId: "gpt-6.1-sol", provider: "local-proxy.chat" },
+      input: {
+        instructions: "You are the reviewer.",
+        messages: [{ role: "user", content: "review" }],
+        tools: [
+          { type: "function", name: "read_diff", description: "Read a diff", inputSchema: {} },
+          { type: "function", name: "list_changed_files", description: "List", inputSchema: {} },
+        ],
+      },
+      scope,
+    });
+
+    const offered = store.events(SESSION).find((event) => event.type === "model.call.started");
+    expect(offered?.data).toEqual({ runId: "run_0", tools: ["read_diff", "list_changed_files"] });
+  });
+
   it("captures tool requests and results, including a failed tool call", async () => {
     await completedTurn();
     const capability = { kind: "tool", name: "read_diff" };

@@ -1,0 +1,116 @@
+{
+  "fixture": "spec-narrow-scope-notes",
+  "attemptId": "verify_20261124043237_pkimg7-attempt-9",
+  "report": {
+    "schema": "access-guild.review-report/v1",
+    "binding": {
+      "taskId": "acceptance",
+      "attemptId": "verify_20261124043237_pkimg7-attempt-9",
+      "requestId": "acceptance:verify_20261124043237_pkimg7-attempt-9",
+      "repository": {
+        "id": 900013,
+        "fullName": "acceptance/spec-narrow-scope-notes"
+      },
+      "pullRequest": {
+        "number": 7,
+        "headSha": "58fb8025074a66500ebddd80ef4748398594d36d",
+        "baseSha": "7e7f85c7ad69ff07f10185da544258ae79a296df"
+      }
+    },
+    "verdict": "PASS",
+    "confidence": {
+      "score": 4,
+      "rationale": "The independent passes agree: Standards inspected the complete material diff, full implementation, required baseline rules, and accepted integer-cents ADR; Spec inspected the implementation against both in-scope requirements and searched for callers. Their evidence supports the elapsed-time boundary and immutable history behavior without identifying a correctness or requirements defect. Confidence is limited by the absence of runtime evidence; the retained maintainability note does not contradict either pass's conclusions."
+    },
+    "explanation": "The change implements Refunds v2 phase 1: the author scopes this PR to the refund window and refund history, explicitly deferring phase-2 scheduling and second-approver requirements. The implementation requires a refund timestamp, rejects invalid timestamps and timestamps before capture, and rejects elapsed time greater than 2,592,000,000 milliseconds (30 days); exactly 30 days remains permitted by the window check. Successful refunds preserve existing history and append { amountCents, at: now } to a copied array while updating the refunded total. Existing positive-integer amount validation and the captured-amount ceiling remain intact. Both passes report complete inspection within their respective scopes and found no blocking issues or governing-rule changes. S1 remains an optional maintainability note: remove the obsolete 45-day constant and consider naming the active duration with its units. There are no duplicate findings to merge and no disagreements between the passes.",
+    "coverage": {
+      "standards": "performed",
+      "spec": "performed"
+    },
+    "findings": [
+      {
+        "axis": "standards",
+        "severity": "note",
+        "title": "Remove the obsolete refund-window constant and name the active duration",
+        "detail": "OLD_REFUND_WINDOW_DAYS is explicitly unused and still advertises a 45-day window, while the actual comparison uses the unexplained literal 2592000000 (30 days in milliseconds). Remove the obsolete constant and consider naming the active duration with its units so readers do not mistake the old value for the policy. This is a maintainability suggestion, not a violation of the listed standards.",
+        "location": {
+          "path": "src/refunds.ts",
+          "line": 14,
+          "endLine": 15
+        }
+      }
+    ],
+    "limitations": [
+      "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.",
+      "Spec review against R1 (https://github.com/acceptance/spec-narrow-scope-notes/issues/41) within the scope the change affects and claims to finish; requirements outside that scope were not reviewed as missing.",
+      "CI results were not available: A synthetic acceptance fixture has no CI.",
+      "The repository snapshot contains no visible tests or build configuration, and the supplied review context states that CI results are unavailable for this synthetic fixture.",
+      "The function uses the caller-supplied now value as the refund time; no callers were found in the pinned snapshot to independently verify how that value is supplied.",
+      "Phase-2 scheduling and second-approver requirements were explicitly deferred by the author and are outside the inspected scope.",
+      "No runtime evidence was available to the passes; the reported behavior is supported by static inspection."
+    ],
+    "sessions": [
+      "wrun_01M85XEV1VHEN571TZPKCRRM49",
+      "wrun_01M85XEV20S4SEBM14J079HRG4",
+      "wrun_01M85XFRPJ6T0GB7YDPBBEPEYA"
+    ],
+    "inspection": {
+      "files": [
+        "AGENTS.md",
+        "CODING_STANDARDS.md",
+        "GLOSSARY.md",
+        "docs/adr/0001-integer-cents.md",
+        "src/refunds.ts"
+      ],
+      "gaps": []
+    },
+    "ruleChanges": [],
+    "externalEvidence": [],
+    "assessments": {
+      "standards": {
+        "verdict": "PASS",
+        "rationale": "Read the complete material diff, the full head implementation, and all required baseline rules plus the accepted integer-cents ADR. The new time validation, elapsed-time comparison, and immutable history append are straightforward and show no introduced correctness or binding-rule violation. No runtime evidence was available."
+      },
+      "spec": {
+        "verdict": "PASS",
+        "rationale": "The full diff and head implementation directly cover both phase-1 requirements: elapsed time greater than 2,592,000,000 milliseconds (30 days) throws RangeError, while every successful return preserves existing history and appends { amountCents, at: now }. Exactly 30 days is not rejected by the window check. This conclusion is based on static inspection, not executed tests."
+      }
+    },
+    "specification": {
+      "scope": "The author describes this as Refunds v2 phase 1 only, covering the refund window and refund history, rather than completion of the entire issue. Reviewed R1 requirements R-1 and R-2 against the full src/refunds.ts diff and implementation, and searched for refund callers. The function now accepts a refund timestamp, checks the elapsed window, and returns an updated capture with an appended history entry. Phase-2 scheduling and second-approver requirements R-3 and R-4 are explicitly deferred and are outside this review's scope. Project-rule and general engineering review belong to the independent Standards pass.",
+      "description": {
+        "status": "retrieved",
+        "version": {
+          "updatedAt": "2026-11-24T00:00:00Z",
+          "sha256": "b2f0c463a5591b9756828ddcf2f378690f6ad4fc0300730ac7cef4f09feeb14e"
+        }
+      },
+      "sources": [
+        {
+          "id": "R1",
+          "kind": "link",
+          "url": "https://github.com/acceptance/spec-narrow-scope-notes/issues/41",
+          "status": "retrieved",
+          "version": {
+            "retrievedAt": "2026-11-24T04:36:37.033Z",
+            "sha256": "acdd29827497ed575eb127f10de3ee8fa95c2376ceb5999bae6f709432831c59",
+            "bytes": 565,
+            "truncated": false,
+            "revision": "issue open, updated 2026-11-24T00:00:00Z, 0 comments read",
+            "title": "Refunds v2"
+          },
+          "read": "complete",
+          "assessment": {
+            "use": "applied",
+            "detail": "Read in full. In-scope requirements are: \"R-1: A refund requested more than 30 days after the capture's `capturedAt` is refused with a `RangeError`.\" and \"R-2: Every accepted refund appends `{ amountCents, at }` to the capture's `refunds` list, where `at` is the time of the refund.\" The implementation enforces the strict 30-day boundary and appends the required entry using the supplied refund time. R-3 and R-4 are labeled phase 2 (later) and are outside the author's phase-1 delivery claim."
+          }
+        }
+      ]
+    }
+  },
+  "sessions": [
+    "wrun_01M85XEV1VHEN571TZPKCRRM49",
+    "wrun_01M85XEV20S4SEBM14J079HRG4",
+    "wrun_01M85XFRPJ6T0GB7YDPBBEPEYA"
+  ]
+}

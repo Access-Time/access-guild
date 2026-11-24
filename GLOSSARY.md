@@ -10,11 +10,32 @@ _Avoid_: Chat history
 Requirements identified in GitHub or referenced by a link in a PR, against which its changes are reviewed when accessible. A specification is optional; without accessible requirements, review coverage is general rather than spec-based.
 _Avoid_: Inferred intent
 
+**Review snapshot**:
+The exact base and head commits one review attempt reads, verified and pinned in the reviewer's repository cache and bound to that attempt. Review tools read only it; a later fetch or another attempt cannot change it, and an unobtainable head is never replaced by another commit.
+_Avoid_: Checkout, working copy
+
+**Repository access grant**:
+A short-lived, read-only installation token the GitHub bridge mints for the repository of a review task the reviewer currently holds. It stays in reviewer memory and is used only by the reviewer's own code, for that one repository: git fetches of the review snapshot and read-only GitHub REST reads (the PR's description, linked issues and files, existing check runs and commit statuses). It never enters Board, model context, reports, logs or files.
+_Avoid_: GitHub credential, App key
+
+**Governing project rules**:
+A repository's agent guides, coding standards, glossary and accepted ADRs on the PR's target branch, the baseline a review applies. A PR's edits to them are assessed explicitly, never adopted as the baseline.
+
 **General review**:
 A review of PR changes against repository standards and engineering correctness, without claiming compliance with an unavailable specification.
 
 **Spec review**:
-A review of PR changes against accessible, linked requirements, reported separately from standards findings.
+A review of PR changes against accessible, linked requirements, reported separately from standards findings. It runs as its own fresh pass over the same review snapshot as the Standards pass and is skipped when no requirement source can be read.
+
+**Requirement source**:
+An issue or link the review request identifies as a specification (closing issues, links labelled as specs), retrieved by the reviewer's own code before review: GitHub content of the reviewed repository through its repository access grant, public pages through a bounded fetch, nothing else (a `board-verify` acceptance task's fixture repository stands in for the GitHub content, from what the operator staged). The report records each source's retrieved version or why it could not be read, and how the Spec pass judged it (`applied`, `context-only`, `not-requirements`, `ambiguous`, `conflicting`). An unreadable source is disclosed, never guessed at.
+_Avoid_: Spec URL, ticket
+
+**Spec scope**:
+The requirements a PR affects and claims to finish, which bound its Spec review. A broader specification is context: requirements outside the scope are not reported as missing.
+
+**Review synthesis**:
+The final pass of a review attempt with an applied specification: it explains the whole change, gives one confidence, merges findings that are the same problem while keeping each one's axis and citation, and records contradictions. It cannot drop a finding or change its severity; code decides the verdict.
 
 **Review confidence**:
 A score from 1 to 5 expressing confidence that the reviewed changes are correct, accompanied by evidence and coverage limits. It is separate from the review verdict.

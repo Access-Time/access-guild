@@ -26,10 +26,12 @@ import {
 } from "./evidence.ts";
 import {
   BOARD_TOKEN_FILE,
+  BRIDGE_KEY_FILE,
   bootstrapState,
   type ComposeSettings,
   checkReviewerSecretAccess,
   configureBoard,
+  configureBridgeAccess,
   currentHost,
   loadComposeSettings,
   readComposeSettings,
@@ -56,13 +58,21 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  session event stream (needs the running reviewer).
   prune          Apply the configured local diagnostic retention now.
                  sessions, inspect and prune work while the reviewer is stopped.
-  verify [--restart] [--provider-failure] [--retention] [--evidence DIR]
+  verify [--restart] [--provider-failure] [--retention] [--review [--review-set all|general|spec]]
+         [--evidence DIR]
                  Real acceptance: rejected credentials, authenticated Eve turn
                  through the proxy, diagnostic evidence, hardening and secret checks.
+                 --review: real-model general review of synthetic fixture PRs (known
+                 defects found, unreadable code INCOMPLETE, fresh attempts), the resolved
+                 and offered tool inventory, and denied capabilities; then Spec review
+                 evaluations against a broad two-phase spec (Standards PASS/Spec FAIL and
+                 the reverse, narrow scope with notes only, unusable sources, a truncated
+                 spec), each with contract checks and a semantic evaluation recorded apart.
+                 --review-set general|spec runs only one of the two groups.
   bridge-verify --url URL --repo OWNER/NAME --pr N --webhook-secret-file PATH
                 --producer PRINCIPAL [--channel NAME] [--board-name NAME] [--team SLUG]
                 [--wait SECONDS] [--draft-pr N] [--fork-pr N] [--disallowed-repo OWNER/NAME]
-                [--expect-supersession] [--manual [--read-only-caller LOGIN]]
+                [--expect-supersession] [--manual [--read-only-caller LOGIN]] [--repository-access]
                 [--missed-pr N --cron-secret-file PATH [--reconcile-url URL]
                  [--schedule-wait SECONDS]] [--evidence DIR]
                  Hosted acceptance of the deployed GitHub bridge: finds the task GitHub's own
@@ -75,8 +85,12 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  comment and a read-only caller's refused command. --missed-pr checks recovery
                  of a PR opened while the App's webhook was inactive: the five-minute schedule
                  registered on the deployment admitted it, unauthenticated runs are refused, and
-                 an on-demand run duplicates nothing. Uses your Vercel login for Board; never
-                 prints the webhook or cron secret.
+                 an on-demand run duplicates nothing. --repository-access checks, while the
+                 task is claimed, that the bridge grants the reviewer's key (from the state
+                 directory) a read-only token scoped to the task's repository that reads the
+                 pinned head, cannot write or see --disallowed-repo, and is refused after release.
+                 Uses your Vercel login for Board; never prints the webhook or cron secret,
+                 the reviewer access key or a granted token.
   bridge-reconcile --url URL --cron-secret-file PATH
                  Runs the deployed bridge's reconciliation now over every enabled repository's
                  open PRs (when enabling or recovering the bridge) and prints each outcome.
@@ -87,11 +101,18 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  (checked against Board first; never printed). --vercel-login copies your
                  Vercel CLI login: your whole account in the reviewer, so prefer a dedicated
                  team-scoped token. Run \`pnpm factory up\` afterwards.
+  bridge-access --url https://<bridge production domain> [--rotate]
+                 Points the reviewer at the bridge's repository-access route and generates
+                 its reviewer access key in the state directory once (--rotate replaces it).
+                 The key is never printed: store the same file as the bridge project's
+                 sensitive REVIEWER_ACCESS_KEY (see README), then \`pnpm factory up\`.
   board-verify [--producer-profile NAME] [--idle SECONDS] [--wait SECONDS] [--evidence DIR]
                  Hosted acceptance of the reviewer's Board lifecycle with your Vercel login:
                  zero idle inference, untrusted, mislabelled, wrong-channel and directly
                  referenced tasks left unclaimed, and a trusted task claimed, reviewed in a
-                 fresh Eve session and completed with an accepted report. Needs BOARD_TRUSTED_PRODUCER
+                 fresh Eve session and completed with an accepted report. Each trusted task
+                 reviews a synthetic fixture PR the run stages in the reviewer (no bridge
+                 needed), with real analysis; --wait defaults to 600. Needs BOARD_TRUSTED_PRODUCER
                  to be your own \`<principal>+<profile>\` actor for the run (see README).`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -223,6 +244,8 @@ async function main(argv: string[]): Promise<number> {
       restart: { type: "boolean", default: false },
       "provider-failure": { type: "boolean", default: false },
       retention: { type: "boolean", default: false },
+      review: { type: "boolean", default: false },
+      "review-set": { type: "string" },
       "retention-days": { type: "string" },
       attempt: { type: "string" },
       json: { type: "boolean", default: false },
@@ -251,6 +274,8 @@ async function main(argv: string[]): Promise<number> {
       "vercel-login": { type: "boolean", default: false },
       "producer-profile": { type: "string" },
       idle: { type: "string" },
+      rotate: { type: "boolean", default: false },
+      "repository-access": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -315,9 +340,13 @@ async function main(argv: string[]): Promise<number> {
     }
     case "up": {
       const current = settings();
-      if (!existsSync(join(current.FACTORY_STATE_DIR, BOARD_TOKEN_FILE))) {
+      if (
+        ![BOARD_TOKEN_FILE, BRIDGE_KEY_FILE].every((file) =>
+          existsSync(join(current.FACTORY_STATE_DIR, file)),
+        )
+      ) {
         throw new Error(
-          "The state directory predates the reviewer's Board credential: run `pnpm factory bootstrap` (keeps existing credentials), then `pnpm factory up`.",
+          "The state directory predates the reviewer's Board credential or bridge access key: run `pnpm factory bootstrap` (keeps existing credentials), then `pnpm factory up`.",
         );
       }
       checkReviewerSecretAccess(current, currentHost());
@@ -399,15 +428,23 @@ async function main(argv: string[]): Promise<number> {
       }
       return 0;
     }
-    case "verify":
+    case "verify": {
+      const reviewSet = values["review-set"] ?? "all";
+      if (!["all", "general", "spec"].includes(reviewSet)) {
+        console.error("--review-set is all, general or spec");
+        return 2;
+      }
       return (await verify(ctx, settings(), {
         restart: values.restart,
         providerFailure: values["provider-failure"],
         retention: values.retention,
+        review: values.review,
+        reviewSet: reviewSet as "all" | "general" | "spec",
         evidenceDir: values.evidence ? resolve(values.evidence) : undefined,
       }))
         ? 0
         : 1;
+    }
     case "bridge-verify": {
       const need = (name: "url" | "repo" | "pr" | "webhook-secret-file" | "producer") => {
         const value = values[name];
@@ -452,6 +489,18 @@ async function main(argv: string[]): Promise<number> {
                   scheduleWaitSeconds: values["schedule-wait"]
                     ? number(values["schedule-wait"], "schedule-wait")
                     : 660,
+                },
+              }
+            : {}),
+          ...(values["repository-access"]
+            ? {
+                repositoryAccess: {
+                  url: new URL("/api/github/repository-access", need("url")).toString(),
+                  // The reviewer's own key, as the reviewer sends it; read here, never printed.
+                  key: secretFile(
+                    join(settings().FACTORY_STATE_DIR, BRIDGE_KEY_FILE),
+                    "reviewer access key (run `pnpm factory bridge-access`)",
+                  ),
                 },
               }
             : {}),
@@ -514,12 +563,30 @@ async function main(argv: string[]): Promise<number> {
       );
       return 0;
     }
+    case "bridge-access": {
+      if (!values.url) throw new Error("bridge-access needs --url; see `pnpm factory --help`.");
+      const current = settings();
+      const { url, generated } = configureBridgeAccess({
+        envFile: ENV_FILE,
+        url: values.url,
+        rotate: values.rotate,
+      });
+      const keyPath = join(current.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
+      console.log(`Reviewer repository access: ${url}`);
+      console.log(
+        generated
+          ? `Generated a new reviewer access key in ${keyPath} (value not shown). Store it as the bridge project's sensitive production variable, then redeploy the bridge:\n  vercel env add REVIEWER_ACCESS_KEY production --sensitive < ${keyPath}   (from apps/github)`
+          : `Kept the existing reviewer access key in ${keyPath}; the bridge's REVIEWER_ACCESS_KEY stays valid.`,
+      );
+      console.log("Next: `pnpm factory up`.");
+      return 0;
+    }
     case "board-verify": {
       const current = settings();
       return (await boardAcceptance(ctx, current, {
         producerProfile: values["producer-profile"],
         idleSeconds: values.idle ? Number(values.idle) : 90,
-        waitSeconds: values.wait ? Number(values.wait) : 240,
+        waitSeconds: values.wait ? Number(values.wait) : 600,
         ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
       }))
         ? 0

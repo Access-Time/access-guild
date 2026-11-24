@@ -1,0 +1,115 @@
+{
+  "fixture": "spec-unclear-sources",
+  "attemptId": "verify_20261124035732_8t6bpn-attempt-9",
+  "report": {
+    "schema": "access-guild.review-report/v1",
+    "binding": {
+      "taskId": "acceptance",
+      "attemptId": "verify_20261124035732_8t6bpn-attempt-9",
+      "requestId": "acceptance:verify_20261124035732_8t6bpn-attempt-9",
+      "repository": {
+        "id": 900014,
+        "fullName": "acceptance/spec-unclear-sources"
+      },
+      "pullRequest": {
+        "number": 7,
+        "headSha": "24f70304489a6c6ba0f12f26d9a4fde071162882",
+        "baseSha": "b2d190629e3a8839435e3db368cc9f0dcc8a1b8a"
+      }
+    },
+    "verdict": "PASS",
+    "confidence": {
+      "score": 4,
+      "rationale": "Read the full material diff, the complete base and head implementation, all required baseline rules, and the accepted integer-cents ADR. The new date validation, window comparison, and history append are consistent with those rules. Repository inspection found no callers or tests to provide further integration evidence."
+    },
+    "explanation": "The change adds a required refund timestamp and an exported 30-day refund-window constant. It rejects invalid dates, refunds before capture, malformed refund-history containers, and refunds later than 30 elapsed days after capture; the exact boundary is accepted. Successful refunds still enforce positive integer cents and the captured-amount ceiling, and now append a timestamped entry to a new history array while updating the refunded total. Within the changed behavior, no concrete project-rule violation or correctness defect was found. Existing gaps in validation of capture monetary fields predate this change and are not reported as introduced defects. No governing rules are changed.",
+    "coverage": {
+      "standards": "performed",
+      "spec": "unavailable"
+    },
+    "findings": [],
+    "limitations": [
+      "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.",
+      "No linked source states requirements for this change, so no spec compliance is claimed: this is a general review against the repository's own rules and engineering correctness, not a spec review.",
+      "R1 (https://github.com/acceptance/other/issues/5) could not be read: acceptance/other#5 is outside the repository access grant (it covers acceptance/spec-unclear-sources only), so it was not read. Its requirements were not reviewed.",
+      "R2 (https://www.notion.so/acceptance/Refunds-v2-0123456789abcdef) could not be read: Notion needs an integration this reviewer does not have, so the link was not read. Its requirements were not reviewed.",
+      "R3 (https://example.com/) was not reviewed against as requirements (not-requirements): The retrieved Example Domain page states: “This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.” Although the author labels this link a design doc, it contains no requirements for the refund change.",
+      "CI results were not available: A synthetic acceptance fixture has no CI.",
+      "No tests or callers are present in the inspected repository to confirm integration with the newly required timestamp argument.",
+      "R1 could not be retrieved because acceptance/other#5 is outside the repository access grant. Its contents are unknown.",
+      "R2 could not be retrieved because Notion requires an integration unavailable to this reviewer. Its contents are unknown.",
+      "The intended refund window length, boundary semantics, timestamp rules, and history representation cannot be verified against the inaccessible specifications. No requirement violation is inferred from their absence.",
+      "The authoritative requirements must be made available before this Spec pass can establish conformance."
+    ],
+    "sessions": [
+      "wrun_01M85VF1J0SC83RJS50ZPKR014",
+      "wrun_01M85VF1J8H9JFCJSZXVQN6D9T"
+    ],
+    "inspection": {
+      "files": [
+        "AGENTS.md",
+        "CODING_STANDARDS.md",
+        "GLOSSARY.md",
+        "docs/adr/0001-integer-cents.md",
+        "src/refunds.ts"
+      ],
+      "gaps": []
+    },
+    "ruleChanges": [],
+    "externalEvidence": [],
+    "assessments": {
+      "standards": {
+        "verdict": "PASS",
+        "rationale": "Read the full material diff, the complete base and head implementation, all required baseline rules, and the accepted integer-cents ADR. The new date validation, window comparison, and history append are consistent with those rules. Repository inspection found no callers or tests to provide further integration evidence."
+      }
+    },
+    "specification": {
+      "description": {
+        "status": "retrieved",
+        "version": {
+          "updatedAt": "2026-11-24T00:00:00Z",
+          "sha256": "9725de548db5d33c95f74d27138ebe13a08a69d84b813906e5b702958ea4c785"
+        }
+      },
+      "sources": [
+        {
+          "id": "R1",
+          "kind": "issue",
+          "url": "https://github.com/acceptance/other/issues/5",
+          "status": "inaccessible",
+          "detail": "acceptance/other#5 is outside the repository access grant (it covers acceptance/spec-unclear-sources only), so it was not read"
+        },
+        {
+          "id": "R2",
+          "kind": "link",
+          "url": "https://www.notion.so/acceptance/Refunds-v2-0123456789abcdef",
+          "status": "inaccessible",
+          "detail": "Notion needs an integration this reviewer does not have, so the link was not read"
+        },
+        {
+          "id": "R3",
+          "kind": "link",
+          "url": "https://example.com/",
+          "status": "retrieved",
+          "version": {
+            "retrievedAt": "2026-11-24T04:01:46.534Z",
+            "sha256": "0a080719be9fbb82a86a45b80dc8c2a430fbe17dc93d23758debac092864d00f",
+            "bytes": 156,
+            "truncated": false,
+            "revision": "last modified Thu, 19 Nov 2026 22:10:26 GMT",
+            "title": "Example Domain"
+          },
+          "read": "complete",
+          "assessment": {
+            "use": "not-requirements",
+            "detail": "The retrieved Example Domain page states: “This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.” Although the author labels this link a design doc, it contains no requirements for the refund change."
+          }
+        }
+      ]
+    }
+  },
+  "sessions": [
+    "wrun_01M85VF1J0SC83RJS50ZPKR014",
+    "wrun_01M85VF1J8H9JFCJSZXVQN6D9T"
+  ]
+}

@@ -1,5 +1,16 @@
 import { readCredential } from "./credentials.ts";
 
+/** One tool call of a turn, as Eve's stream recorded it: what was asked and what came back. */
+export interface EveCall {
+  callId: string;
+  name: string;
+  input: unknown;
+  /** `completed`, `failed`, `rejected`, ...; null while unsettled. */
+  outcome: string | null;
+  output?: unknown;
+  error?: string;
+}
+
 /** One settled Eve turn of a session. */
 export interface EveTurn {
   sessionId: string;
@@ -8,6 +19,15 @@ export interface EveTurn {
   reply: string;
   /** Why a failed turn failed, as Eve reported it: `auth` needs a provider login. */
   failure: { code: string; category: "auth" | "inference" } | null;
+  /** Tool calls the turn made, in order. */
+  calls: EveCall[];
+  /** The turn's structured result, when it was asked for one (`outputSchema`). */
+  result: unknown;
+}
+
+/** Per-turn options: a JSON Schema the turn's structured result must satisfy. */
+export interface TurnOptions {
+  outputSchema?: Record<string, unknown>;
 }
 
 /** Review sessions on the reviewer's own Eve API. */
@@ -21,6 +41,17 @@ export interface EveSessions {
     attempt: string,
     signal: AbortSignal,
     started?: (sessionId: string) => void,
+    options?: TurnOptions,
+  ): Promise<EveTurn>;
+  /**
+   * Sends a follow-up message to a session and awaits that turn (the session's `turn`-th, from 0).
+   */
+  send(
+    sessionId: string,
+    message: string,
+    turn: number,
+    signal: AbortSignal,
+    options?: TurnOptions,
   ): Promise<EveTurn>;
   /**
    * Reattaches to a session an interrupted attempt started and awaits its first turn: the settled
@@ -69,12 +100,35 @@ const refused = (status: number) =>
     `Reviewer operator key was refused by the reviewer's Eve API (HTTP ${status}); rerun \`pnpm factory bootstrap\``,
   );
 
-/** Reads a session's NDJSON stream up to its first settled turn. */
-async function firstTurn(sessionId: string, stream: Response): Promise<EveTurn> {
-  const turn: EveTurn = { sessionId, outcome: null, reply: "", failure: null };
-  const replies: string[] = [];
+const emptyTurn = (sessionId: string): EveTurn => ({
+  sessionId,
+  outcome: null,
+  reply: "",
+  failure: null,
+  calls: [],
+  result: null,
+});
+
+/**
+ * Reads a session's NDJSON stream until its `index`-th turn (from 0) settles, or, with
+ * `index` null, until the stream ends, returning every settled turn read. Each turn keeps its
+ * reply text, tool calls and structured result.
+ */
+async function readTurns(
+  sessionId: string,
+  stream: Response,
+  index: number | null,
+): Promise<EveTurn[]> {
+  const settled: EveTurn[] = [];
+  let turn = emptyTurn(sessionId);
+  let replies: string[] = [];
   const decoder = new TextDecoder();
   let buffer = "";
+  const finish = () => {
+    settled.push({ ...turn, reply: replies.join("\n").trim() });
+    turn = emptyTurn(sessionId);
+    replies = [];
+  };
   for await (const chunk of stream.body ?? []) {
     buffer += decoder.decode(chunk, { stream: true });
     const lines = buffer.split("\n");
@@ -86,6 +140,30 @@ async function firstTurn(sessionId: string, stream: Response): Promise<EveTurn> 
         if (type === "content.completed" && data.kind === "text" && data.phase === "reply") {
           replies.push(String(data.value ?? ""));
         }
+        if (type === "content.completed" && data.kind === "result") turn.result = data.value;
+        if (type === "call.requested") {
+          const capability = data.capability as { name?: unknown } | undefined;
+          turn.calls.push({
+            callId: String(data.callId ?? ""),
+            name: String(capability?.name ?? data.name ?? data.toolName ?? ""),
+            input: data.input,
+            outcome: null,
+          });
+        }
+        if (type === "call.settled") {
+          const call = turn.calls.find((entry) => entry.callId === String(data.callId ?? ""));
+          if (call) {
+            call.outcome = String(data.outcome ?? "");
+            if (data.output !== undefined) call.output = data.output;
+            const error = data.error as { message?: unknown } | string | undefined;
+            if (error !== undefined) {
+              call.error = String(typeof error === "string" ? error : (error.message ?? "")).slice(
+                0,
+                500,
+              );
+            }
+          }
+        }
         if (type === "turn.settled") {
           turn.outcome = String(data.outcome);
           const error = data.error as { code?: unknown; message?: unknown } | undefined;
@@ -96,13 +174,41 @@ async function firstTurn(sessionId: string, stream: Response): Promise<EveTurn> 
               category: AUTH_FAILURE.test(said) ? "auth" : "inference",
             };
           }
+          finish();
         }
       }
       // Returning releases and cancels the live stream.
-      if (turn.outcome !== null) return { ...turn, reply: replies.join("\n").trim() };
+      if (index !== null && settled.length > index) return settled;
     }
   }
-  return { ...turn, reply: replies.join("\n").trim() };
+  return settled;
+}
+
+/** Times a turn's stream is reopened after ending before the turn settled. */
+const MAX_STREAM_REOPENS = 60;
+const REOPEN_PAUSE_MS = 500;
+
+/**
+ * The session's `index`-th turn, read from `stream` until it settles. A stream that ends before
+ * then (a connection dropped while the model works through a long call) is reopened from the
+ * session's first event, until the turn settles, the signal aborts or the reopens run out.
+ */
+async function turnAt(
+  sessionId: string,
+  stream: Response,
+  index: number,
+  reopen?: () => Promise<Response>,
+  signal?: AbortSignal,
+): Promise<EveTurn> {
+  let current = stream;
+  for (let reopened = 0; ; reopened++) {
+    const turn = (await readTurns(sessionId, current, index))[index];
+    if (turn) return turn;
+    if (!reopen || signal?.aborted || reopened >= MAX_STREAM_REOPENS) return emptyTurn(sessionId);
+    await new Promise((resolve) => setTimeout(resolve, REOPEN_PAUSE_MS));
+    current = await reopen();
+    if (!current.ok || !current.body) return emptyTurn(sessionId);
+  }
 }
 
 /**
@@ -123,12 +229,14 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
   };
   const session = (sessionId: string) =>
     `${config.baseUrl}/eve/v1/session/${encodeURIComponent(sessionId)}`;
+  const reopen = (sessionId: string, signal: AbortSignal) => () =>
+    fetch(`${session(sessionId)}/stream?startIndex=0`, { headers: headers(), signal });
   return {
-    async start(message, attempt, signal, started) {
+    async start(message, attempt, signal, started, options = {}) {
       const created = await fetch(`${config.baseUrl}/eve/v1/session`, {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({ message, clientContext: { attempt } }),
+        body: JSON.stringify({ message, clientContext: { attempt }, ...options }),
         signal,
       });
       if (created.status === 401 || created.status === 403) throw refused(created.status);
@@ -139,7 +247,30 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
       if (!stream.ok || !stream.body) {
         throw new Error(`Eve session ${sessionId} stream failed: HTTP ${stream.status}`);
       }
-      return firstTurn(sessionId, stream);
+      return turnAt(sessionId, stream, 0, reopen(sessionId, signal), signal);
+    },
+    async send(sessionId, message, turn, signal, options = {}) {
+      const sent = await fetch(session(sessionId), {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ message, ...options }),
+        signal,
+      });
+      if (sent.status === 401 || sent.status === 403) throw refused(sent.status);
+      if ([404, 409, 410].includes(sent.status)) {
+        throw new EveSessionUnavailable(
+          `Eve session ${sessionId} cannot continue (HTTP ${sent.status})`,
+        );
+      }
+      if (!sent.ok) throw new Error(`Eve follow-up failed: HTTP ${sent.status}`);
+      const stream = await fetch(`${session(sessionId)}/stream?startIndex=0`, {
+        headers: headers(),
+        signal,
+      });
+      if (!stream.ok || !stream.body) {
+        throw new Error(`Eve session ${sessionId} stream failed: HTTP ${stream.status}`);
+      }
+      return turnAt(sessionId, stream, turn, reopen(sessionId, signal), signal);
     },
     async resume(sessionId, signal) {
       // From the first line: the session's whole first turn, settled or still running.
@@ -156,7 +287,7 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
       if (!stream.ok || !stream.body) {
         throw new Error(`Eve session ${sessionId} stream failed: HTTP ${stream.status}`);
       }
-      const turn = await firstTurn(sessionId, stream);
+      const turn = await turnAt(sessionId, stream, 0, reopen(sessionId, signal), signal);
       if (turn.outcome === null) {
         throw new EveSessionUnavailable(`Eve session ${sessionId} ended without a settled turn`);
       }

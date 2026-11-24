@@ -16,8 +16,9 @@ import { type Board, board, type MessageView } from "@vercel/board";
 import { type OwnershipEvidence, ownershipAcceptance } from "./board-ownership.ts";
 import { wholeThread } from "./board-records.ts";
 import { type RecoveryEvidence, recoveryAcceptance } from "./board-recovery.ts";
-import { compose, type DockerContext, runningReviewerContainer } from "./docker.ts";
+import { compose, type DockerContext, execInReviewer, runningReviewerContainer } from "./docker.ts";
 import { listSessions, type SessionReference, showSessions } from "./evidence.ts";
+import { type BoardVerifyRepository, boardVerifyRepository } from "./review-acceptance.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 import { BOARD_TOKEN_FILE, type ComposeSettings, SECRET_FILES } from "./state.ts";
 
@@ -43,40 +44,64 @@ const LEASE_CAP_MS = 5 * 60_000 + 15_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const hex = (bytes: number) => randomBytes(bytes).toString("hex");
 
+const FIXTURES_MODULE = "/app/agents/reviewer/src/acceptance-review.ts";
+
 /** Whether the reviewer logged stopping an attempt of `task` because its claim was lost. */
 const stoppedByClaimLoss = (logs: string, task: string) =>
   logs
     .split("\n")
     .some((line) => line.includes(`task ${task} `) && line.includes("stopped (claim lost"));
 
-/** A synthetic review request: it names no real repository, and the placeholder reads no code. */
-function syntheticRequest(run: string, number: number, label: string): ReviewRequest {
-  return {
-    schema: REVIEW_REQUEST_SCHEMA,
-    requestId: `board-verify:${run}:${label}`,
-    trigger: { kind: "automatic" },
-    source: {
-      kind: "github-webhook",
-      event: "pull_request",
-      action: "opened",
-      deliveryId: `board-verify-${run}-${label}`,
-      installationId: 1,
-      receivedAt: new Date().toISOString(),
-    },
-    repository: {
-      id: 1,
-      fullName: "access-guild/board-acceptance",
-      url: "https://github.com/access-guild/board-acceptance",
-    },
-    pullRequest: {
-      number,
-      url: `https://github.com/access-guild/board-acceptance/pull/${number}`,
-      head: { sha: hex(20), ref: `acceptance/${label}`, repositoryFullName: null },
-      base: { sha: hex(20), ref: "main" },
-      fromFork: false,
-      checkoutRef: `refs/pull/${number}/head`,
-    },
-    requirements: [],
+/** A `board-verify` fixture as the reviewer stages it (`acceptance-fixtures.ts`). */
+interface StagedFixture {
+  requestId: string;
+  bundle: string;
+  repository: { id: number; fullName: string };
+  pullRequest: { number: number; baseRef: string; baseSha: string; headSha: string };
+}
+
+/**
+ * Review requests for `board-verify`'s tasks: each a PR of the run's fixture repository with its
+ * own number, and the fixture the reviewer must have staged to review it. The bridge grants
+ * repository access only to tasks it admitted, so the run stages each trusted task's fixture in
+ * the reviewer, which reads that one `board-verify:` request from it with its real analysis.
+ */
+export function boardVerifyRequests(run: string, repo: BoardVerifyRepository) {
+  const url = `https://github.com/${repo.repository.fullName}`;
+  return (label: string, number: number): { request: ReviewRequest; staged: StagedFixture } => {
+    const requestId = `board-verify:${run}:${label}`;
+    const request: ReviewRequest = {
+      schema: REVIEW_REQUEST_SCHEMA,
+      requestId,
+      trigger: { kind: "automatic" },
+      source: {
+        kind: "github-webhook",
+        event: "pull_request",
+        action: "opened",
+        deliveryId: `board-verify-${run}-${label}`,
+        installationId: 1,
+        receivedAt: new Date().toISOString(),
+      },
+      repository: { ...repo.repository, url },
+      pullRequest: {
+        number,
+        url: `${url}/pull/${number}`,
+        head: { sha: repo.headSha, ref: `acceptance/${label}`, repositoryFullName: null },
+        base: { sha: repo.baseSha, ref: "main" },
+        fromFork: false,
+        checkoutRef: `refs/pull/${number}/head`,
+      },
+      requirements: [],
+    };
+    return {
+      request,
+      staged: {
+        requestId,
+        bundle: repo.bundle(number),
+        repository: repo.repository,
+        pullRequest: { number, baseRef: "main", baseSha: repo.baseSha, headSha: repo.headSha },
+      },
+    };
   };
 }
 
@@ -171,6 +196,22 @@ export async function boardAcceptance(
 
   const run = `${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}-${hex(3)}`;
   const number = Number.parseInt(hex(3), 16) + 1;
+  const repo = boardVerifyRepository();
+  const requests = boardVerifyRequests(run, repo);
+  const fixtures = (change: { stage: StagedFixture[] } | { clear: true }) =>
+    execInReviewer<unknown>(
+      ctx,
+      `import { boardVerifyFixtures } from "${FIXTURES_MODULE}";
+console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)})));`,
+    );
+  /** Work the reviewer must refuse: nothing is staged, it is never reviewed. */
+  const untrustedRequest = (label: string, n: number) => requests(label, n).request;
+  /** A trusted task's request, its fixture staged in the reviewer first. */
+  const trustedRequest = (label: string, n: number) => {
+    const { request, staged } = requests(label, n);
+    fixtures({ stage: [staged] });
+    return request;
+  };
   const sessionsBefore = new Set(listSessions(ctx).map((session) => session.sessionId));
   const untrusted: { name: string; task: MessageView }[] = [];
   const cleanup: MessageView[] = [];
@@ -180,23 +221,15 @@ export async function boardAcceptance(
     // Work the reviewer must refuse, all valid review requests with the bridge's labels.
     untrusted.push({
       name: "another actor (your principal without the trusted profile)",
-      task: await admit(operator, channel, syntheticRequest(run, number, "principal")),
+      task: await admit(operator, channel, untrustedRequest("principal", number)),
     });
     untrusted.push({
       name: `misleading profile name ${misleading}`,
-      task: await admit(
-        operator.as(misleading),
-        channel,
-        syntheticRequest(run, number + 1, "profile"),
-      ),
+      task: await admit(operator.as(misleading), channel, untrustedRequest("profile", number + 1)),
     });
     untrusted.push({
       name: "trusted producer outside the review channel",
-      task: await admit(
-        producer,
-        `${channel}-elsewhere`,
-        syntheticRequest(run, number + 2, "channel"),
-      ),
+      task: await admit(producer, `${channel}-elsewhere`, untrustedRequest("channel", number + 2)),
     });
     cleanup.push(...untrusted.map(({ task }) => task));
     console.log(`Waiting ${options.idleSeconds}s with only untrusted work on Board…`);
@@ -227,7 +260,7 @@ export async function boardAcceptance(
     );
 
     // A trusted task: claimed, reviewed in a fresh session and completed with an accepted report.
-    const request = syntheticRequest(run, number + 3, "trusted");
+    const request = trustedRequest("trusted", number + 3);
     const created = await admit(producer, channel, request);
     const admittedAt = Date.now();
     console.log(`Trusted task ${created.id} admitted; waiting up to ${options.waitSeconds}s…`);
@@ -307,6 +340,18 @@ export async function boardAcceptance(
         binding: report?.binding,
       },
     );
+    record(
+      "report is the real review analysis of the staged fixture's pinned snapshot",
+      report?.coverage.standards === "performed" &&
+        (report.inspection?.files.includes("src/refunds.ts") ?? false) &&
+        report.sessions.length > 0,
+      {
+        coverage: report?.coverage,
+        inspected: report?.inspection?.files,
+        gaps: report?.inspection?.gaps,
+        findings: report?.findings.map((finding) => `${finding.severity}: ${finding.title}`),
+      },
+    );
     const sessions = listSessions(ctx);
     const attemptSessions = sessions.filter((s) => s.attempt === result?.attemptId);
     const fresh = attemptSessions.every(
@@ -358,11 +403,7 @@ export async function boardAcceptance(
 
     // Claim loss while reasoning: the producer cancels a trusted task (as supersession does) as
     // soon as its attempt starts. The stale owner must store no report and cannot complete it.
-    const lossTask = await admit(
-      producer,
-      channel,
-      syntheticRequest(run, number + 4, "claim-loss"),
-    );
+    const lossTask = await admit(producer, channel, trustedRequest("claim-loss", number + 4));
     let canceledDuringAttempt = false;
     for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
       const { message, replies: so } = await wholeThread(operator, lossTask.id);
@@ -410,7 +451,7 @@ export async function boardAcceptance(
       reviewerActor,
       request: (label) => {
         ordinal += 1;
-        return syntheticRequest(run, number + ordinal, label);
+        return trustedRequest(label, number + ordinal);
       },
       waitSeconds: options.waitSeconds,
       record,
@@ -425,7 +466,7 @@ export async function boardAcceptance(
       reviewerActor,
       request: (label) => {
         ordinal += 1;
-        return syntheticRequest(run, number + ordinal, label);
+        return trustedRequest(label, number + ordinal);
       },
       waitSeconds: options.waitSeconds,
       completedEarlier: [created.id],
@@ -449,6 +490,12 @@ export async function boardAcceptance(
     for (const task of cleanup) {
       await operator.tasks.cancel(task.id, "board-verify acceptance task").catch(() => {});
     }
+    try {
+      fixtures({ clear: true });
+    } catch {
+      console.log("Staged fixtures were not cleared; the next board-verify run clears them.");
+    }
+    repo.dispose();
   }
 
   async function finish(evidence?: {

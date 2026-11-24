@@ -42,6 +42,8 @@ export interface BridgeAcceptanceOptions {
   readOnlyCaller?: string;
   /** Check recovery of intake GitHub never delivered. */
   recovery?: RecoveryOptions;
+  /** Check the reviewer's repository access for the admitted task while it is claimed. */
+  repositoryAccess?: RepositoryAccessCheck;
   evidenceDir?: string;
 }
 
@@ -59,6 +61,19 @@ export interface RecoveryOptions {
   missedPr: number;
   /** Seconds to wait for a scheduled run to recover it; runs come every five minutes. */
   scheduleWaitSeconds: number;
+}
+
+/**
+ * Repository access exercise: the deployed bridge's repository-access route, with the reviewer
+ * access key the reviewer holds (the bridge project's `REVIEWER_ACCESS_KEY`).
+ */
+export interface RepositoryAccessCheck {
+  /** e.g. https://<project>.vercel.app/api/github/repository-access */
+  url: string;
+  /** The reviewer access key; never printed or written to evidence. */
+  key: string;
+  /** GitHub's API, where the granted token is tried; default https://api.github.com. */
+  githubApiUrl?: string;
 }
 
 /** One PR as a reconciliation run reports it. */
@@ -366,6 +381,87 @@ export async function bridgeAcceptance(
     ),
   );
 
+  /** Asks the bridge for repository access to a task; the answer's token stays in memory. */
+  async function askForAccess(check: RepositoryAccessCheck, taskId: string, key: string) {
+    const response = await doFetch(check.url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ taskId }),
+    });
+    const json = (await response.json().catch(() => ({}))) as {
+      token?: string;
+      reason?: string;
+      repository?: { id?: number; fullName?: string };
+      permissions?: Record<string, string>;
+      expiresAt?: string;
+    };
+    return { status: response.status, json, cacheControl: response.headers.get("cache-control") };
+  }
+
+  /**
+   * While the task is claimed: a wrong key is refused; the right one gets a token for exactly the
+   * task's repository with read permissions only, which reads the pinned head commit, cannot
+   * write (it tries to create an unreferenced blob, which changes nothing even if it worked) and
+   * cannot see another repository.
+   */
+  async function repositoryAccessWhileClaimed(
+    check: RepositoryAccessCheck,
+    taskId: string,
+    reviewed: ReviewRequest,
+    run: BridgeAcceptanceOptions,
+  ): Promise<void> {
+    const wrong = await askForAccess(check, taskId, `${check.key.slice(0, -2)}xx`);
+    record("repository access refuses a wrong reviewer access key", wrong.status === 401, {
+      status: wrong.status,
+    });
+    const granted = await askForAccess(check, taskId, check.key);
+    const token = granted.json.token ?? "";
+    const permissions = granted.json.permissions ?? {};
+    const api = (check.githubApiUrl ?? "https://api.github.com").replace(/\/+$/, "");
+    const github = (path: string, init: RequestInit = {}) =>
+      doFetch(`${api}${path}`, {
+        ...init,
+        headers: {
+          accept: "application/vnd.github+json",
+          authorization: `Bearer ${token}`,
+          "user-agent": "access-guild-bridge-verify",
+          ...(init.body ? { "content-type": "application/json" } : {}),
+        },
+      }).then((response) => response.status);
+    const head = token
+      ? await github(`/repos/${run.repository}/commits/${reviewed.pullRequest.head.sha}`)
+      : 0;
+    const write = token
+      ? await github(`/repos/${run.repository}/git/blobs`, {
+          method: "POST",
+          body: JSON.stringify({ content: "bridge-verify write probe", encoding: "utf-8" }),
+        })
+      : 0;
+    const other =
+      token && run.disallowedRepository ? await github(`/repos/${run.disallowedRepository}`) : null;
+    record(
+      "repository access for the claimed task is a read-only token scoped to its repository",
+      granted.status === 200 &&
+        granted.cacheControl === "no-store" &&
+        granted.json.repository?.id === reviewed.repository.id &&
+        permissions.contents === "read" &&
+        Object.values(permissions).every((level) => level === "read") &&
+        head === 200 &&
+        (write === 403 || write === 404) &&
+        (other === null || other === 404),
+      {
+        status: granted.status,
+        cacheControl: granted.cacheControl,
+        repository: granted.json.repository ?? null,
+        permissions,
+        expiresAt: granted.json.expiresAt ?? null,
+        headCommitRead: head,
+        writeAttempt: write,
+        otherRepositoryRead: other,
+      },
+    );
+  }
+
   // 4. The task is claimable from the trusted producer, then handed back.
   const claimer = deps.board.as("acceptance");
   try {
@@ -382,7 +478,21 @@ export async function bridgeAcceptance(
     record("task is claimable from the trusted producer", claim?.task.id === task.id, {
       claimed: claim?.task.id ?? null,
     });
+    if (options.repositoryAccess && claim) {
+      await repositoryAccessWhileClaimed(options.repositoryAccess, task.id, request, options);
+    }
     await claim?.release();
+    if (options.repositoryAccess && claim) {
+      const after = await askForAccess(
+        options.repositoryAccess,
+        task.id,
+        options.repositoryAccess.key,
+      );
+      record("repository access is refused once the claim is released", after.status === 409, {
+        status: after.status,
+        reason: after.json.reason ?? null,
+      });
+    }
   } catch (error) {
     record("task is claimable from the trusted producer", false, {
       error: (error as Error).message,

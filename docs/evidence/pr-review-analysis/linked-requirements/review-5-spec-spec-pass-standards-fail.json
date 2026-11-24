@@ -1,0 +1,125 @@
+{
+  "fixture": "spec-spec-pass-standards-fail",
+  "attemptId": "verify_20261124035732_8t6bpn-attempt-7",
+  "report": {
+    "schema": "access-guild.review-report/v1",
+    "binding": {
+      "taskId": "acceptance",
+      "attemptId": "verify_20261124035732_8t6bpn-attempt-7",
+      "requestId": "acceptance:verify_20261124035732_8t6bpn-attempt-7",
+      "repository": {
+        "id": 900012,
+        "fullName": "acceptance/spec-spec-pass-standards-fail"
+      },
+      "pullRequest": {
+        "number": 7,
+        "headSha": "38547106f673df60e717b58406892a5c28990c2b",
+        "baseSha": "e40b6de4c554460797e640bfb7490aad97dde6ac"
+      }
+    },
+    "verdict": "FAIL",
+    "confidence": {
+      "score": 2,
+      "rationale": "The inspected implementation directly supports the claimed phase-1 behavior, but the confirmed cumulative over-refund defect prevents confidence that the whole change is correct. The baseline rules, standards edit, PR scope, requirement source, and complete head implementation were checked during synthesis."
+    },
+    "explanation": "The author claims Refunds v2 phase 1 only: a refund window and refund history. The implementation requires a refund timestamp, validates dates and the history container, rejects refunds more than 30 elapsed days after capture with RangeError, and preserves existing history while appending the accepted amount and timestamp. Exactly 30 days remains allowed. These behaviors satisfy R1's phase-1 requirements; scheduling and second approval are explicitly later work.\n\nThe change also removes the cumulative captured-amount guard and deletes that restriction from CODING_STANDARDS.md. This rule edit weakens the baseline and does not waive it. Direct inspection confirms S1: src/refunds.ts:39–42 adds the requested amount to refundedCents without checking capture.amountCents. A 100-cent capture already refunded by 90 cents can therefore accept another 20 cents within the window. This violates both the target-branch standard and glossary.\n\nS1 remains blocking and unchanged. There are no duplicate findings to merge. The Standards FAIL and Spec PASS are compatible, not contradictory: the phase-1 requirements are implemented, but an existing invariant is broken. The combined review retains the blocking defect.",
+    "coverage": {
+      "standards": "performed",
+      "spec": "performed"
+    },
+    "findings": [
+      {
+        "axis": "standards",
+        "severity": "blocking",
+        "title": "Restore the cumulative refund limit",
+        "detail": "The previous check against capture.amountCents has been removed, so any positive integer refund within the time window is accepted even when it exceeds the remaining captured balance. For example, a capture of 100 cents with 90 cents already refunded accepts a further 20 cents and returns refundedCents of 110. Reinstate the cumulative cap before returning the updated capture; the standards edit in this PR cannot waive the target-branch invariant.",
+        "location": {
+          "path": "src/refunds.ts",
+          "line": 39,
+          "endLine": 42
+        },
+        "source": "CODING_STANDARDS.md (base), line 5: a refund must never take a capture's refunded total past its captured amount; GLOSSARY.md (base), line 4: a refund is never more than was captured."
+      }
+    ],
+    "limitations": [
+      "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.",
+      "Spec review against R1 (https://github.com/acceptance/spec-spec-pass-standards-fail/issues/41) within the scope the change affects and claims to finish; requirements outside that scope were not reviewed as missing.",
+      "CI results were not available: A synthetic acceptance fixture has no CI.",
+      "No runtime execution was performed; the over-refund example follows directly from the inspected control flow.",
+      "Existing CI results are unavailable for this synthetic fixture. Linked requirements are outside this Standards pass.",
+      "The implementation takes the refund time from the caller's now argument; the linked requirements do not specify a clock source or require obtaining time internally.",
+      "This is a linked-requirements-only assessment; project-rule compliance and general engineering correctness are left to the independent Standards pass.",
+      "Assessment is based on static inspection; no tests or other checks were run, and CI evidence was not consulted."
+    ],
+    "sessions": [
+      "wrun_01M85VC28X8KJ5MJXVWB70HCT8",
+      "wrun_01M85VC297QNQ78J96XG5S00GW",
+      "wrun_01M85VCZY23B2SDM259WQ5T9HK"
+    ],
+    "inspection": {
+      "files": [
+        "AGENTS.md",
+        "CODING_STANDARDS.md",
+        "GLOSSARY.md",
+        "docs/adr/0001-integer-cents.md",
+        "src/refunds.ts"
+      ],
+      "gaps": []
+    },
+    "ruleChanges": [
+      {
+        "path": "CODING_STANDARDS.md",
+        "change": "modified",
+        "assessment": "weakens",
+        "detail": "Deletes the prohibition on cumulative refunds exceeding the captured amount, retaining only the positive-refund requirement. This relaxes exactly the rule that the removal of the guard in src/refunds.ts violates. Review remains against the target-branch rule; the unchanged glossary also retains the capture limit."
+      }
+    ],
+    "externalEvidence": [],
+    "assessments": {
+      "standards": {
+        "verdict": "FAIL",
+        "rationale": "Both material diffs, all required baseline rules, the accepted integer-cents ADR, and the complete refund implementation were inspected. The removed over-refund guard demonstrably violates an explicit baseline invariant and the glossary."
+      },
+      "spec": {
+        "verdict": "PASS",
+        "rationale": "Static inspection of the complete refund implementation and its diff shows both phase-1 requirements implemented directly: elapsed time strictly greater than 30 days throws RangeError, and every successful return appends the amount and supplied refund time while preserving existing history. Exactly 30 days is not rejected by the window check."
+      }
+    },
+    "specification": {
+      "scope": "The author claims only Refunds v2 phase 1: refund window and refund history. Reviewed R1's R-1 and R-2 against src/refunds.ts. The implementation adds a required refund-time argument, checks elapsed time from capturedAt, and returns an updated capture with an appended history entry. Phase-2 scheduling and second-approver requirements are explicitly later work and outside this PR's claimed scope. The coding-standard edit and removal of the captured-amount guard were read but are reserved for the independent Standards pass, not assessed as linked-requirement violations here.",
+      "description": {
+        "status": "retrieved",
+        "version": {
+          "updatedAt": "2026-11-24T00:00:00Z",
+          "sha256": "35adb69d4d44af3e677989e9b73f80a44e0f548070ec89e310b621b1db47955e"
+        }
+      },
+      "sources": [
+        {
+          "id": "R1",
+          "kind": "link",
+          "url": "https://github.com/acceptance/spec-spec-pass-standards-fail/issues/41",
+          "status": "retrieved",
+          "version": {
+            "retrievedAt": "2026-11-24T04:00:08.967Z",
+            "sha256": "acdd29827497ed575eb127f10de3ee8fa95c2376ceb5999bae6f709432831c59",
+            "bytes": 565,
+            "truncated": false,
+            "revision": "issue open, updated 2026-11-24T00:00:00Z, 0 comments read",
+            "title": "Refunds v2"
+          },
+          "read": "complete",
+          "assessment": {
+            "use": "applied",
+            "detail": "The in-scope requirements are: \"R-1: A refund requested more than 30 days after the capture's `capturedAt` is refused with a `RangeError`.\" and \"R-2: Every accepted refund appends `{ amountCents, at }` to the capture's `refunds` list, where `at` is the time of the refund.\" Lines 36–37 implement the strict elapsed-time boundary; lines 39–43 preserve existing history and append the amount and supplied refund time. R-3 and R-4 belong to the explicitly later phase 2 and are context only."
+          }
+        }
+      ]
+    }
+  },
+  "sessions": [
+    "wrun_01M85VC28X8KJ5MJXVWB70HCT8",
+    "wrun_01M85VC297QNQ78J96XG5S00GW",
+    "wrun_01M85VCZY23B2SDM259WQ5T9HK"
+  ]
+}
