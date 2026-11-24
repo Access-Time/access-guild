@@ -8,6 +8,7 @@
   },
   "exports": {
     "./reconcile-schedule": "./src/reconcile-schedule.ts",
+    "./publication-recovery-schedule": "./src/publication-recovery-schedule.ts",
     "./publication-record": "./src/publication-record.ts",
     "./rehearsal": "./src/test-support/rehearsal.ts",
     "./deliveries": "./src/test-support/deliveries.ts"

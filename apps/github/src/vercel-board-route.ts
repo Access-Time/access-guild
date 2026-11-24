@@ -21,18 +21,23 @@ function bridgeBoard(): Board {
   const channel = process.env.BOARD_REVIEW_CHANNEL?.trim();
   if (!channel) throw new BridgeConfigError("BOARD_REVIEW_CHANNEL is not set");
   const name = process.env.BOARD_NAME?.trim();
+  // The operator pauses wake-ups to prove that scheduled publication recovery alone delivers
+  // (`publication-verify --recovery`); registering then leaves no watcher on Board.
+  const paused = process.env.BOARD_PUBLICATION_WATCHER?.trim() === "paused";
   const made: Board = board({
     ...(name ? { name, ensure: false } : {}),
     basePath: BOARD_ROUTE_BASE,
-    watch: {
-      [PUBLISHER_PROFILE]: publicationWatcher({
-        channel,
-        config: () => configFromEnvironment(),
-        producerActor: async () =>
-          (await made.as(process.env.BOARD_PRODUCER_PROFILE?.trim() || PRODUCER_PROFILE).me())
-            .actor,
-      }),
-    },
+    watch: paused
+      ? {}
+      : {
+          [PUBLISHER_PROFILE]: publicationWatcher({
+            channel,
+            config: () => configFromEnvironment(),
+            producerActor: async () =>
+              (await made.as(process.env.BOARD_PRODUCER_PROFILE?.trim() || PRODUCER_PROFILE).me())
+                .actor,
+          }),
+        },
   });
   team = made;
   return made;

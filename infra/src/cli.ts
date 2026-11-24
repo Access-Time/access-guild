@@ -119,6 +119,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
                 --producer PRINCIPAL --reviewer-actor ACTOR [--channel NAME] [--board-name NAME]
                 [--team SLUG] [--wait SECONDS] [--denied-wait SECONDS]
                 [--github-token-file PATH] [--evidence DIR]
+                [--recovery --cron-secret-file PATH [--schedule-wait SECONDS]]
                  Hosted acceptance of review publication with your Vercel login, the deployed
                  bridge and the running reviewer: the publication watcher registered through the
                  bridge's Board route, the PR's current-head task completed by the reviewer and
@@ -126,7 +127,12 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  confidence, spec coverage, inline comments only on the report's locations), a
                  published receipt on the still-completed task, and a forged completion (made as
                  you) and a forged wake-up publishing nothing. --github-token-file is a read-only
-                 token for a private repository; it is never printed.`;
+                 token for a private repository; it is never printed. --recovery proves scheduled
+                 publication recovery instead: with the watcher paused on the bridge
+                 (BOARD_PUBLICATION_WATCHER=paused, redeployed), the recovery cron is registered,
+                 the route refuses runs without CRON_SECRET, a scheduled run (within
+                 --schedule-wait, default 660) publishes the missed completion, and an operator
+                 run then finds it already published.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -292,6 +298,7 @@ async function main(argv: string[]): Promise<number> {
       "reviewer-actor": { type: "string" },
       "denied-wait": { type: "string" },
       "github-token-file": { type: "string" },
+      recovery: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -620,6 +627,9 @@ async function main(argv: string[]): Promise<number> {
         if (!/^[1-9]\d*$/.test(value)) throw new Error(`--${flag} must be a positive number.`);
         return Number(value);
       };
+      if (values.recovery && !values["cron-secret-file"]) {
+        throw new Error("--recovery needs --cron-secret-file with your copy of CRON_SECRET.");
+      }
       const team = board({
         ...(values.team ? { team: values.team } : {}),
         ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
@@ -640,8 +650,18 @@ async function main(argv: string[]): Promise<number> {
             ? { githubToken: secretFile(values["github-token-file"], "GitHub read token") }
             : {}),
           ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+          ...(values.recovery
+            ? {
+                recovery: {
+                  cronSecret: secretFile(values["cron-secret-file"] ?? "", "cron secret"),
+                  scheduleWaitSeconds: values["schedule-wait"]
+                    ? number(values["schedule-wait"], "schedule-wait")
+                    : 660,
+                },
+              }
+            : {}),
         },
-        { board: team },
+        { board: team, deployedCrons },
       ))
         ? 0
         : 1;

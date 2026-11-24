@@ -1,6 +1,10 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
+import {
+  PUBLICATION_RECOVERY_CRON,
+  PUBLICATION_RECOVERY_ROUTE,
+} from "../src/publication-recovery-schedule.ts";
 import { RECONCILE_CRON, RECONCILE_ROUTE } from "../src/reconcile-schedule.ts";
 
 const APP = resolve(import.meta.dirname, "..");
@@ -21,12 +25,19 @@ const FUNCTIONS = [
   { route: REPOSITORY_ACCESS_ROUTE, entry: "src/vercel-repository-access.ts", maxDuration: 15 },
   // A wake-up runs the publication watcher: Board and GitHub reads, one review, Board records.
   { route: BOARD_ROUTE, entry: "src/vercel-board-route.ts", maxDuration: 60 },
+  // Publication recovery stops starting deliveries after its 240 s budget; each takes 40 s at most.
+  {
+    route: PUBLICATION_RECOVERY_ROUTE,
+    entry: "src/vercel-publication-recovery.ts",
+    maxDuration: 300,
+  },
 ];
 
 /**
  * Writes the bridge as a Vercel Build Output API v3 tree: one Node.js function per route,
  * bundled so the deployment does not depend on how Vercel compiles workspace TypeScript, and
- * the reconciliation cron, and the route that sends Board's paths to the Board function. Request helpers stay off so the webhook receives the raw body bytes
+ * the reconciliation and publication recovery crons, and the route that sends Board's paths to
+ * the Board function. Request helpers stay off so the webhook receives the raw body bytes
  * GitHub signed.
  */
 export async function buildOutput(outputDir = join(APP, ".vercel/output")): Promise<string> {
@@ -74,7 +85,10 @@ export async function buildOutput(outputDir = join(APP, ".vercel/output")): Prom
           { handle: "filesystem" },
           { src: `^/${BOARD_ROUTE}/(.*)$`, dest: `/${BOARD_ROUTE}` },
         ],
-        crons: [{ path: RECONCILE_CRON.path, schedule: RECONCILE_CRON.schedule }],
+        crons: [RECONCILE_CRON, PUBLICATION_RECOVERY_CRON].map(({ path, schedule }) => ({
+          path,
+          schedule,
+        })),
       },
       null,
       2,

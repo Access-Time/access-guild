@@ -1,9 +1,17 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseReviewTaskText } from "@access-guild/contracts";
+import {
+  formatReviewResult,
+  REVIEW_REPORT_SCHEMA,
+  REVIEW_RESULT_SCHEMA,
+  type ReviewReport,
+} from "@access-guild/contracts/review-report";
 import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import {
@@ -12,6 +20,7 @@ import {
   REPOSITORY_ACCESS_ROUTE,
   WEBHOOK_ROUTE,
 } from "../../scripts/build.ts";
+import { PUBLICATION_RECOVERY_ROUTE } from "../publication-recovery-schedule.ts";
 import { RECONCILE_ROUTE } from "../reconcile-schedule.ts";
 import { WEBHOOK_SECRET } from "./deliveries.ts";
 import { type GitHubDouble, startGitHubDouble } from "./github-double.ts";
@@ -42,6 +51,9 @@ export interface Rehearsal {
   /** Deployed-shape URL of the built Board function, which runs the publication watcher. */
   boardRouteUrl: string;
   boardFunctionDir: string;
+  /** Deployed-shape URL of the built publication recovery function. */
+  publicationRecoveryUrl: string;
+  publicationRecoveryFunctionDir: string;
   /** The Build Output API tree, including the `crons` the deployment would register. */
   outputDir: string;
   functionDir: string;
@@ -66,6 +78,11 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
   const reconcileFunctionDir = join(output, "functions", `${RECONCILE_ROUTE}.func`);
   const repositoryAccessFunctionDir = join(output, "functions", `${REPOSITORY_ACCESS_ROUTE}.func`);
   const boardFunctionDir = join(output, "functions", `${BOARD_ROUTE}.func`);
+  const publicationRecoveryFunctionDir = join(
+    output,
+    "functions",
+    `${PUBLICATION_RECOVERY_ROUTE}.func`,
+  );
   const github = await startGitHubDouble();
 
   let team: Board | undefined;
@@ -117,9 +134,13 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
   const reconcile = await import(pathToFileURL(join(reconcileFunctionDir, "index.mjs")).href);
   const access = await import(pathToFileURL(join(repositoryAccessFunctionDir, "index.mjs")).href);
   const boardRoute = await import(pathToFileURL(join(boardFunctionDir, "index.mjs")).href);
+  const recovery = await import(
+    pathToFileURL(join(publicationRecoveryFunctionDir, "index.mjs")).href
+  );
   const [bridgeServer, bridgeOrigin] = await listen((req, res) => {
     const url = req.url ?? "";
     if (url.startsWith(`/${RECONCILE_ROUTE}`)) return reconcile.default(req, res);
+    if (url.startsWith(`/${PUBLICATION_RECOVERY_ROUTE}`)) return recovery.default(req, res);
     if (url.startsWith(`/${REPOSITORY_ACCESS_ROUTE}`)) return access.default(req, res);
     if (url.startsWith(`/${BOARD_ROUTE}`)) return boardRoute.default(req, res);
     return webhook.default(req, res);
@@ -132,6 +153,8 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
     repositoryAccessFunctionDir,
     boardRouteUrl: `${bridgeOrigin}/${BOARD_ROUTE}`,
     boardFunctionDir,
+    publicationRecoveryUrl: `${bridgeOrigin}/${PUBLICATION_RECOVERY_ROUTE}`,
+    publicationRecoveryFunctionDir,
     outputDir: output,
     functionDir,
     reconcileFunctionDir,
@@ -147,4 +170,68 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
       );
     },
   };
+}
+
+/**
+ * The reviewer's side of an admitted review task, as the Docker reviewer writes it: a claim, an
+ * accepted FAIL report on `src/app.ts` (one finding on line 2, one outside the diff) stored as
+ * the reviewer's reply, and a completion naming it.
+ */
+export async function reviewerCompletes(rehearsal: Rehearsal, taskId: string): Promise<void> {
+  const reviewer = rehearsal.team.as("reviewer");
+  const claim = await reviewer.tasks.claim(taskId, { lease: 300 });
+  const request = parseReviewTaskText(claim.task.text);
+  const report: ReviewReport = {
+    schema: REVIEW_REPORT_SCHEMA,
+    binding: {
+      taskId,
+      attemptId: `review-${taskId}-e1-a1`,
+      requestId: request.requestId,
+      repository: { id: request.repository.id, fullName: request.repository.fullName },
+      pullRequest: {
+        number: request.pullRequest.number,
+        headSha: request.pullRequest.head.sha,
+        baseSha: request.pullRequest.base.sha,
+      },
+    },
+    verdict: "FAIL",
+    confidence: { score: 3, rationale: "One defect is visible." },
+    explanation: "Adds two lines to the app.",
+    coverage: { standards: "performed", spec: "unavailable" },
+    findings: [
+      {
+        axis: "standards",
+        severity: "blocking",
+        title: "Unchecked input",
+        detail: "The added line trusts its input.",
+        location: { path: "src/app.ts", line: 2 },
+        source: "AGENTS.md",
+      },
+      {
+        axis: "standards",
+        severity: "note",
+        title: "Unchanged helper",
+        detail: "The helper above still rounds.",
+        location: { path: "src/app.ts", line: 40 },
+      },
+    ],
+    limitations: ["Static inspection only."],
+    sessions: [],
+    inspection: { files: ["src/app.ts"], gaps: [] },
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(report));
+  const file = await reviewer.upload({ data: bytes, name: "review-report.json" });
+  const stored = await reviewer.reply(taskId, { text: "report", attachments: [file] });
+  await claim.complete(
+    formatReviewResult({
+      schema: REVIEW_RESULT_SCHEMA,
+      attemptId: report.binding.attemptId,
+      verdict: "FAIL",
+      report: {
+        message: stored.id,
+        attachment: file.id,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      },
+    }),
+  );
 }

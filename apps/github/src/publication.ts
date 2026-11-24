@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
 import {
   parseReviewReport,
@@ -7,7 +7,7 @@ import {
   type ReviewResult,
 } from "@access-guild/contracts/review-report";
 import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
-import type { Board, MessageView, Watcher } from "@vercel/board";
+import { type Board, BoardError, type MessageView, type Watcher } from "@vercel/board";
 import { type BridgeConfig, BridgeConfigError } from "./admission.ts";
 import {
   GitHubAccessDenied,
@@ -18,11 +18,12 @@ import {
   type PullRequestReview,
 } from "./github-app.ts";
 import {
+  type DeliveryTrigger,
   formatPublicationRecord,
   PUBLICATION_LABEL,
   PUBLICATION_RECORD_SCHEMA,
   type PublicationRecord,
-  publicationRecords,
+  publicationRecordOf,
 } from "./publication-record.ts";
 import { renderReview } from "./review-body.ts";
 
@@ -35,6 +36,14 @@ export const PUBLISHER_PROFILE = "github-publisher";
 /** The only permission a publication token carries: writing reviews on pull requests. */
 const PUBLICATION_PERMISSIONS = { pull_requests: "write" } as const;
 const DEFAULT_DEADLINE_MS = 30_000;
+/**
+ * How long a delivery attempt's start record holds off other runs. Every GitHub call of an
+ * attempt ends within its deadline and every bridge function within 60 s, so an attempt older
+ * than this was interrupted: the next run reconciles GitHub by the marker before it writes.
+ */
+const DEFAULT_IN_FLIGHT_MS = 120_000;
+/** Delivery attempts one completion gets through transient failures before it is `failed`. */
+const DEFAULT_MAX_DELIVERY_ATTEMPTS = 12;
 const THREAD_PAGE = 100;
 const MAX_THREAD_PAGES = 30;
 
@@ -48,6 +57,17 @@ export interface PublicationOptions {
   githubFetch?: typeof fetch;
   log?: (entry: Record<string, unknown>) => void;
   deadlineMs?: number;
+  /** Clock that ages unfinished delivery attempts against Board's record times. */
+  now?: () => number;
+  inFlightMs?: number;
+  maxDeliveryAttempts?: number;
+}
+
+/** What started one handling of a completion, and what it may do. */
+export interface DeliveryRun {
+  trigger: DeliveryTrigger;
+  /** Deliver again a completion whose delivery ended `failed`, once its cause is fixed. */
+  redeliver?: boolean;
 }
 
 /** Board's record of one task completion, as its `task.completed` event reports it. */
@@ -55,8 +75,8 @@ export interface ReviewCompletion {
   taskId: string;
   epoch: number;
   result: string | null;
-  /** The actor whose claim completed the task. */
-  completedBy: string;
+  /** The actor whose claim completed the task; null when Board's feed no longer shows it. */
+  completedBy: string | null;
 }
 
 export type PublicationOutcome =
@@ -64,6 +84,10 @@ export type PublicationOutcome =
   | "already-published"
   | "withheld"
   | "failed"
+  /** A transient failure, recorded as `pending` with its cause; publication recovery retries. */
+  | "retrying"
+  /** Another run holds the completion's current delivery attempt. */
+  | "in-progress"
   | "ignored";
 
 /** A reason publication did not proceed, recorded on the task as `withheld` or `failed`. */
@@ -131,19 +155,25 @@ export function publicationWatcher(options: PublicationOptions): Watcher {
  * must still be the reviewed one. Anything else is withheld with its reason, or ignored when the
  * task is not the bridge's. No live reviewer claim is needed: the completion is the authority.
  *
- * Transient GitHub or Board failures throw, so the watcher's retry runs it again; a retry finds
- * a review it already made by its marker instead of posting another.
+ * Board's completion, the GitHub review and Board's receipt are three separate writes, so this
+ * is safe to run again at any point, from the watcher, the scheduled recovery or the operator:
+ * each run is one numbered delivery attempt whose start record is its lock, and it looks for
+ * the review the publication's marker names before it writes one. A transient GitHub failure
+ * is recorded as `pending` with its cause for publication recovery to retry; it never reruns
+ * the review or changes the completed task.
  */
 export async function publishCompletedReview(
   completion: ReviewCompletion,
   context: PublicationOptions & { board: Board },
+  run: DeliveryRun = { trigger: "watcher" },
 ): Promise<PublicationOutcome> {
   const { board, taskId } = { board: context.board, taskId: completion.taskId };
   const log = context.log ?? ((entry) => console.info(JSON.stringify(entry)));
   const note = (outcome: PublicationOutcome, details: Record<string, unknown> = {}) => {
-    log({ event: "publication", outcome, taskId, ...details });
+    log({ event: "publication", outcome, taskId, trigger: run.trigger, ...details });
     return outcome;
   };
+  const now = context.now ?? Date.now;
 
   const [publisher, producer, { message: root }] = await Promise.all([
     board.me(),
@@ -169,35 +199,79 @@ export async function publishCompletedReview(
   }
 
   const replies = await threadReplies(board, taskId);
-  const earlier = publicationRecords(replies, publisher.actor).filter(
-    (record) => record.completionEpoch === completion.epoch && record.status !== "pending",
-  );
-  const done = earlier.find((record) => record.status === "published");
-  if (done) return note("already-published", { reviewId: done.review?.id });
-  if (earlier.length > 0) return note("ignored", { reason: `already ${earlier[0]?.status}` });
+  const history = deliveryHistory(replies, publisher.actor, completion.epoch);
+  const settle = async (status: PublicationRecord["status"]) => {
+    if (root.labels[PUBLICATION_LABEL] !== status) {
+      await board.label(taskId, { set: { [PUBLICATION_LABEL]: status } });
+    }
+  };
+  if (history.published) {
+    // A receipt whose label write was interrupted still settles the task's status.
+    await settle("published");
+    return note("already-published", { reviewId: history.published.review?.id });
+  }
+  const latest = history.attempts.at(-1);
+  if (latest?.final && !(latest.final.status === "failed" && run.redeliver)) {
+    await settle(latest.final.status);
+    return note("ignored", { reason: `already ${latest.final.status}` });
+  }
+  if (
+    latest &&
+    !latest.final &&
+    !latest.unavailable &&
+    now() - latest.startedAt < (context.inFlightMs ?? DEFAULT_IN_FLIGHT_MS)
+  ) {
+    return note("in-progress", { attempt: latest.attempt });
+  }
 
+  const delivery = { attempt: (latest?.attempt ?? 0) + 1, by: run.trigger, run: randomUUID() };
+  const recordId = (suffix: string) =>
+    `publication:${taskId}:e${completion.epoch}:a${delivery.attempt}:${suffix}`;
   let known: Partial<PublicationRecord> = {};
   const record = async (
     status: PublicationRecord["status"],
     summary: string,
     extra: Partial<PublicationRecord> = {},
+    suffix: string = status,
   ) => {
     const entry: PublicationRecord = {
       schema: PUBLICATION_RECORD_SCHEMA,
       status,
       taskId,
       completionEpoch: completion.epoch,
+      delivery,
       ...known,
       ...extra,
-      at: new Date().toISOString(),
+      at: new Date(now()).toISOString(),
     };
     await board.reply(taskId, {
       text: formatPublicationRecord(entry, summary),
       noSync: true,
-      id: `publication:${taskId}:e${completion.epoch}:${status}`,
+      id: recordId(suffix),
     });
     await board.label(taskId, { set: { [PUBLICATION_LABEL]: status } });
   };
+
+  // The attempt's start record is its lock: its id is the attempt's, so of runs racing for the
+  // same attempt one writes it and the others find another run's record under that id.
+  const started = formatPublicationRecord(
+    {
+      schema: PUBLICATION_RECORD_SCHEMA,
+      status: "pending",
+      taskId,
+      completionEpoch: completion.epoch,
+      delivery,
+      at: new Date(now()).toISOString(),
+    },
+    `Delivering the accepted review report to GitHub (attempt ${delivery.attempt}, ${delivery.by}).`,
+  );
+  if (!(await holdsAttempt(board, taskId, recordId("pending"), started, delivery.run))) {
+    return note("in-progress", { attempt: delivery.attempt });
+  }
+  // No GitHub call of this attempt starts after its deadline, which runs from the attempt's start
+  // record: a later run that finds the record older than the in-flight time can trust that.
+  const deadline = AbortSignal.timeout(context.deadlineMs ?? DEFAULT_DEADLINE_MS);
+  await board.label(taskId, { set: { [PUBLICATION_LABEL]: "pending" } });
 
   try {
     let config: BridgeConfig;
@@ -232,12 +306,17 @@ export async function publishCompletedReview(
       pullRequest: accepted.request.pullRequest.number,
       reviewedHead: accepted.report.binding.pullRequest.headSha,
     };
-    const published = await deliver(accepted, known.marker as string, config, context, () =>
-      record("pending", "Publishing the accepted review report to GitHub."),
+    const published = await deliver(
+      accepted,
+      root,
+      known.marker as string,
+      config,
+      deadline,
+      context,
     );
     await record(
       "published",
-      `Published to GitHub as a COMMENT review on ${known.reviewedHead}: ${published.review.url}`,
+      `Published to GitHub as a COMMENT review on ${known.reviewedHead}: ${published.review.url}${published.recovered ? " (an earlier attempt's review, found by its marker)" : ""}`,
       {
         review: {
           id: published.review.id,
@@ -250,6 +329,25 @@ export async function publishCompletedReview(
     );
     return note("published", { reviewId: published.review.id, recovered: published.recovered });
   } catch (error) {
+    if (error instanceof GitHubUnavailable) {
+      const limit = context.maxDeliveryAttempts ?? DEFAULT_MAX_DELIVERY_ATTEMPTS;
+      if (delivery.attempt >= limit) {
+        const reason = `${error.message}; gave up after ${delivery.attempt} delivery attempts`;
+        await record("failed", `GitHub delivery failed: ${reason}`, {
+          cause: "unavailable",
+          reason,
+        });
+        return note("failed", { cause: "unavailable", reason });
+      }
+      const reason = `${error.message}; publication recovery retries from the saved report (attempt ${delivery.attempt} of ${limit})`;
+      await record(
+        "pending",
+        `GitHub delivery is pending: ${reason}`,
+        { cause: "unavailable", reason },
+        "unavailable",
+      );
+      return note("retrying", { cause: "unavailable", reason });
+    }
     if (!(error instanceof NotPublished)) throw error;
     const summary =
       error.status === "withheld"
@@ -257,6 +355,65 @@ export async function publishCompletedReview(
         : `GitHub delivery failed: ${error.message}`;
     await record(error.status, summary, { cause: error.cause, reason: error.message });
     return note(error.status, { cause: error.cause, reason: error.message });
+  }
+}
+
+interface DeliveryAttempt {
+  attempt: number;
+  /** When Board took the attempt's first record, by Board's clock. */
+  startedAt: number;
+  /** Its transient failure, which a later attempt retries. */
+  unavailable?: PublicationRecord;
+  /** How it ended: `published`, `withheld` or `failed`. */
+  final?: PublicationRecord;
+}
+
+/** One completion's delivery attempts from the publisher's own records, oldest first. */
+function deliveryHistory(
+  replies: readonly MessageView[],
+  publisher: string,
+  epoch: number,
+): { published?: PublicationRecord; attempts: DeliveryAttempt[] } {
+  const attempts = new Map<number, DeliveryAttempt>();
+  let published: PublicationRecord | undefined;
+  for (const reply of replies) {
+    if (reply.by.actor !== publisher) continue;
+    const entry = publicationRecordOf(reply);
+    if (!entry || entry.completionEpoch !== epoch) continue;
+    if (entry.status === "published") published ??= entry;
+    const number = entry.delivery?.attempt ?? 1;
+    const attempt = attempts.get(number) ?? {
+      attempt: number,
+      startedAt: Date.parse(reply.createdAt),
+    };
+    if (entry.status === "pending" && entry.cause === "unavailable") attempt.unavailable = entry;
+    else if (entry.status !== "pending") attempt.final = entry;
+    attempts.set(number, attempt);
+  }
+  return {
+    ...(published ? { published } : {}),
+    attempts: [...attempts.values()].sort((a, b) => a.attempt - b.attempt),
+  };
+}
+
+/**
+ * Writes a delivery attempt's start record and answers whether this run holds the attempt. A
+ * board refuses a different write under a taken id (`duplicate_id`), or answers the record
+ * already there, which names another run.
+ */
+async function holdsAttempt(
+  board: Board,
+  taskId: string,
+  id: string,
+  text: string,
+  run: string,
+): Promise<boolean> {
+  try {
+    const written = await board.reply(taskId, { text, noSync: true, id });
+    return publicationRecordOf(written)?.delivery?.run === run;
+  } catch (error) {
+    if (error instanceof BoardError && error.code === "duplicate_id") return false;
+    throw error;
   }
 }
 
@@ -294,6 +451,12 @@ async function acceptedReport(
   config: BridgeConfig,
   board: Board,
 ): Promise<AcceptedReport> {
+  if (completion.completedBy === null) {
+    throw withheld(
+      "authority",
+      "Board's feed no longer shows who completed the task (it keeps 30 days)",
+    );
+  }
   if (completion.completedBy !== config.reviewerActor) {
     throw withheld(
       "authority",
@@ -354,24 +517,23 @@ async function acceptedReport(
   if (!bound) {
     throw withheld("authority", "the report is bound to another task, attempt or PR snapshot");
   }
-  const superseded = root.labels[SUPERSEDED_BY_LABEL];
-  if (superseded !== undefined) {
-    throw withheld("stale", `the task was superseded by head ${superseded}`);
-  }
   return { request, result, report };
 }
 
 /**
- * Checks the PR is still at the reviewed head, finds a review this publication already made by
- * its marker, and otherwise submits one COMMENT review. `pending` runs once right before the
- * write. Answers the review as GitHub confirms it.
+ * Finds a review this publication already made by its marker, which an earlier attempt may have
+ * written before it could record it, whatever the PR's head is now. Otherwise checks the task
+ * was not superseded and the PR is still open at the reviewed head, and submits one COMMENT
+ * review. Answers the review as GitHub confirms it on a read of its own: a write's answer alone
+ * is no proof the review exists.
  */
 async function deliver(
   accepted: AcceptedReport,
+  root: MessageView,
   marker: string,
   config: BridgeConfig,
-  context: PublicationOptions & { board: Board },
-  pending: () => Promise<void>,
+  deadline: AbortSignal,
+  context: PublicationOptions,
 ): Promise<{ review: PullRequestReview; inline: number; summaryOnly: number; recovered: boolean }> {
   const { request, report } = accepted;
   const repository = request.repository.fullName;
@@ -381,7 +543,7 @@ async function deliver(
     apiUrl: config.githubApiUrl,
     appId: config.appId,
     privateKey: config.privateKey,
-    signal: AbortSignal.timeout(context.deadlineMs ?? DEFAULT_DEADLINE_MS),
+    signal: deadline,
     ...(context.githubFetch ? { fetch: context.githubFetch } : {}),
   });
   try {
@@ -397,14 +559,6 @@ async function deliver(
       request.repository.id,
       PUBLICATION_PERMISSIONS,
     );
-    const pr = await github.pullRequest(token, repository, number);
-    if (pr.base.repositoryId !== request.repository.id) {
-      throw withheld("authority", "the pull request no longer targets the reviewed repository");
-    }
-    if (pr.state !== "open") throw withheld("stale", "the pull request is no longer open");
-    if (pr.head.sha !== head) {
-      throw withheld("stale", `the PR head moved to ${pr.head.sha}; the review covers ${head}`);
-    }
     const bot = await github.botLogin();
     const ours = async () =>
       (await github.pullRequestReviews(token, repository, number)).find(
@@ -423,7 +577,18 @@ async function deliver(
         recovered: true,
       };
     }
-    await pending();
+    const superseded = root.labels[SUPERSEDED_BY_LABEL];
+    if (superseded !== undefined) {
+      throw withheld("stale", `the task was superseded by head ${superseded}`);
+    }
+    const pr = await github.pullRequest(token, repository, number);
+    if (pr.base.repositoryId !== request.repository.id) {
+      throw withheld("authority", "the pull request no longer targets the reviewed repository");
+    }
+    if (pr.state !== "open") throw withheld("stale", "the pull request is no longer open");
+    if (pr.head.sha !== head) {
+      throw withheld("stale", `the PR head moved to ${pr.head.sha}; the review covers ${head}`);
+    }
     let rendered = render(true);
     let review: PullRequestReview;
     try {

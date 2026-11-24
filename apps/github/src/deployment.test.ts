@@ -1,12 +1,6 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseReviewTaskText } from "@access-guild/contracts";
-import {
-  formatReviewResult,
-  REVIEW_REPORT_SCHEMA,
-  REVIEW_RESULT_SCHEMA,
-} from "@access-guild/contracts/review-report";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { publicationRecords } from "./publication-record.ts";
 import { issueCommentEvent, pullRequestEvent, sign } from "./test-support/deliveries.ts";
@@ -15,6 +9,7 @@ import {
   CRON_SECRET,
   REVIEWER_ACCESS_KEY,
   type Rehearsal,
+  reviewerCompletes,
   startRehearsal,
 } from "./test-support/rehearsal.ts";
 
@@ -148,13 +143,21 @@ describe("built bridge function", () => {
     expect((await tasksOfPr()).map((task) => task.task?.state)).toEqual(["canceled", "ready"]);
   }, 15_000);
 
-  it("registers reconciliation every five minutes on the production deployment", () => {
+  it("registers reconciliation and publication recovery every five minutes on the production deployment", () => {
     const config = JSON.parse(readFileSync(join(rehearsal.outputDir, "config.json"), "utf8"));
 
     expect(config).toMatchObject({
       version: 3,
-      crons: [{ path: "/api/github/reconcile", schedule: "*/5 * * * *" }],
+      crons: [
+        { path: "/api/github/reconcile", schedule: "*/5 * * * *" },
+        { path: "/api/github/publication-recovery", schedule: "*/5 * * * *" },
+      ],
     });
+    const fn = readFileSync(
+      join(rehearsal.publicationRecoveryFunctionDir, ".vc-config.json"),
+      "utf8",
+    );
+    expect(JSON.parse(fn)).toMatchObject({ runtime: "nodejs24.x", maxDuration: 300 });
   });
 
   it("builds reconciliation as its own Node.js 24 function with room for a bounded run", () => {
@@ -274,6 +277,49 @@ describe("built bridge function", () => {
     });
   });
 
+  // Runs before any request reaches the Board function, so no watcher follows the board yet:
+  // the completion's wake-up is missed, as while the bridge was down.
+  it("publishes a completion whose wake-up was missed when the schedule invokes the built recovery function", async () => {
+    const fixture = {
+      ...PR,
+      number: 41,
+      headSha: "6".repeat(40),
+      files: [{ filename: "src/app.ts", patch: "@@ -1,1 +1,2 @@\n line\n+added" }],
+    };
+    const taskId = await reviewerCompleted(fixture, "deploy-recover-1");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(rehearsal.github.reviews("acme/web", fixture.number)).toEqual([]);
+
+    const response = await fetch(rehearsal.publicationRecoveryUrl, {
+      headers: {
+        "user-agent": "vercel-cron/1.0",
+        "x-vercel-cron-schedule": "*/5 * * * *",
+        authorization: `Bearer ${CRON_SECRET}`,
+      },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      run: "scheduled",
+      tasks: [{ taskId, outcome: "published" }],
+    });
+    const reviews = rehearsal.github.reviews("acme/web", fixture.number);
+    expect(reviews).toHaveLength(1);
+    const { replies, message } = await rehearsal.team.thread(taskId, { limit: 100 });
+    expect(publicationRecords(replies).at(-1)).toMatchObject({
+      status: "published",
+      delivery: { by: "scheduled" },
+      review: { id: reviews[0]?.id },
+    });
+    expect(replies.at(-1)?.by.actor).toBe(`${BRIDGE_PRINCIPAL}+github-publisher`);
+    expect(message.task?.state).toBe("completed");
+
+    const refused = await fetch(rehearsal.publicationRecoveryUrl, {
+      headers: { "user-agent": "vercel-cron/1.0", authorization: "Bearer guessed-secret-value" },
+    });
+    expect(refused.status).toBe(401);
+  }, 20_000);
+
   it("publishes a review task the reviewer completed, through the built Board function's watcher", async () => {
     const fixture = {
       ...PR,
@@ -281,66 +327,9 @@ describe("built bridge function", () => {
       headSha: "5".repeat(40),
       files: [{ filename: "src/app.ts", patch: "@@ -1,1 +1,2 @@\n line\n+added" }],
     };
-    rehearsal.github.addPullRequest(fixture);
-    rehearsal.github.install(77, [PR.repositoryId], { metadata: "read", pull_requests: "write" });
     // The watcher follows the board from the function's first use, as a tail with BOARD_URL.
     await fetch(`${rehearsal.boardRouteUrl}/watchers`, { method: "POST" });
-    const opened = JSON.stringify(pullRequestEvent(fixture));
-    const admitted = await post(opened, {
-      "x-hub-signature-256": sign(opened),
-      "x-github-delivery": "deploy-publish-1",
-    });
-    const { taskId } = (await admitted.json()) as { taskId: string };
-
-    const reviewer = rehearsal.team.as("reviewer");
-    const claim = await reviewer.tasks.claim(taskId, { lease: 300 });
-    const request = parseReviewTaskText(claim.task.text);
-    const report = {
-      schema: REVIEW_REPORT_SCHEMA,
-      binding: {
-        taskId,
-        attemptId: `review-${taskId}-e1-a1`,
-        requestId: request.requestId,
-        repository: { id: request.repository.id, fullName: request.repository.fullName },
-        pullRequest: {
-          number: fixture.number,
-          headSha: fixture.headSha,
-          baseSha: request.pullRequest.base.sha,
-        },
-      },
-      verdict: "FAIL",
-      confidence: { score: 3, rationale: "One defect is visible." },
-      explanation: "Adds a line.",
-      coverage: { standards: "performed", spec: "unavailable" },
-      findings: [
-        {
-          axis: "standards",
-          severity: "blocking",
-          title: "Unchecked input",
-          detail: "The added line trusts its input.",
-          location: { path: "src/app.ts", line: 2 },
-          source: "AGENTS.md",
-        },
-      ],
-      limitations: ["Static inspection only."],
-      sessions: [],
-      inspection: { files: ["src/app.ts"], gaps: [] },
-    } as const;
-    const bytes = new TextEncoder().encode(JSON.stringify(report));
-    const file = await reviewer.upload({ data: bytes, name: "review-report.json" });
-    const stored = await reviewer.reply(taskId, { text: "report", attachments: [file] });
-    await claim.complete(
-      formatReviewResult({
-        schema: REVIEW_RESULT_SCHEMA,
-        attemptId: report.binding.attemptId,
-        verdict: "FAIL",
-        report: {
-          message: stored.id,
-          attachment: file.id,
-          sha256: createHash("sha256").update(bytes).digest("hex"),
-        },
-      }),
-    );
+    const taskId = await reviewerCompleted(fixture, "deploy-publish-1");
 
     let records: ReturnType<typeof publicationRecords> = [];
     for (let waited = 0; waited < 100 && !records.some((r) => r.status === "published"); waited++) {
@@ -352,7 +341,28 @@ describe("built bridge function", () => {
     expect(reviews[0]?.comments).toMatchObject([{ path: "src/app.ts", line: 2 }]);
     const published = records.find((record) => record.status === "published");
     expect(published?.review?.id).toBe(reviews[0]?.id);
+    expect(published?.delivery?.by).toBe("watcher");
     const { replies } = await rehearsal.team.thread(taskId, { limit: 100 });
     expect(replies.at(-1)?.by.actor).toBe(`${BRIDGE_PRINCIPAL}+github-publisher`);
   }, 20_000);
 });
+
+/**
+ * A PR opened through the built webhook function, whose review task the reviewer claims and
+ * completes with an accepted FAIL report: the task id.
+ */
+async function reviewerCompleted(
+  fixture: typeof PR & { files: { filename: string; patch: string }[] },
+  deliveryId: string,
+): Promise<string> {
+  rehearsal.github.addPullRequest(fixture);
+  rehearsal.github.install(77, [PR.repositoryId], { metadata: "read", pull_requests: "write" });
+  const opened = JSON.stringify(pullRequestEvent(fixture));
+  const admitted = await post(opened, {
+    "x-hub-signature-256": sign(opened),
+    "x-github-delivery": deliveryId,
+  });
+  const { taskId } = (await admitted.json()) as { taskId: string };
+  await reviewerCompletes(rehearsal, taskId);
+  return taskId;
+}

@@ -6,6 +6,12 @@ import { z } from "zod";
  * thread that ends with one fenced `review-publication` block, plus the task's `publication`
  * label with the latest status. It is separate from the task's completion and from the report's
  * code verdict. Only records written by the bridge's publisher actor count.
+ *
+ * Each delivery attempt starts with a `pending` record, which is also its lock: its reply id is
+ * the attempt's own, so two runs racing for the same attempt cannot both proceed. It ends with a
+ * `published`, `withheld` or `failed` record, or with a `pending` record whose cause is
+ * `unavailable` (a transient failure the next run retries). An attempt with only its start
+ * record was interrupted once it is older than any run can last.
  */
 export const PUBLICATION_RECORD_SCHEMA = "access-guild.review-publication/v1";
 /** Label on the review task root carrying the latest publication status. */
@@ -28,7 +34,20 @@ export const publicationCause = z.enum([
   "permission",
   /** GitHub refused the review. */
   "github",
+  /** GitHub did not answer, or answered a retryable error: publication recovery retries. */
+  "unavailable",
 ]);
+
+/** What started a delivery attempt. */
+export const deliveryTrigger = z.enum([
+  /** The publication watcher, woken by the task's completion. */
+  "watcher",
+  /** The scheduled publication recovery run (Vercel Cron). */
+  "scheduled",
+  /** Publication recovery the operator ran on demand, after a deploy or a fix. */
+  "operator",
+]);
+export type DeliveryTrigger = z.infer<typeof deliveryTrigger>;
 
 export const publicationRecord = z
   .object({
@@ -37,6 +56,16 @@ export const publicationRecord = z
     taskId: z.string(),
     /** Board's completion of the task this record answers: its claim epoch. */
     completionEpoch: z.number().int().nonnegative(),
+    /** The delivery attempt this record belongs to, numbered per completion from 1. */
+    delivery: z
+      .object({
+        attempt: z.number().int().positive(),
+        by: deliveryTrigger,
+        /** The run that made the attempt; a lock another run took names another run. */
+        run: z.string(),
+      })
+      .strict()
+      .optional(),
     attemptId: z.string().optional(),
     requestId: z.string().optional(),
     reportSha256: z.string().optional(),
@@ -90,14 +119,20 @@ export function publicationRecords(
   replies: readonly MessageView[],
   by?: string,
 ): PublicationRecord[] {
-  const records: PublicationRecord[] = [];
-  for (const reply of replies) {
-    if (by !== undefined && reply.by.actor !== by) continue;
-    const block = reply.text.match(BLOCK)?.[1];
-    if (!block) continue;
-    try {
-      records.push(publicationRecord.parse(JSON.parse(block)));
-    } catch {}
+  return replies.flatMap((reply) => {
+    if (by !== undefined && reply.by.actor !== by) return [];
+    const record = publicationRecordOf(reply);
+    return record ? [record] : [];
+  });
+}
+
+/** The publication record a reply carries, or null. It says nothing about who wrote it. */
+export function publicationRecordOf(reply: Pick<MessageView, "text">): PublicationRecord | null {
+  const block = reply.text.match(BLOCK)?.[1];
+  if (!block) return null;
+  try {
+    return publicationRecord.parse(JSON.parse(block));
+  } catch {
+    return null;
   }
-  return records;
 }

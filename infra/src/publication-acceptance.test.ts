@@ -1,19 +1,12 @@
-import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseReviewTaskText } from "@access-guild/contracts";
-import {
-  formatReviewResult,
-  REVIEW_REPORT_SCHEMA,
-  REVIEW_RESULT_SCHEMA,
-  type ReviewReport,
-} from "@access-guild/contracts/review-report";
 import { delivery, pullRequestEvent } from "@access-guild/github/deliveries";
 import {
   BRIDGE_PRINCIPAL,
   REVIEWER_ACTOR,
   type Rehearsal,
+  reviewerCompletes,
   startRehearsal,
 } from "@access-guild/github/rehearsal";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -53,60 +46,7 @@ beforeAll(async () => {
     body: await sent.text(),
   });
   const { taskId } = (await admitted.json()) as { taskId: string };
-
-  // The reviewer's accepted report and completion, as the Docker reviewer writes them.
-  const reviewer = rehearsal.team.as("reviewer");
-  const claim = await reviewer.tasks.claim(taskId, { lease: 300 });
-  const request = parseReviewTaskText(claim.task.text);
-  const report: ReviewReport = {
-    schema: REVIEW_REPORT_SCHEMA,
-    binding: {
-      taskId,
-      attemptId: `review-${taskId}-e1-a1`,
-      requestId: request.requestId,
-      repository: { id: request.repository.id, fullName: request.repository.fullName },
-      pullRequest: { number: PR.number, headSha: PR.headSha, baseSha: PR.baseSha },
-    },
-    verdict: "FAIL",
-    confidence: { score: 3, rationale: "One defect is visible." },
-    explanation: "Adds two lines to the app.",
-    coverage: { standards: "performed", spec: "unavailable" },
-    findings: [
-      {
-        axis: "standards",
-        severity: "blocking",
-        title: "Unchecked input",
-        detail: "The added line trusts its input.",
-        location: { path: "src/app.ts", line: 2 },
-        source: "AGENTS.md",
-      },
-      {
-        axis: "standards",
-        severity: "note",
-        title: "Unchanged helper",
-        detail: "The helper above still rounds.",
-        location: { path: "src/app.ts", line: 40 },
-      },
-    ],
-    limitations: ["Static inspection only."],
-    sessions: [],
-    inspection: { files: ["src/app.ts"], gaps: [] },
-  };
-  const bytes = new TextEncoder().encode(JSON.stringify(report));
-  const file = await reviewer.upload({ data: bytes, name: "review-report.json" });
-  const stored = await reviewer.reply(taskId, { text: "report", attachments: [file] });
-  await claim.complete(
-    formatReviewResult({
-      schema: REVIEW_RESULT_SCHEMA,
-      attemptId: report.binding.attemptId,
-      verdict: "FAIL",
-      report: {
-        message: stored.id,
-        attachment: file.id,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-      },
-    }),
-  );
+  await reviewerCompletes(rehearsal, taskId);
 }, 30_000);
 
 afterAll(() => rehearsal.close());

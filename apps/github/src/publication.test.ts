@@ -1,15 +1,6 @@
 import { createHash } from "node:crypto";
-import {
-  formatReviewTaskText,
-  REVIEW_REQUEST_SCHEMA,
-  type ReviewRequest,
-} from "@access-guild/contracts";
-import {
-  formatReviewResult,
-  REVIEW_REPORT_SCHEMA,
-  REVIEW_RESULT_SCHEMA,
-  type ReviewReport,
-} from "@access-guild/contracts/review-report";
+import { formatReviewTaskText } from "@access-guild/contracts";
+import { formatReviewResult, REVIEW_RESULT_SCHEMA } from "@access-guild/contracts/review-report";
 import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -21,27 +12,19 @@ import {
   publishCompletedReview,
 } from "./publication.ts";
 import { type PublicationRecord, publicationRecords } from "./publication-record.ts";
-import { WEBHOOK_SECRET } from "./test-support/deliveries.ts";
 import { type GitHubDouble, startGitHubDouble } from "./test-support/github-double.ts";
-
-const CHANNEL = "review";
-const HEAD = "a".repeat(40);
-const NEW_HEAD = "c".repeat(40);
-const BASE = "b".repeat(40);
-const WEB = { id: 1001, fullName: "acme/web" };
-const PATCH = [
-  "@@ -40,3 +40,6 @@ def refund(amount):",
-  "     charge = find_charge()",
-  "-    validate(amount)",
-  "+    if amount < 0:",
-  "+        raise ValueError(amount)",
-  "+    reverse(charge, amount)",
-  "     return charge",
-  "@@ -90,2 +93,3 @@ def audit():",
-  "     log()",
-  "+    flush()",
-  "     return",
-].join("\n");
+import {
+  addReviewedPullRequest,
+  bridgeConfig,
+  CHANNEL,
+  type Completion as CompletionOptions,
+  completedReview as completed,
+  failingReport,
+  HEAD,
+  NEW_HEAD,
+  reviewRequest,
+  WEB,
+} from "./test-support/review-results.ts";
 
 let github: GitHubDouble;
 let team: Board;
@@ -55,23 +38,7 @@ beforeEach(async () => {
   logs = [];
   settings = {};
   github = await startGitHubDouble();
-  github.addPullRequest({
-    owner: "acme",
-    repo: "web",
-    repositoryId: WEB.id,
-    number: 12,
-    headSha: HEAD,
-    baseSha: BASE,
-    files: [
-      { filename: "src/payments.py", patch: PATCH },
-      { filename: "assets/logo.png", status: "modified" },
-    ],
-  });
-  github.install(77, [WEB.id], {
-    metadata: "read",
-    pull_requests: "write",
-    contents: "read",
-  });
+  addReviewedPullRequest(github);
   team = board({
     backend: local({ memory: true }),
     watch: {
@@ -93,139 +60,14 @@ afterEach(async () => {
 });
 
 function config(): BridgeConfig {
-  return {
-    webhookSecret: WEBHOOK_SECRET,
-    appId: github.appId,
-    privateKey: github.privateKey,
-    allowedRepositories: ["acme/web"],
-    reviewChannel: CHANNEL,
-    githubApiUrl: github.url,
-    reviewerActor: "board:client:reviewer",
-    ...settings,
-  };
+  return bridgeConfig(github, settings);
 }
 
-function reviewRequest(): ReviewRequest {
-  return {
-    schema: REVIEW_REQUEST_SCHEMA,
-    requestId: `github:${WEB.id}:pr:12:head:${HEAD}:automatic`,
-    trigger: { kind: "automatic" },
-    source: {
-      kind: "github-webhook",
-      event: "pull_request",
-      action: "opened",
-      deliveryId: "d-1",
-      installationId: 77,
-      receivedAt: "2026-11-24T10:00:00.000Z",
-    },
-    repository: { ...WEB, url: `https://github.com/${WEB.fullName}` },
-    pullRequest: {
-      number: 12,
-      url: `https://github.com/${WEB.fullName}/pull/12`,
-      head: { sha: HEAD, ref: "feature", repositoryFullName: WEB.fullName },
-      base: { sha: BASE, ref: "main" },
-      fromFork: false,
-      checkoutRef: "refs/pull/12/head",
-    },
-    requirements: [],
-  };
-}
-
-function failingReport(taskId: string, attemptId = `review-${taskId}-e1-a1`): ReviewReport {
-  return {
-    schema: REVIEW_REPORT_SCHEMA,
-    binding: {
-      taskId,
-      attemptId,
-      requestId: reviewRequest().requestId,
-      repository: WEB,
-      pullRequest: { number: 12, headSha: HEAD, baseSha: BASE },
-    },
-    verdict: "FAIL",
-    confidence: { score: 4, rationale: "The defect is visible in the diff and its caller." },
-    explanation: "Adds a refund guard; a zero amount still reaches the payment provider.",
-    coverage: { standards: "performed", spec: "unavailable" },
-    findings: [
-      {
-        axis: "standards",
-        severity: "blocking",
-        title: "Zero refund accepted",
-        detail: "A zero amount reaches the payment provider.",
-        location: { path: "src/payments.py", line: 42 },
-        source: "AGENTS.md: validate money at the boundary",
-      },
-      {
-        axis: "standards",
-        severity: "note",
-        title: "Validation moved out of the shared helper",
-        detail: "The old helper validated every money input; this file no longer calls it.",
-        location: { path: "src/payments.py", line: 12 },
-      },
-    ],
-    limitations: ["Static inspection only: no project checks were run."],
-    sessions: ["ses_1"],
-    inspection: { files: ["src/payments.py", "AGENTS.md"], gaps: [] },
-    ruleChanges: [],
-  };
-}
-
-interface Completion {
-  /** Report to store, or a function of the task id. */
-  report?: (taskId: string) => unknown;
-  /** Who claims, stores and completes; the reviewer by default. */
-  as?: Board;
-  /** Who made the task; the bridge producer by default. */
-  producer?: Board;
-  channel?: string;
-  labels?: Record<string, string>;
-  /** Changes the completion result after it was formed. */
-  result?: (result: Record<string, unknown>) => Record<string, unknown>;
-}
+type Completion = Partial<CompletionOptions>;
 
 /** A review task the bridge admitted, reviewed and completed with an accepted report on Board. */
-async function completedReview(options: Completion = {}): Promise<string> {
-  const worker = options.as ?? reviewer;
-  const { task } = await (options.producer ?? bridge).tasks.create(options.channel ?? CHANNEL, {
-    text: formatReviewTaskText(reviewRequest()),
-    labels: {
-      kind: "review",
-      repository: WEB.fullName,
-      pr: "12",
-      head: HEAD,
-      trigger: "automatic",
-      ...options.labels,
-    },
-    noSync: true,
-  });
-  const claim = await worker.tasks.claim(task.id, { lease: 300 });
-  const report = (options.report ?? failingReport)(task.id) as ReviewReport;
-  const bytes = new TextEncoder().encode(`${JSON.stringify(report, null, 2)}\n`);
-  const file = await worker.upload({
-    data: bytes,
-    name: "review-report.json",
-    type: "application/json",
-  });
-  const reply = await worker.reply(task.id, {
-    text: "Review report (summary)",
-    attachments: [file],
-    noSync: true,
-  });
-  const result = {
-    schema: REVIEW_RESULT_SCHEMA,
-    attemptId: report.binding?.attemptId ?? "review-x",
-    verdict: report.verdict ?? "FAIL",
-    report: {
-      message: reply.id,
-      attachment: file.id,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-    },
-  };
-  await claim.complete(
-    options.result
-      ? JSON.stringify(options.result(result))
-      : formatReviewResult(result as Parameters<typeof formatReviewResult>[0]),
-  );
-  return task.id;
+function completedReview(options: Completion = {}): Promise<string> {
+  return completed({ producer: bridge, as: reviewer, ...options });
 }
 
 /** The task's publication records, waiting until one with a final status is there. */
