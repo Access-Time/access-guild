@@ -1,5 +1,6 @@
 import { type Board, board } from "@vercel/board";
 import type { ReviewTaskBoard } from "./admission.ts";
+import type { RepositoryAccessBoard } from "./repository-access.ts";
 
 /** Default producer profile: the bridge deployment writes review tasks as `<project principal>+github-bridge`. */
 const DEFAULT_PRODUCER_PROFILE = "github-bridge";
@@ -28,4 +29,10 @@ export const reviewTasks: ReviewTaskBoard = {
     list: (query) => producerBoard().tasks.list(query),
     cancel: (id, reason) => producerBoard().tasks.cancel(id, reason),
   },
+};
+
+/** The same producer handle, reading only: its identity and a review task's thread root. */
+export const reviewTaskReader: RepositoryAccessBoard = {
+  me: () => producerBoard().me(),
+  thread: (id, range) => producerBoard().thread(id, range),
 };

@@ -6,6 +6,7 @@ import { issueCommentEvent, pullRequestEvent, sign } from "./test-support/delive
 import {
   BRIDGE_PRINCIPAL,
   CRON_SECRET,
+  REVIEWER_ACCESS_KEY,
   type Rehearsal,
   startRehearsal,
 } from "./test-support/rehearsal.ts";
@@ -21,6 +22,11 @@ const PR = {
 };
 
 let rehearsal: Rehearsal;
+
+interface Grant {
+  token: string;
+  permissions: Record<string, string>;
+}
 
 beforeAll(async () => {
   rehearsal = await startRehearsal();
@@ -202,5 +208,48 @@ describe("built bridge function", () => {
     expect(await response.json()).toMatchObject({
       reason: "bridge misconfigured: GITHUB_APP_ID is not set",
     });
+  });
+
+  it("builds repository access as its own function that grants only for a claimed review task", async () => {
+    const config = readFileSync(
+      join(rehearsal.repositoryAccessFunctionDir, ".vc-config.json"),
+      "utf8",
+    );
+    expect(JSON.parse(config)).toMatchObject({ runtime: "nodejs24.x", maxDuration: 15 });
+
+    rehearsal.github.install(77, [PR.repositoryId], {
+      metadata: "read",
+      pull_requests: "read",
+      contents: "read",
+    });
+    const fixture = { ...PR, number: 31, headSha: "4".repeat(40) };
+    rehearsal.github.addPullRequest(fixture);
+    const opened = JSON.stringify(pullRequestEvent(fixture));
+    const admitted = await post(opened, {
+      "x-hub-signature-256": sign(opened),
+      "x-github-delivery": "deploy-access-1",
+    });
+    const { taskId } = (await admitted.json()) as { taskId: string };
+    const ask = (authorization: string) =>
+      fetch(rehearsal.repositoryAccessUrl, {
+        method: "POST",
+        headers: { authorization, "content-type": "application/json" },
+        body: JSON.stringify({ taskId }),
+      });
+
+    expect((await ask("Bearer guessed-reviewer-key-0123456789abcdef")).status).toBe(401);
+    expect((await ask(`Bearer ${REVIEWER_ACCESS_KEY}`)).status).toBe(409);
+
+    await rehearsal.team.tasks.claim(taskId, { lease: 300 });
+    const granted = await ask(`Bearer ${REVIEWER_ACCESS_KEY}`);
+    expect(granted.status).toBe(200);
+    expect(granted.headers.get("cache-control")).toBe("no-store");
+    const grant = (await granted.json()) as Grant;
+    expect(grant.permissions).toEqual({
+      contents: "read",
+      metadata: "read",
+      pull_requests: "read",
+    });
+    expect(rehearsal.github.mintedTokens).toContain(grant.token);
   });
 });

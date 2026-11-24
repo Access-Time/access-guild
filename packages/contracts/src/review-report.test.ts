@@ -34,6 +34,15 @@ const report: ReviewReport = {
   ],
   limitations: ["Static inspection only: no project checks were run."],
   sessions: ["ses_1"],
+  inspection: { files: ["src/payments.py", "AGENTS.md"], gaps: [] },
+  ruleChanges: [],
+  externalEvidence: [
+    {
+      kind: "ci",
+      source: "GitHub check runs for the head commit",
+      summary: "2 check runs: build success, lint failure",
+    },
+  ],
 };
 
 describe("review report accepted on a review task", () => {
@@ -81,6 +90,89 @@ describe("review report accepted on a review task", () => {
     expect(() =>
       parseReviewReport({ ...report, verdict: "INCOMPLETE", findings: [], limitations: [] }),
     ).toThrow(/INCOMPLETE/);
+  });
+
+  it("rejects a finding at a file the review never inspected", () => {
+    expect(() =>
+      parseReviewReport({
+        ...report,
+        findings: [{ ...report.findings[0], location: { path: "src/invented.py", line: 3 } }],
+      }),
+    ).toThrow(/inspected/);
+  });
+
+  it("rejects a finding whose line range ends before it starts", () => {
+    expect(() =>
+      parseReviewReport({
+        ...report,
+        findings: [
+          { ...report.findings[0], location: { path: "src/payments.py", line: 9, endLine: 4 } },
+        ],
+      }),
+    ).toThrow(/endLine/);
+  });
+
+  it("rejects a performed standards review that does not say what it inspected", () => {
+    const { inspection: _, ...uninspected } = report;
+    expect(() => parseReviewReport(uninspected)).toThrow(/inspection/);
+  });
+
+  it("rejects a PASS verdict while required material went unread", () => {
+    expect(() =>
+      parseReviewReport({
+        ...report,
+        verdict: "PASS",
+        findings: [],
+        inspection: {
+          files: ["AGENTS.md"],
+          gaps: [{ path: "src/payments.py", reason: "truncated" }],
+        },
+      }),
+    ).toThrow(/PASS/);
+  });
+
+  it("keeps a weakening rule change visible as its own assessment", () => {
+    const assessed = parseReviewReport({
+      ...report,
+      ruleChanges: [
+        {
+          path: "CODING_STANDARDS.md",
+          change: "modified",
+          assessment: "weakens",
+          detail: "Drops the integer-cents rule the change itself breaks.",
+        },
+      ],
+    });
+    expect(assessed.ruleChanges?.[0]?.assessment).toBe("weakens");
+    expect(() =>
+      parseReviewReport({
+        ...report,
+        ruleChanges: [{ path: "AGENTS.md", change: "modified", assessment: "fine", detail: "x" }],
+      }),
+    ).toThrow();
+  });
+
+  it("accepts only CI as external evidence, never checks the reviewer claims to have run", () => {
+    expect(() =>
+      parseReviewReport({
+        ...report,
+        externalEvidence: [{ kind: "tests-run", source: "reviewer", summary: "all green" }],
+      }),
+    ).toThrow();
+  });
+
+  it("still reads an earlier report that predates inspection records", () => {
+    const placeholder = {
+      ...report,
+      verdict: "INCOMPLETE",
+      findings: [],
+      coverage: { standards: "not-performed", spec: "not-performed" },
+      limitations: ["Code was not inspected."],
+    } as Record<string, unknown>;
+    delete placeholder.inspection;
+    delete placeholder.ruleChanges;
+    delete placeholder.externalEvidence;
+    expect(parseReviewReport(placeholder).verdict).toBe("INCOMPLETE");
   });
 
   it("rejects a report bound to a short or missing snapshot", () => {

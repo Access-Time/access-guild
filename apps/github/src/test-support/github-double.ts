@@ -49,8 +49,15 @@ export interface GitHubDouble {
   appId: string;
   privateKey: string;
   calls: RecordedCall[];
-  /** Grants an installation access to repositories, as selecting them in the App's settings does. */
-  install(installationId: number, repositoryIds: number[]): void;
+  /**
+   * Grants an installation access to repositories, as selecting them in the App's settings does,
+   * with the App permissions the installation accepted (by default what admission needs).
+   */
+  install(
+    installationId: number,
+    repositoryIds: number[],
+    permissions?: Record<string, "read" | "write">,
+  ): void;
   /** Removes an installation, as uninstalling the App or revoking it does. */
   uninstall(installationId: number): void;
   addPullRequest(pr: PullRequestFixture): void;
@@ -80,6 +87,7 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const appId = "424242";
   const installations = new Map<number, Set<number>>();
+  const installationPermissions = new Map<number, Record<string, "read" | "write">>();
   const pulls = new Map<string, PullRequestFixture>();
   const repositoryIds = new Map<string, number>();
   const roles = new Map<string, RepositoryRole>();
@@ -98,8 +106,12 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     rateLimited: false,
     fault: null,
     afterPullRequestRead: null,
-    install(installationId, repositoryIds) {
+    install(installationId, repositoryIds, permissions) {
       installations.set(installationId, new Set(repositoryIds));
+      installationPermissions.set(
+        installationId,
+        permissions ?? { metadata: "read", pull_requests: "read", issues: "read" },
+      );
     },
     uninstall(installationId) {
       installations.delete(installationId);
@@ -212,6 +224,18 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       if (requested.some((id) => !granted.has(id))) {
         return send(res, 422, { message: "There is at least one repository that does not exist" });
       }
+      // GitHub refuses a token asking for more than the installation accepted.
+      const accepted = installationPermissions.get(installationId) ?? {};
+      const asked = (body?.permissions ?? {}) as Record<string, string>;
+      if (
+        Object.entries(asked).some(
+          ([name, level]) => !accepted[name] || (level === "write" && accepted[name] !== "write"),
+        )
+      ) {
+        return send(res, 422, {
+          message: "The permissions requested are not granted to this installation.",
+        });
+      }
       const token = `ghs_${randomBytes(18).toString("hex")}`;
       tokens.set(token, { installationId, repositoryIds: new Set(requested) });
       mintedTokens.push(token);
@@ -252,6 +276,7 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
         id: installation[0],
         account: { login: owner },
         repository_selection: "selected",
+        permissions: installationPermissions.get(installation[0]) ?? {},
       });
     }
 

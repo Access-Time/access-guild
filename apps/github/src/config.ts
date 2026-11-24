@@ -13,7 +13,7 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
 /**
  * The bridge's settings from its Vercel project environment, read per delivery. Secrets
  * (`GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_PRIVATE_KEY`,
- * `CRON_SECRET`) live only there; errors name the setting,
+ * `CRON_SECRET`, `REVIEWER_ACCESS_KEY`) live only there; errors name the setting,
  * never its value.
  */
 export function configFromEnvironment(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
@@ -41,5 +41,6 @@ export function configFromEnvironment(env: NodeJS.ProcessEnv = process.env): Bri
     automationAllowlist,
     // Compared exactly as Vercel sends it to scheduled runs; checked where it is used.
     ...(env.CRON_SECRET ? { reconciliationSecret: env.CRON_SECRET } : {}),
+    ...(env.REVIEWER_ACCESS_KEY ? { reviewerAccessKey: env.REVIEWER_ACCESS_KEY } : {}),
   };
 }

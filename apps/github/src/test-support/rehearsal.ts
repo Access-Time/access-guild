@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
-import { buildOutput, WEBHOOK_ROUTE } from "../../scripts/build.ts";
+import { buildOutput, REPOSITORY_ACCESS_ROUTE, WEBHOOK_ROUTE } from "../../scripts/build.ts";
 import { RECONCILE_ROUTE } from "../reconcile-schedule.ts";
 import { WEBHOOK_SECRET } from "./deliveries.ts";
 import { type GitHubDouble, startGitHubDouble } from "./github-double.ts";
@@ -14,6 +14,8 @@ import { type GitHubDouble, startGitHubDouble } from "./github-double.ts";
 export const BRIDGE_PRINCIPAL = "vercel:project:prj_bridge:production";
 /** The bridge project's `CRON_SECRET` in the rehearsal, as Vercel would send it to the cron. */
 export const CRON_SECRET = "cron-secret-for-rehearsal-0123456789";
+/** The bridge project's `REVIEWER_ACCESS_KEY` in the rehearsal. */
+export const REVIEWER_ACCESS_KEY = "reviewer-access-key-for-rehearsal-0123456789";
 const BOARD_TOKEN = "board-token-for-tests";
 
 /**
@@ -27,6 +29,9 @@ export interface Rehearsal {
   webhookUrl: string;
   /** Deployed-shape reconciliation URL of the built function. */
   reconcileUrl: string;
+  /** Deployed-shape URL of the built repository-access function. */
+  repositoryAccessUrl: string;
+  repositoryAccessFunctionDir: string;
   /** The Build Output API tree, including the `crons` the deployment would register. */
   outputDir: string;
   functionDir: string;
@@ -49,6 +54,7 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
   const output = await buildOutput(mkdtempSync(join(tmpdir(), "bridge-output-")));
   const functionDir = join(output, "functions", `${WEBHOOK_ROUTE}.func`);
   const reconcileFunctionDir = join(output, "functions", `${RECONCILE_ROUTE}.func`);
+  const repositoryAccessFunctionDir = join(output, "functions", `${REPOSITORY_ACCESS_ROUTE}.func`);
   const github = await startGitHubDouble();
 
   let team: Board | undefined;
@@ -90,21 +96,26 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
     GITHUB_API_URL: github.url,
     BOARD_REVIEW_CHANNEL: channel,
     CRON_SECRET,
+    REVIEWER_ACCESS_KEY,
     BOARD_URL: boardUrl,
     BOARD_TOKEN,
   });
   // Each route served by its own built function, as Vercel routes the deployment.
   const webhook = await import(pathToFileURL(join(functionDir, "index.mjs")).href);
   const reconcile = await import(pathToFileURL(join(reconcileFunctionDir, "index.mjs")).href);
-  const [bridgeServer, bridgeOrigin] = await listen((req, res) =>
-    (req.url ?? "").startsWith(`/${RECONCILE_ROUTE}`)
-      ? reconcile.default(req, res)
-      : webhook.default(req, res),
-  );
+  const access = await import(pathToFileURL(join(repositoryAccessFunctionDir, "index.mjs")).href);
+  const [bridgeServer, bridgeOrigin] = await listen((req, res) => {
+    const url = req.url ?? "";
+    if (url.startsWith(`/${RECONCILE_ROUTE}`)) return reconcile.default(req, res);
+    if (url.startsWith(`/${REPOSITORY_ACCESS_ROUTE}`)) return access.default(req, res);
+    return webhook.default(req, res);
+  });
 
   return {
     webhookUrl: `${bridgeOrigin}/${WEBHOOK_ROUTE}`,
     reconcileUrl: `${bridgeOrigin}/${RECONCILE_ROUTE}`,
+    repositoryAccessUrl: `${bridgeOrigin}/${REPOSITORY_ACCESS_ROUTE}`,
+    repositoryAccessFunctionDir,
     outputDir: output,
     functionDir,
     reconcileFunctionDir,

@@ -36,6 +36,53 @@ export const reviewFinding = z
   })
   .strict();
 
+const snapshotPath = text(500);
+
+/**
+ * What the review actually read of the snapshot, recorded by the reviewer's own tooling rather
+ * than claimed by the model. Required material it could not read in full is a gap.
+ */
+export const reviewInspection = z
+  .object({
+    /** Snapshot files whose content or diff the review received. */
+    files: z.array(snapshotPath).max(2000),
+    /** Required material (changed code, governing project rules) left unread or read in part. */
+    gaps: z
+      .array(
+        z
+          .object({
+            path: snapshotPath,
+            reason: z.enum(["unreadable", "truncated", "not-inspected"]),
+            detail: text(500).optional(),
+          })
+          .strict(),
+      )
+      .max(500),
+  })
+  .strict();
+
+/**
+ * A PR's change to a governing project rule (standards, agent guide, glossary, ADR). The review
+ * applies the target branch's rules and assesses the proposed change explicitly, so a PR cannot
+ * silently relax the criteria it is reviewed against.
+ */
+export const ruleChange = z
+  .object({
+    path: snapshotPath,
+    change: z.enum(["added", "modified", "deleted", "renamed"]),
+    assessment: z.enum(["clarifies", "strengthens", "weakens", "unclear"]),
+    detail: text(),
+  })
+  .strict();
+
+/**
+ * Evidence the reviewer read but did not produce, attributed to its source. Only existing CI
+ * results: the reviewer runs no project checks, so it cannot report any it ran.
+ */
+export const externalEvidence = z
+  .object({ kind: z.literal("ci"), source: text(500), summary: text() })
+  .strict();
+
 export const reviewReport = z
   .object({
     schema: z.literal(REVIEW_REPORT_SCHEMA),
@@ -74,6 +121,10 @@ export const reviewReport = z
     limitations: z.array(text(1000)).max(50),
     /** Eve sessions of the attempt, for tracing; local evidence, not authority. */
     sessions: z.array(text(128)).max(20),
+    /** Present on every performed review; absent only on reports that inspected no code. */
+    inspection: reviewInspection.optional(),
+    ruleChanges: z.array(ruleChange).max(100).optional(),
+    externalEvidence: z.array(externalEvidence).max(20).optional(),
   })
   .strict()
   .superRefine((report, ctx) => {
@@ -88,6 +139,22 @@ export const reviewReport = z
     if (report.verdict === "INCOMPLETE" && report.limitations.length === 0) {
       issue("an INCOMPLETE verdict must state what could not be inspected");
     }
+    if (report.coverage.standards === "performed" && !report.inspection) {
+      issue("a performed standards review must record its inspection");
+    }
+    if (report.verdict === "PASS" && (report.inspection?.gaps.length ?? 0) > 0) {
+      issue("a PASS verdict cannot leave required material unread (inspection gaps)");
+    }
+    const inspected = new Set(report.inspection?.files ?? []);
+    for (const { location } of report.findings) {
+      if (!location) continue;
+      if (!inspected.has(location.path)) {
+        issue(`finding location ${location.path} is not a file the review inspected`);
+      }
+      if (location.endLine !== undefined && location.endLine < (location.line ?? 1)) {
+        issue(`finding location ${location.path}: endLine before line`);
+      }
+    }
     for (const axis of ["standards", "spec"] as const) {
       if (
         report.coverage[axis] !== "performed" &&
@@ -100,6 +167,8 @@ export const reviewReport = z
 
 export type ReviewReport = z.infer<typeof reviewReport>;
 export type ReviewFinding = z.infer<typeof reviewFinding>;
+export type ReviewInspection = z.infer<typeof reviewInspection>;
+export type RuleChange = z.infer<typeof ruleChange>;
 
 /** Validates a report at the exchange; throws with the contract's reasons. */
 export function parseReviewReport(value: unknown): ReviewReport {
