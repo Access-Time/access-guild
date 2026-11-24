@@ -58,12 +58,17 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  session event stream (needs the running reviewer).
   prune          Apply the configured local diagnostic retention now.
                  sessions, inspect and prune work while the reviewer is stopped.
-  verify [--restart] [--provider-failure] [--retention] [--review] [--evidence DIR]
+  verify [--restart] [--provider-failure] [--retention] [--review [--review-set all|general|spec]]
+         [--evidence DIR]
                  Real acceptance: rejected credentials, authenticated Eve turn
                  through the proxy, diagnostic evidence, hardening and secret checks.
                  --review: real-model general review of synthetic fixture PRs (known
                  defects found, unreadable code INCOMPLETE, fresh attempts), the resolved
-                 and offered tool inventory, and denied capabilities.
+                 and offered tool inventory, and denied capabilities; then Spec review
+                 evaluations against a broad two-phase spec (Standards PASS/Spec FAIL and
+                 the reverse, narrow scope with notes only, unusable sources, a truncated
+                 spec), each with contract checks and a semantic evaluation recorded apart.
+                 --review-set general|spec runs only one of the two groups.
   bridge-verify --url URL --repo OWNER/NAME --pr N --webhook-secret-file PATH
                 --producer PRINCIPAL [--channel NAME] [--board-name NAME] [--team SLUG]
                 [--wait SECONDS] [--draft-pr N] [--fork-pr N] [--disallowed-repo OWNER/NAME]
@@ -238,6 +243,7 @@ async function main(argv: string[]): Promise<number> {
       "provider-failure": { type: "boolean", default: false },
       retention: { type: "boolean", default: false },
       review: { type: "boolean", default: false },
+      "review-set": { type: "string" },
       "retention-days": { type: "string" },
       attempt: { type: "string" },
       json: { type: "boolean", default: false },
@@ -420,16 +426,23 @@ async function main(argv: string[]): Promise<number> {
       }
       return 0;
     }
-    case "verify":
+    case "verify": {
+      const reviewSet = values["review-set"] ?? "all";
+      if (!["all", "general", "spec"].includes(reviewSet)) {
+        console.error("--review-set is all, general or spec");
+        return 2;
+      }
       return (await verify(ctx, settings(), {
         restart: values.restart,
         providerFailure: values["provider-failure"],
         retention: values.retention,
         review: values.review,
+        reviewSet: reviewSet as "all" | "general" | "spec",
         evidenceDir: values.evidence ? resolve(values.evidence) : undefined,
       }))
         ? 0
         : 1;
+    }
     case "bridge-verify": {
       const need = (name: "url" | "repo" | "pr" | "webhook-secret-file" | "producer") => {
         const value = values[name];

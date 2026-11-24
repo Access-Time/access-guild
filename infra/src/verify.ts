@@ -25,10 +25,13 @@ import {
   capabilitiesInInfo,
   defectFixture,
   judgeDefectReview,
+  judgeSpecReview,
   judgeUnreadableReview,
   PROBE_DENIED_PATHS,
   PROBE_MESSAGE,
   type ReviewFixture,
+  type SpecFixture,
+  specFixtures,
   unreadableFixture,
 } from "./review-acceptance.ts";
 import { scanForSecrets } from "./secret-scan.ts";
@@ -48,6 +51,7 @@ const REVIEW_TOOLS = [
   "list_snapshot_directory",
   "read_ci_evidence",
   "read_diff",
+  "read_requirement_source",
   "read_snapshot_file",
   "search_snapshot",
 ];
@@ -67,12 +71,19 @@ export interface VerifyOptions {
   retention: boolean;
   /** Real-model general review of synthetic fixtures, tool inventory and denied capabilities. */
   review: boolean;
+  /** Which real-model review evaluations `review` runs: all, the general review's or the Spec review's. */
+  reviewSet?: "all" | "general" | "spec";
   evidenceDir: string | undefined;
 }
 
 interface Check {
   name: string;
   status: "PASS" | "FAIL";
+  /**
+   * For review evaluations: `contract` checks what the reviewer's code and the shared contract
+   * guarantee; `semantic` evaluates the real model's judgement. Recorded apart, never merged.
+   */
+  kind?: "contract" | "semantic";
   detail?: unknown;
 }
 
@@ -186,8 +197,8 @@ export class Acceptance {
     return `http://127.0.0.1:${this.settings.REVIEWER_PORT}`;
   }
 
-  private record(name: string, pass: boolean, detail?: unknown): boolean {
-    const check: Check = { name, status: pass ? "PASS" : "FAIL" };
+  private record(name: string, pass: boolean, detail?: unknown, kind?: Check["kind"]): boolean {
+    const check: Check = { name, status: pass ? "PASS" : "FAIL", ...(kind ? { kind } : {}) };
     if (detail !== undefined) check.detail = detail;
     this.checks.push(check);
     console.log(
@@ -450,7 +461,7 @@ export class Acceptance {
 
   /** Runs a fixture through the real general review inside the reviewer container. */
   private fixtureReview(
-    fixture: ReviewFixture,
+    fixture: ReviewFixture | SpecFixture,
     attemptId: string,
     prepareOnly = false,
   ): FixtureReview & { prepared?: unknown } {
@@ -460,6 +471,9 @@ export class Acceptance {
       repository: fixture.repository,
       pullRequest: fixture.pullRequest,
       prepareOnly,
+      ...("requirements" in fixture
+        ? { requirements: fixture.requirements, github: fixture.github }
+        : {}),
     };
     const output = execInReviewer<{
       report?: unknown;
@@ -640,6 +654,70 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
       this.secrets,
     );
     this.record("review reports and probe session carry no runtime secrets", leaked.length === 0, {
+      found: leaked,
+    });
+    return turns;
+  }
+
+  /**
+   * Real-model Spec review evaluations: fixture PRs against a broad two-phase spec that pass one
+   * axis and fail the other, keep to a narrow scope with only judgment-call notes, link only
+   * unusable sources, or link a spec longer than the reviewer reads. Each records its contract
+   * checks and its semantic evaluation as separate checks.
+   */
+  async specEvaluations(model: string): Promise<Turn[]> {
+    const turns: Turn[] = [];
+    for (const fixture of specFixtures()) {
+      const review = this.fixtureReview(fixture, this.nextAttempt());
+      const judged = judgeSpecReview(fixture, review.report, review.sessions);
+      const about = {
+        attempt: review.attemptId,
+        ...(review.error ? { error: review.error } : {}),
+      };
+      this.record(
+        `spec evaluation ${fixture.expectation}: contract checks`,
+        judged.contract.pass,
+        { ...about, checks: judged.contract.checks },
+        "contract",
+      );
+      this.record(
+        `spec evaluation ${fixture.expectation}: semantic evaluation (real model)`,
+        judged.semantic.pass,
+        { ...about, checks: judged.semantic.checks, ...judged.detail },
+        "semantic",
+      );
+      for (const sessionId of review.sessions) {
+        this.offeredOnlyReviewTools(
+          `spec evaluation ${fixture.expectation}: session ${sessionId} offered only the review tools and Eve's structured-result reply`,
+          sessionId,
+          true,
+        );
+      }
+      if (fixture.expectation === "standards-pass-spec-fail") {
+        for (const sessionId of review.sessions) {
+          const turn = await this.operator.readTurn(sessionId);
+          turn.attempt = review.attemptId;
+          turns.push(turn);
+        }
+        this.record(
+          "spec review sessions ran through the proxy model",
+          turns.length > 0 &&
+            turns.every(
+              (turn) =>
+                turn.modelIds.length > 0 &&
+                turn.modelIds.every((id) => id === `local-proxy/${model}`),
+            ),
+          { sessions: turns.map((turn) => turn.sessionId) },
+        );
+      }
+    }
+    const leaked = await scanForSecrets(
+      (async function* (reviews: FixtureReview[]) {
+        yield Buffer.from(JSON.stringify(reviews));
+      })(this.reviews),
+      this.secrets,
+    );
+    this.record("spec evaluation reports carry no runtime secrets", leaked.length === 0, {
       found: leaked,
     });
     return turns;
@@ -876,7 +954,12 @@ export async function verify(
     if (options.restart) turns.push(await acceptance.restartPreservesState(hello, model));
     if (options.providerFailure) turns.push(await acceptance.providerFailure(model));
     if (options.retention) await acceptance.retention(hello, model);
-    if (options.review) turns.push(...(await acceptance.reviewAnalysis(model)));
+    const set = options.reviewSet ?? "all";
+    if (options.review && set !== "spec") turns.push(...(await acceptance.reviewAnalysis(model)));
+    if (options.review && set !== "general") {
+      if (set === "spec") await acceptance.resolvedToolInventory();
+      turns.push(...(await acceptance.specEvaluations(model)));
+    }
   }
   await acceptance.logsHaveNoSecrets();
   acceptance.buildContextIsAllowlisted();
