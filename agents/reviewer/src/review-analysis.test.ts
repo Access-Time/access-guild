@@ -5,13 +5,13 @@ import type { ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eveSessions } from "./eve-session.ts";
-import { reviewAnalysis } from "./review-analysis.ts";
 import { RepositoryAccessUnconfigured } from "./repository-access.ts";
 import {
   RepositoryAccessRefused,
   type RepositorySource,
   repositoryWorkspace,
 } from "./repository-workspace.ts";
+import { reviewAnalysis } from "./review-analysis.ts";
 import {
   AttemptStopped,
   ReviewAnalysisError,

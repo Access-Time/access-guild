@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { RequirementReference, ReviewRequest } from "@access-guild/contracts";
 import type { RequirementSource } from "@access-guild/contracts/review-report";
+import { attemptRecords } from "./attempt-records.ts";
 import { type PublicPageFetch, SourceUnavailable } from "./public-page.ts";
 import type { GitHubReader } from "./repository-workspace.ts";
 
@@ -305,25 +304,5 @@ export async function retrieveRequirements(input: RetrieveInput): Promise<Retrie
 
 /** An attempt's retrieved requirements, kept beside its snapshot so a resumed attempt reads the same versions. */
 export function requirementStore(root: string) {
-  const dir = join(root, "attempts");
-  const file = (attemptId: string) => join(dir, `${attemptId}.requirements.json`);
-  const valid = (attemptId: string | null | undefined): attemptId is string =>
-    Boolean(attemptId && /^[A-Za-z0-9._:-]{1,128}$/.test(attemptId));
-  return {
-    async save(attemptId: string, retrieved: RetrievedRequirements): Promise<void> {
-      if (!valid(attemptId)) throw new Error("invalid attempt id");
-      await mkdir(dir, { recursive: true });
-      const temporary = `${file(attemptId)}.${process.pid}.tmp`;
-      await writeFile(temporary, JSON.stringify(retrieved), { mode: 0o600 });
-      await rename(temporary, file(attemptId));
-    },
-    async load(attemptId: string | null | undefined): Promise<RetrievedRequirements | null> {
-      if (!valid(attemptId)) return null;
-      try {
-        return JSON.parse(await readFile(file(attemptId), "utf8")) as RetrievedRequirements;
-      } catch {
-        return null;
-      }
-    },
-  };
+  return attemptRecords<RetrievedRequirements>(root, ".requirements.json");
 }

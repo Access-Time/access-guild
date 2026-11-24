@@ -8,13 +8,13 @@ import {
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { eveSessions } from "./eve-session.ts";
-import { reviewAnalysis } from "./review-analysis.ts";
 import { SourceUnavailable } from "./public-page.ts";
 import {
   type GitHubReader,
   type RepositorySource,
   repositoryWorkspace,
 } from "./repository-workspace.ts";
+import { reviewAnalysis } from "./review-analysis.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
 
 /**

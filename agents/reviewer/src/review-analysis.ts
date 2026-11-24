@@ -1,5 +1,3 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { ReviewRequest } from "@access-guild/contracts";
 import {
   REVIEW_REPORT_SCHEMA,
@@ -10,6 +8,7 @@ import {
   reviewReport,
 } from "@access-guild/contracts/review-report";
 import { z } from "zod";
+import { attemptRecords } from "./attempt-records.ts";
 import {
   type EveCall,
   EveConfigError,
@@ -133,24 +132,8 @@ type Pass = "standards" | "spec" | "synthesis";
 const SCHEMA_NOT_FULFILLED = "OUTPUT_SCHEMA_NOT_FULFILLED";
 
 /** Which Eve session served which pass of an attempt, so a resumed attempt reattaches each one. */
-function passRecord(root: string) {
-  const file = (attemptId: string) => join(root, "attempts", `${attemptId}.passes.json`);
-  return {
-    async load(attemptId: string): Promise<Partial<Record<Pass, string>> | null> {
-      try {
-        return JSON.parse(await readFile(file(attemptId), "utf8"));
-      } catch {
-        return null;
-      }
-    },
-    async save(attemptId: string, passes: Partial<Record<Pass, string>>): Promise<void> {
-      await mkdir(join(root, "attempts"), { recursive: true });
-      const temporary = `${file(attemptId)}.${process.pid}.tmp`;
-      await writeFile(temporary, JSON.stringify(passes), { mode: 0o600 });
-      await rename(temporary, file(attemptId));
-    },
-  };
-}
+const passRecord = (root: string) =>
+  attemptRecords<Partial<Record<Pass, string>>>(root, ".passes.json");
 
 /**
  * Review analysis behind the worker's seam. It prepares the attempt's pinned snapshot, retrieves

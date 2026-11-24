@@ -1,5 +1,6 @@
 import { mkdir, readFile as readText, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { attemptRecords } from "./attempt-records.ts";
 import { requirementStore } from "./requirement-sources.ts";
 import {
   changedFiles,
@@ -31,7 +32,6 @@ export const REVIEW_TOOL_NAMES = [
 export type ReviewToolName = (typeof REVIEW_TOOL_NAMES)[number];
 
 /** Same shape as the Board attempt ids the worker makes. */
-const ATTEMPT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 /**
  * What a read covered, recorded in the tool's own output (which the model cannot forge): a diff by
@@ -49,24 +49,10 @@ export interface InspectionRecord {
 
 /** Snapshot bindings by attempt, written by trusted code before the attempt's session starts. */
 export function snapshotStore(root: string) {
-  const dir = join(root, "attempts");
-  const file = (attemptId: string) => join(dir, `${attemptId}.json`);
+  const records = attemptRecords<ReviewSnapshot>(root, ".json");
   return {
-    async save(snapshot: ReviewSnapshot): Promise<void> {
-      if (!ATTEMPT_ID.test(snapshot.attemptId)) throw new Error("invalid attempt id");
-      await mkdir(dir, { recursive: true });
-      const temporary = `${file(snapshot.attemptId)}.${process.pid}.tmp`;
-      await writeFile(temporary, JSON.stringify(snapshot), { mode: 0o600 });
-      await rename(temporary, file(snapshot.attemptId));
-    },
-    async load(attemptId: string | null | undefined): Promise<ReviewSnapshot | null> {
-      if (!attemptId || !ATTEMPT_ID.test(attemptId)) return null;
-      try {
-        return JSON.parse(await readText(file(attemptId), "utf8")) as ReviewSnapshot;
-      } catch {
-        return null;
-      }
-    },
+    save: (snapshot: ReviewSnapshot) => records.save(snapshot.attemptId, snapshot),
+    load: (attemptId: string | null | undefined) => records.load(attemptId),
   };
 }
 
