@@ -5,7 +5,10 @@ RUN npm install -g pnpm@10.34.1 --no-audit --no-fund
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY agents/reviewer/package.json agents/reviewer/
-RUN pnpm install --frozen-lockfile --prod --filter @access-guild/reviewer
+# Shared exchange contracts (review request and report), a workspace dependency.
+COPY packages/contracts/package.json packages/contracts/
+RUN pnpm install --frozen-lockfile --prod --filter "@access-guild/reviewer..."
+COPY packages/contracts/src packages/contracts/src
 COPY agents/reviewer/agent agents/reviewer/agent
 COPY agents/reviewer/src agents/reviewer/src
 WORKDIR /app/agents/reviewer
@@ -25,10 +28,11 @@ RUN case "$REVIEWER_UID:$REVIEWER_GID" in \
   esac \
   && if [ "$REVIEWER_GID" != 1000 ]; then groupmod -o -g "$REVIEWER_GID" node; fi \
   && if [ "$REVIEWER_UID" != 1000 ]; then usermod -o -u "$REVIEWER_UID" -g "$REVIEWER_GID" node; fi
-# Mount points for the persistent volumes: Eve workflow storage and diagnostic evidence.
+# Mount points for the persistent volumes: Eve workflow storage, diagnostic evidence and the
+# Board event-feed cursor.
 RUN pnpm build \
-  && mkdir -p .eve/.workflow-data /var/lib/reviewer/evidence \
-  && chown node:node .eve/.workflow-data /var/lib/reviewer/evidence
+  && mkdir -p .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/board \
+  && chown node:node .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/board
 USER node
 ENV NODE_ENV=production PORT=3000 WORKFLOW_LOCAL_BASE_URL=http://127.0.0.1:3000 \
   EVIDENCE_DIR=/var/lib/reviewer/evidence

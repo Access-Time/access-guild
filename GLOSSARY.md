@@ -23,11 +23,20 @@ A score from 1 to 5 expressing confidence that the reviewed changes are correct,
 A request on the task board to review a fixed PR snapshot. Completion means the review was performed and its validated report accepted on Board, including when its code verdict is FAIL. GitHub delivery is tracked separately.
 _Avoid_: Review job
 
+**Review report**:
+The validated, platform-neutral result of a review attempt, bound to its task, attempt and PR snapshot: verdict, confidence, explanation, Standards/Spec coverage, findings and limitations. It is accepted only when the reviewer completes the task under a valid claim with a result naming it; a stored report without that completion is not publication authority. A later valid owner may accept a report an interrupted owner stored, recording that provenance, only when it was stored before that owner's lease ended, that owner's claim confirmed it still held the task after storing it, and it is bound to the task's own snapshot.
+_Avoid_: Review comment
+
 **Review attempt**:
-One execution of a review task under a valid claim, linked to its review sessions and evidence. Recovery or an authorized manual re-review can require a fresh attempt even when the PR head has not changed.
+One execution of a review task under a valid claim, linked to its review sessions and evidence. An attempt interrupted by a crash, restart or lost lease is resumed, not repeated, when a new valid claim of the same task finds its recorded Eve session for the same snapshot still available; otherwise recovery, or an authorized manual re-review, starts a fresh attempt with fresh context even when the PR head has not changed.
+
+**Execution budget**:
+The bounds on performing one review task: the review deadline (20 minutes by default) and two transient retries, each in a fresh attempt. It runs from the first attempt and spans every attempt and reviewer process since the task was last settled unfinished, as recorded on the task, so recovery continues it rather than resetting it. A spent budget fails the task as an incomplete review; a person reopening or unblocking the task starts a new one.
+_Avoid_: Job timeout
 
 **Incomplete review**:
 A review whose code or required context could not be sufficiently inspected to reach a verdict. An unavailable optional specification alone does not make a general review incomplete.
+INCOMPLETE appears in two places with different task outcomes. As a review report's verdict, the review was performed and its report states what could not be inspected: the task completes with that report accepted, like PASS or FAIL. As the marker of the evidence a spent execution budget leaves (`review-incomplete`), execution never produced an accepted report: the task fails and no report is accepted.
 
 **Task board**:
 Vercel Board, the factory's shared authority for tasks, claims, dependencies, and work discussions. Agents claim their own work from it.

@@ -35,6 +35,36 @@ pnpm factory verify
 
 `verify` also checks that the running reviewer image was built for the model selected in `.env`. Other commands: `pnpm factory status` (service state, health and the model the running reviewer was built with), `pnpm factory down` (stops services; never removes volumes or credentials). Never run `docker compose down -v` or remove the proxy auth volume: it holds provider logins.
 
+### Work review tasks from Board
+
+The reviewer claims review tasks from the team's hosted Board itself (see [architecture](docs/architecture.md#board-task-execution)). Without Board settings its worker stays off and the reviewer only serves operators. To turn it on, give it the review channel, the trusted producer and a Board credential, then restart it:
+
+```sh
+pnpm factory board-setup --team <team slug> --channel review \
+  --producer vercel:project:<bridge project id>:production \
+  --token-file <private file with a Vercel token for the team>
+pnpm factory up
+```
+
+The token is checked against Board (the command prints the actor the reviewer writes as, never the token), stored as `.state/reviewer/board-token` (0400) and read by the reviewer at each request. The principal it belongs to can do everything on the team board, so prefer a dedicated account's team-scoped token; `--vercel-login` instead of `--token-file` copies your own Vercel CLI login, which is convenient for acceptance but puts your whole account in the reviewer container. `--producer` is the bridge's production principal (or `<principal>+<profile>` to accept a single profile); a handle is refused. Rerun `board-setup` to rotate the credential.
+
+The reviewer then logs `[board-worker] Board identity <actor>` and works one trusted ready task at a time: it records the attempt on the task, runs a fresh Eve session, stores the report as `review-report.json` with a readable summary, and completes the task naming that report. Review analysis is a placeholder for now: every report is `INCOMPLETE` and says no code was inspected.
+
+Each task gets an execution budget: the review deadline (`REVIEW_DEADLINE_MINUTES` in `.env`, 20 minutes by default) and two transient retries, kept on the task so a restarted reviewer continues it. A task that cannot finish within it is failed with an INCOMPLETE evidence reply listing its attempts and Eve sessions; a question only a person can answer blocks it (`needs_input`). A provider login or configuration failure fails the task at once with its cause and stops the worker from claiming more work until you fix it (`pnpm factory login codex` or `bootstrap`) and restart the reviewer (`pnpm factory up`). Reopen a failed task or unblock a held one on Board to review it again with a new budget.
+
+#### Hosted Board acceptance
+
+`pnpm factory board-verify` proves the lifecycle on the hosted board with your Vercel login as producer and observer. It creates its own trusted task, so for the run point the reviewer at a profile of your own principal and a separate channel, then restore the bridge producer:
+
+```sh
+pnpm factory board-setup --team <team slug> --channel review-acceptance \
+  --producer <your principal>+acceptance-bridge --token-file <token file>   # or --vercel-login
+pnpm factory up
+pnpm factory board-verify [--idle 70] [--wait 240] [--evidence docs/evidence/eve-board-task-execution]
+```
+
+(`vb whoami --scope <team>` with `npx @vercel/board@0.54.0` shows your principal.) It checks that the reviewer, with only untrusted work on Board for `--idle` seconds (longer than its one-minute discovery period), starts no model session and leaves tasks by your principal without the trusted profile, by a misleading `github-bridge` profile and in another channel unclaimed; that a trusted task is claimed under a lease of at most five minutes, recorded, reviewed in one fresh Eve session after the claim and completed with a contract-valid report whose digest the completion names; and that a task canceled during its attempt is left canceled with nothing stored or completed by the reviewer. It then checks ownership and bounds across processes: it claims three new trusted tasks as the reviewer's own actor with the shortest lease Board grants, racing the reviewer, and records crashed attempts on them as a reviewer process would. Once those leases run out, the reviewer must take over a task with budget left and complete it as attempt 2 of the same budget, and fail the tasks whose retries or deadline are spent with INCOMPLETE evidence and no model session; the stale claim must then be refused (`claim_lost`) when it tries to complete or fail any of them. That part needs the reviewer to run as your own principal (`--vercel-login`, or a token of your account). It cancels its untrusted tasks afterwards; the settled ones stay. Evidence is scanned for secrets before it is written. Cross-principal trust against the deployed bridge is outside this run.
+
 ### What bootstrap creates
 
 | Item                             | Location                      | Notes                                                                        |
@@ -42,6 +72,7 @@ pnpm factory verify
 | Proxy config with client API key | `.state/proxy/config.yaml`    | mode 0400, directory 0700                                                    |
 | Reviewer proxy client key        | `.state/reviewer/proxy-key`   | same key; mounted as a Compose secret                                        |
 | Reviewer operator key            | `.state/reviewer/eve-key`     | bearer key for the reviewer API                                              |
+| Reviewer Board credential        | `.state/reviewer/board-token` | empty until `pnpm factory board-setup`; mounted as a Compose secret          |
 | Compose settings                 | `.env`                        | non-secret: state dir, auth volume, model, port, retention, reviewer uid/gid |
 | Provider auth volume             | Docker volume named in `.env` | external to Compose; reused, never deleted                                   |
 
@@ -55,11 +86,12 @@ The reviewer never runs as root: a uid or gid of 0 (or a zero-padded or non-nume
 
 #### Changing the reviewer uid on an existing host
 
-Docker copies the image's ownership into the reviewer's named volumes only when they are first created. If bootstrap later records a different uid (for example, re-run as another Linux user), the existing Eve history and evidence stay owned by the old uid and the reviewer could not write them. `bootstrap` and `up` check both reviewer volumes read-only and stop, naming the volume. They never change ownership or delete anything. Either run bootstrap as the user who owns the volumes, or hand the contents to the new uid explicitly (this keeps the data):
+Docker copies the image's ownership into the reviewer's named volumes only when they are first created. If bootstrap later records a different uid (for example, re-run as another Linux user), the existing Eve history, evidence and Board event cursor stay owned by the old uid and the reviewer could not write them. `bootstrap` and `up` check the reviewer volumes read-only and stop, naming the volume. They never change ownership or delete anything. Either run bootstrap as the user who owns the volumes, or hand the contents to the new uid explicitly (this keeps the data):
 
 ```sh
 docker run --rm --volume=access-guild-factory_reviewer-data:/volume <reviewer base image> chown -R <uid>:<gid> /volume
 docker run --rm --volume=access-guild-factory_reviewer-evidence:/volume <reviewer base image> chown -R <uid>:<gid> /volume
+docker run --rm --volume=access-guild-factory_reviewer-board:/volume <reviewer base image> chown -R <uid>:<gid> /volume
 ```
 
 The error message prints these commands with the pinned base image and your ids. Never remove these volumes to get past the check.
@@ -76,6 +108,7 @@ The reviewer uses `gpt-6.1-sol` through the proxy's OpenAI-compatible route. Eve
 | ------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |
 | Eve session history       | volume `access-guild-factory_reviewer-data` (Eve local World) | Kept by Eve (`retention: "default"`); not pruned by the factory |
 | Local diagnostic evidence | volume `access-guild-factory_reviewer-evidence`               | Factory retention, default 30 days                              |
+| Board event-feed cursor   | volume `access-guild-factory_reviewer-board`                  | Overwritten as events are processed; a replay hint only         |
 | Provider logins           | external proxy auth volume                                    | Never touched by retention                                      |
 | Board tasks/results       | Vercel Board                                                  | Board's own policy; local retention never touches it            |
 

@@ -114,8 +114,8 @@ export function composeVolumeName(ctx: DockerContext, volume: string): string {
   return name;
 }
 
-/** Volumes the reviewer writes to as its own uid: Eve history and diagnostic evidence. */
-const REVIEWER_WRITABLE_VOLUMES = ["reviewer-data", "reviewer-evidence"];
+/** Volumes the reviewer writes to as its own uid: Eve history, diagnostic evidence, Board cursor. */
+const REVIEWER_WRITABLE_VOLUMES = ["reviewer-data", "reviewer-evidence", "reviewer-board"];
 
 /**
  * Preflight: existing reviewer volumes must be owned by the uid the reviewer runs as.

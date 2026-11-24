@@ -6,6 +6,7 @@ import {
   bootstrapState,
   type ComposeSettings,
   checkReviewerSecretAccess,
+  configureBoard,
   type HostUser,
   loadComposeSettings,
   readComposeSettings,
@@ -244,5 +245,62 @@ describe("running reviewer user", () => {
     expect(
       runningReviewerUserProblem(configured("4242", "4343"), { uid: 1000, gid: 1000 }),
     ).toMatch(/uid 1000.*configured 4242/);
+  });
+});
+
+describe("reviewer Board setup", () => {
+  const board = {
+    team: "access-time",
+    channel: "review",
+    producer: "vercel:project:prj_bridge:production",
+  };
+  const tokenFile = () => join(stateDir, "reviewer/board-token");
+
+  it("bootstraps an empty Board credential, leaving the Board worker off", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    expect(read(tokenFile())).toBe("");
+    expect(mode(tokenFile())).toBe(0o400);
+    expect(readComposeSettings(envFile).BOARD_REVIEW_CHANNEL).toBeUndefined();
+  });
+
+  it("stores the Board credential privately and the non-secret Board settings in .env", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    configureBoard({ envFile, ...board, boardName: "factory", token: "board-token-1\n" });
+
+    expect(read(tokenFile())).toBe("board-token-1\n");
+    expect(mode(tokenFile())).toBe(0o400);
+    expect(readComposeSettings(envFile)).toMatchObject({
+      BOARD_TEAM: "access-time",
+      BOARD_NAME: "factory",
+      BOARD_REVIEW_CHANNEL: "review",
+      BOARD_TRUSTED_PRODUCER: "vercel:project:prj_bridge:production",
+    });
+    expect(read(envFile)).not.toContain("board-token-1");
+  });
+
+  it("replaces the credential on a later setup and keeps Board settings across bootstrap", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    configureBoard({ envFile, ...board, token: "first" });
+    configureBoard({ envFile, ...board, token: "rotated" });
+
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    expect(read(tokenFile())).toBe("rotated\n");
+    expect(loadComposeSettings(envFile, {})).toMatchObject({
+      BOARD_REVIEW_CHANNEL: "review",
+      BOARD_TRUSTED_PRODUCER: "vercel:project:prj_bridge:production",
+    });
+  });
+
+  it("refuses an empty credential or a producer given as a handle", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    expect(() => configureBoard({ envFile, ...board, token: " \n" })).toThrow(/empty/);
+    expect(() =>
+      configureBoard({ envFile, ...board, producer: "github-bridge", token: "t" }),
+    ).toThrow(/principal/);
+    expect(read(tokenFile())).toBe("");
   });
 });

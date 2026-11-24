@@ -1,0 +1,566 @@
+import { createHash } from "node:crypto";
+import {
+  parseReviewReport,
+  parseReviewResult,
+  type ReviewReport,
+} from "@access-guild/contracts/review-report";
+import type { Board } from "@vercel/board";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type ReviewAnalysis,
+  type ReviewAnalysisResult,
+  type ReviewWorker,
+  startReviewWorker,
+} from "./review-worker.ts";
+import {
+  admitReviewTask,
+  type LocalBoard,
+  REVIEWER_PRINCIPAL,
+  startLocalBoard,
+} from "./test-support/local-board.ts";
+import { aborted, failingReview, recordingAnalysis, until } from "./test-support/worker-harness.ts";
+
+const REVIEWER_ACTOR = `${REVIEWER_PRINCIPAL}+reviewer`;
+
+let board: LocalBoard;
+let workers: ReviewWorker[] = [];
+
+beforeEach(async () => {
+  board = await startLocalBoard();
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const worker of workers) await worker.stop();
+  workers = [];
+  await board.close();
+});
+
+/** A reviewer process; `board` is another process of the same reviewer when given. */
+function start(
+  analysis: ReviewAnalysis,
+  options: { scanIntervalMs?: number; renewIntervalMs?: number; board?: Board } = {},
+) {
+  const worker = startReviewWorker({
+    board: board.reviewer,
+    channel: "review",
+    trustedProducer: board.principals.bridge,
+    analysis,
+    log: process.env.DEBUG_WORKER ? (line) => console.log(line) : () => {},
+    retryDelayMs: 0,
+    ...options,
+  });
+  workers.push(worker);
+  return worker;
+}
+
+const taskOf = async (id: string) => (await board.bridge.thread(id)).message.task;
+const settled = (id: string, state: string) =>
+  until(
+    () => taskOf(id),
+    (task) => task?.state === state,
+  );
+
+describe("reviewer working trusted review tasks from Board", () => {
+  it("claims a trusted review task, accepts a validated report on it and completes it", async () => {
+    const { id, request } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis);
+
+    const task = await until(
+      () => taskOf(id),
+      (state) => state?.state === "completed",
+    );
+
+    // Reasoning started only once the reviewer held the claim.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.taskAtStart.task?.state).toBe("claimed");
+    expect(calls[0]?.taskAtStart.task?.claim?.actor).toBe(REVIEWER_ACTOR);
+    expect(calls[0]?.input.request).toEqual(request);
+
+    // The completion names the accepted report: a reply by the reviewer carrying it.
+    const result = parseReviewResult(task?.result ?? "");
+    expect(result.verdict).toBe("FAIL");
+    const { replies } = await board.bridge.thread(id);
+    const reply = replies.find((message) => message.id === result.report.message);
+    expect(reply?.by.actor).toBe(REVIEWER_ACTOR);
+    expect(reply?.attachments.map((file) => file.id)).toContain(result.report.attachment);
+    expect(reply?.text).toContain("FAIL");
+
+    const bytes = new Uint8Array(
+      await (await board.bridge.download(result.report.attachment)).arrayBuffer(),
+    );
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe(result.report.sha256);
+    const report: ReviewReport = parseReviewReport(JSON.parse(new TextDecoder().decode(bytes)));
+    expect(report.binding).toEqual({
+      taskId: id,
+      attemptId: result.attemptId,
+      requestId: request.requestId,
+      repository: { id: request.repository.id, fullName: request.repository.fullName },
+      pullRequest: {
+        number: request.pullRequest.number,
+        headSha: request.pullRequest.head.sha,
+        baseSha: request.pullRequest.base.sha,
+      },
+    });
+    expect(report.binding.attemptId).toBe(calls[0]?.input.attemptId);
+    expect(report.findings).toEqual(failingReview.findings);
+    expect(report.sessions).toEqual(["ses_review_1"]);
+  });
+});
+
+describe("review attempts on Board", () => {
+  it("records the attempt on the task before reasoning, without credentials", async () => {
+    const { id, request } = await admitReviewTask(board.bridge);
+    const seen: string[] = [];
+    const { analysis } = recordingAnalysis(board.bridge, async ({ taskId }) => {
+      seen.push(...(await board.bridge.thread(taskId)).replies.map((reply) => reply.text));
+      return failingReview;
+    });
+    start(analysis);
+
+    const task = await until(
+      () => taskOf(id),
+      (state) => state?.state === "completed",
+    );
+    const { attemptId } = parseReviewResult(task?.result ?? "");
+    const attempt = seen.find((text) => text.includes(attemptId));
+    expect(attempt).toContain(request.requestId);
+    expect(attempt).toContain(request.pullRequest.head.sha);
+    expect(attempt).toContain(`${request.repository.fullName}#${request.pullRequest.number}`);
+
+    const { replies, message } = await board.bridge.thread(id);
+    const written = [message.task?.result ?? "", ...replies.map((reply) => reply.text)];
+    for (const reply of replies) {
+      for (const file of reply.attachments) {
+        written.push(await (await board.bridge.download(file.id)).text());
+      }
+    }
+    expect(written.join("\n")).not.toContain(board.reviewerToken);
+  });
+
+  it("completes a review whose code verdict is FAIL, and one with no optional spec", async () => {
+    const general: ReviewAnalysisResult = {
+      ...failingReview,
+      verdict: "PASS",
+      findings: [],
+      coverage: { standards: "performed", spec: "unavailable" },
+    };
+    const first = await admitReviewTask(board.bridge);
+    const second = await admitReviewTask(board.bridge);
+    const results = [failingReview, general];
+    const { analysis } = recordingAnalysis(board.bridge, async () => results.shift() ?? general);
+    start(analysis);
+
+    for (const { id } of [first, second]) {
+      const task = await until(
+        () => taskOf(id),
+        (state) => state?.state === "completed",
+      );
+      expect(task?.state).toBe("completed");
+    }
+  });
+
+  it("fails the task, accepting no report, when analysis cannot finish", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis } = recordingAnalysis(board.bridge, async () => {
+      throw new Error("model call failed: provider unavailable");
+    });
+    start(analysis);
+
+    const task = await until(
+      () => taskOf(id),
+      (state) => state?.state === "failed",
+    );
+    expect(task?.reason).toMatch(/provider unavailable/);
+    expect(task?.result).toBeNull();
+  });
+
+  it("fails the task when analysis returns a report the contract rejects", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis } = recordingAnalysis(board.bridge, async () => ({
+      ...failingReview,
+      findings: [],
+    }));
+    start(analysis);
+
+    const task = await until(
+      () => taskOf(id),
+      (state) => state?.state === "failed",
+    );
+    expect(task?.reason).toMatch(/invalid report/);
+    const { replies } = await board.bridge.thread(id);
+    expect(replies.some((reply) => reply.attachments.length > 0)).toBe(false);
+  });
+
+  it("works one task at a time; later work stays ready until the current one settles", async () => {
+    const first = await admitReviewTask(board.bridge);
+    const second = await admitReviewTask(board.bridge);
+    let finish: () => void = () => {};
+    const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
+      if (calls.length === 1) await new Promise<void>((resolve) => (finish = resolve));
+      return failingReview;
+    });
+    start(analysis);
+
+    await until(
+      async () => calls.length,
+      (count) => count === 1,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect((await taskOf(second.id))?.state).toBe("ready");
+    expect(calls).toHaveLength(1);
+
+    finish();
+    for (const { id } of [first, second]) {
+      await until(
+        () => taskOf(id),
+        (state) => state?.state === "completed",
+      );
+    }
+  });
+
+  it("waits idle without reasoning and wakes on new work through the event feed", async () => {
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis, { scanIntervalMs: 3_600_000 });
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(calls).toHaveLength(0);
+
+    const { id } = await admitReviewTask(board.bridge);
+    await until(
+      () => taskOf(id),
+      (state) => state?.state === "completed",
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  it("releases a held task when the worker stops, so it can be claimed again", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    let aborted = false;
+    const { analysis, calls } = recordingAnalysis(
+      board.bridge,
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () => {
+            aborted = true;
+            reject(signal.reason);
+          });
+        }),
+    );
+    const reviewer = start(analysis);
+    await until(
+      async () => calls.length,
+      (count) => count === 1,
+    );
+
+    await reviewer.stop();
+
+    expect(aborted).toBe(true);
+    const task = await taskOf(id);
+    expect(task?.state).toBe("ready");
+    expect(task?.result).toBeNull();
+  });
+});
+
+describe("losing the claim", () => {
+  const reviewerReplies = async (id: string) =>
+    (await board.bridge.thread(id)).replies.filter((reply) => reply.by.actor === REVIEWER_ACTOR);
+
+  it("stops analysis when renewal finds the claim lost, and accepts nothing", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    let aborted: unknown;
+    const { analysis, calls } = recordingAnalysis(
+      board.bridge,
+      ({ signal }) =>
+        new Promise((resolve) => {
+          signal.addEventListener("abort", () => {
+            aborted = signal.reason;
+            // A model that keeps going regardless: its output must still not be accepted.
+            resolve(failingReview);
+          });
+        }),
+    );
+    const reviewer = start(analysis, { renewIntervalMs: 50 });
+
+    await until(
+      async () => calls.length,
+      (count) => count === 1,
+    );
+    // The bridge supersedes the task while the review runs.
+    await board.bridge.tasks.cancel(id, "superseded by head ffff");
+
+    await until(
+      async () => aborted,
+      (reason) => reason !== undefined,
+    );
+    expect(String(aborted)).toMatch(/claim/);
+    await reviewer.discover();
+    expect((await taskOf(id))?.state).toBe("canceled");
+    expect((await reviewerReplies(id)).some((reply) => reply.attachments.length > 0)).toBe(false);
+  });
+
+  it("stops the attempt when renewals keep failing until the lease runs out, accepting nothing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async ({ signal }) => {
+      await aborted(signal);
+      // A model that keeps going regardless: its output must still not be accepted.
+      return failingReview;
+    });
+    start(analysis, { renewIntervalMs: 50, scanIntervalMs: 100 });
+    await until(
+      async () => calls.length,
+      (count) => count === 1,
+    );
+    let renewals = 0;
+    board.intercept(({ path }) => {
+      if (!path.endsWith("/renew")) return undefined;
+      renewals += 1;
+      return new Response("Board unavailable", { status: 503 });
+    });
+    await until(
+      async () => renewals,
+      (count) => count >= 2,
+    );
+    expect(calls[0]?.input.signal.aborted).toBe(false);
+
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    const reason = await aborted(calls[0]?.input.signal as AbortSignal);
+    board.intercept(null);
+    // Once its attempt stopped, the process may claim the task again only as a new attempt.
+    await until(
+      async () => calls.length,
+      (count) => count === 2,
+    );
+
+    expect(String(reason)).toMatch(/lease/);
+    expect(calls[1]?.input.attemptId).not.toBe(calls[0]?.input.attemptId);
+    const task = await taskOf(id);
+    expect(task?.result).toBeNull();
+    expect((await reviewerReplies(id)).some((reply) => reply.attachments.length > 0)).toBe(false);
+  });
+
+  it("leaves a report stored just before a takeover unaccepted by its stale owner; only a later valid owner accepts it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    const stale = recordingAnalysis(board.bridge);
+    const other = board.reviewerProcess();
+    let takenOver: number | undefined;
+    board.intercept(async ({ path }) => {
+      if (!path.endsWith(`/tasks/${id}/complete`)) return undefined;
+      // Between storing its report and completing, the process stalls past its lease.
+      board.intercept(null);
+      vi.setSystemTime(Date.now() + 6 * 60_000);
+      takenOver = (await other.tasks.claim(id, { lease: 300 })).epoch;
+      return undefined;
+    });
+    const staleWorker = start(stale.analysis, { scanIntervalMs: 3_600_000 });
+    const outcome = await staleWorker.consider(id);
+
+    expect(outcome.outcome).toBe("claim-lost");
+    expect(takenOver).toBe(2);
+    const storedByStale = (await reviewerReplies(id)).filter((r) => r.attachments.length > 0);
+    expect(storedByStale).toHaveLength(1);
+    expect((await taskOf(id))?.result).toBeNull();
+
+    // Both processes end; the new owner's lease runs out. A later owner validates the report,
+    // stored while its owner's lease still ran, and accepts it under its own claim.
+    await staleWorker.stop();
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    const later = recordingAnalysis(board.bridge);
+    start(later.analysis, { board: board.reviewerProcess() });
+    const task = await until(
+      () => taskOf(id),
+      (state) => state?.state === "completed",
+    );
+    const result = parseReviewResult(task?.result ?? "");
+    expect(task?.epoch).toBe(3);
+    expect(result.attemptId).toBe(stale.calls[0]?.input.attemptId);
+    expect(result.report.message).toBe(storedByStale[0]?.id);
+    expect(later.calls).toHaveLength(0);
+  });
+
+  it("stores no report once the worker stops between renewing and storing", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis } = recordingAnalysis(board.bridge);
+    let stopping: Promise<void> | undefined;
+    board.intercept(async ({ method, path }) => {
+      if (method !== "POST" || path !== "/attachments") return undefined;
+      board.intercept(null);
+      // Shutdown releases the claim while the report upload is in flight.
+      stopping = reviewer.stop();
+      await settled(id, "ready");
+      return undefined;
+    });
+    const reviewer = start(analysis, { scanIntervalMs: 3_600_000 });
+    const outcome = await reviewer.consider(id);
+    await stopping;
+
+    expect(outcome.outcome).toBe("claim-lost");
+    expect((await taskOf(id))?.state).toBe("ready");
+    expect((await reviewerReplies(id)).some((reply) => reply.attachments.length > 0)).toBe(false);
+  });
+
+  it("never accepts a report that landed after its claim was released, even before the lease ran out", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const stale = recordingAnalysis(board.bridge);
+    let uploaded = false;
+    board.intercept(async ({ method, path }) => {
+      if (method === "POST" && path === "/attachments") uploaded = true;
+      if (!uploaded || method !== "POST" || path !== "/messages") return undefined;
+      board.intercept(null);
+      // The report's reply is on its way when shutdown releases the claim; it lands right after.
+      void staleWorker.stop();
+      await settled(id, "ready");
+      return undefined;
+    });
+    const staleWorker = start(stale.analysis, { scanIntervalMs: 3_600_000 });
+    expect((await staleWorker.consider(id)).outcome).toBe("claim-lost");
+    await staleWorker.stop();
+    const [late] = (await reviewerReplies(id)).filter((reply) => reply.attachments.length > 0);
+    expect(late).toBeDefined();
+
+    // Within the stale claim's lease: only the end of that claim says the report is stale.
+    const recovered = recordingAnalysis(board.bridge);
+    start(recovered.analysis, { board: board.reviewerProcess() });
+    const task = await settled(id, "completed");
+
+    expect(recovered.calls).toHaveLength(1);
+    const result = parseReviewResult(task?.result ?? "");
+    expect(result.attemptId).toBe(recovered.calls[0]?.input.attemptId);
+    expect(result.report.message).not.toBe(late?.id);
+  });
+
+  it("gives racing reviewer processes one owner: one attempt reasons, one report is accepted", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    const racers = [board.reviewer, board.reviewerProcess(), board.reviewerProcess()].map(
+      (handle) => start(analysis, { board: handle, scanIntervalMs: 3_600_000 }),
+    );
+    const outcomes = await Promise.all(racers.map((racer) => racer.consider(id)));
+
+    expect(outcomes.filter((outcome) => outcome.outcome === "completed")).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    const task = await taskOf(id);
+    expect(task?.state).toBe("completed");
+    const result = parseReviewResult(task?.result ?? "");
+    expect(result.attemptId).toBe(calls[0]?.input.attemptId);
+    const stored = (await reviewerReplies(id)).filter((reply) => reply.attachments.length > 0);
+    expect(stored.map((reply) => reply.id)).toEqual([result.report.message]);
+  });
+
+  it("lets another process take over once the lease ran out; the stale one cannot accept or overwrite", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    let finishStale: () => void = () => {};
+    const stale = recordingAnalysis(board.bridge, async () => {
+      // A stalled process: no renewal runs, and its model output only arrives after takeover.
+      await new Promise<void>((resolve) => (finishStale = resolve));
+      return failingReview;
+    });
+    const staleWorker = start(stale.analysis, { renewIntervalMs: 3_600_000 });
+    await until(
+      async () => stale.calls.length,
+      (count) => count === 1,
+    );
+
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    const passing: ReviewAnalysisResult = { ...failingReview, verdict: "PASS", findings: [] };
+    const taker = recordingAnalysis(board.bridge, async () => passing);
+    start(taker.analysis, { board: board.reviewerProcess() });
+    const completed = await until(
+      () => taskOf(id),
+      (state) => state?.state === "completed",
+    );
+    finishStale();
+    await staleWorker.discover();
+
+    const after = await taskOf(id);
+    expect(after?.state).toBe("completed");
+    expect(after?.result).toBe(completed?.result);
+    const result = parseReviewResult(after?.result ?? "");
+    expect(result.attemptId).toBe(taker.calls[0]?.input.attemptId);
+    expect(result.attemptId).not.toBe(stale.calls[0]?.input.attemptId);
+    expect(result.verdict).toBe("PASS");
+    const stored = (await reviewerReplies(id)).filter((reply) => reply.attachments.length > 0);
+    expect(stored.map((reply) => reply.id)).toEqual([result.report.message]);
+    expect(stale.calls[0]?.input.signal.aborted).toBe(true);
+  });
+
+  it("does not accept a report finished after the claim was lost", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge, async ({ taskId }) => {
+      await board.bridge.tasks.cancel(taskId, "superseded by head ffff");
+      return failingReview;
+    });
+    const reviewer = start(analysis);
+
+    await until(
+      async () => calls.length,
+      (count) => count === 1,
+    );
+    await reviewer.discover();
+
+    const task = await taskOf(id);
+    expect(task?.state).toBe("canceled");
+    expect(task?.result).toBeNull();
+    expect((await reviewerReplies(id)).some((reply) => reply.attachments.length > 0)).toBe(false);
+  });
+});
+
+describe("work the reviewer refuses", () => {
+  async function expectUntouched(id: string, calls: unknown[]) {
+    const task = await taskOf(id);
+    expect(task?.state).toBe("ready");
+    expect(task?.epoch).toBe(0);
+    expect(calls).toHaveLength(0);
+  }
+
+  it("never claims a review task from a producer other than the trusted one", async () => {
+    const { id } = await admitReviewTask(board.impostor);
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    const reviewer = start(analysis);
+
+    await reviewer.discover();
+    expect(await reviewer.consider(id)).toMatchObject({ outcome: "denied" });
+    await expectUntouched(id, calls);
+  });
+
+  it("is not fooled by the bridge's profile name on another principal's task", async () => {
+    // Same labels, same request shape, the `github-bridge` profile: a different principal.
+    const { id } = await admitReviewTask(board.reviewer.as("github-bridge"));
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    const reviewer = start(analysis);
+
+    await reviewer.discover();
+    expect(await reviewer.consider(id)).toMatchObject({ outcome: "denied" });
+    await expectUntouched(id, calls);
+  });
+
+  it("ignores the trusted producer's tasks outside the review channel, even referenced directly", async () => {
+    const { id } = await admitReviewTask(board.bridge, undefined, "review-elsewhere");
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    const reviewer = start(analysis);
+
+    expect(await reviewer.consider(id)).toMatchObject({ outcome: "denied" });
+    await expectUntouched(id, calls);
+  });
+
+  it("fails a trusted task whose review request is unreadable, without reasoning", async () => {
+    const { task } = await board.bridge.tasks.create("review", {
+      text: 'Review acme/web#1\n\n```review-request\n{"schema":"nope"}\n```',
+      labels: { kind: "review" },
+      noSync: true,
+    });
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis);
+
+    const state = await until(
+      () => taskOf(task.id),
+      (value) => value?.state === "failed",
+    );
+    expect(state?.reason).toMatch(/review request is invalid/);
+    expect(calls).toHaveLength(0);
+  });
+});

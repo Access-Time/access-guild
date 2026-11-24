@@ -8,6 +8,7 @@
   },
   "exports": {
     ".": "./src/review-request.ts",
+    "./review-report": "./src/review-report.ts",
     "./review-task": "./src/review-task.ts"
   },
   "scripts": {

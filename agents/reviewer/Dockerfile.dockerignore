@@ -6,4 +6,8 @@
 !agents/reviewer/package.json
 !agents/reviewer/agent/**
 !agents/reviewer/src/**
+!packages/contracts/package.json
+!packages/contracts/src/**
 agents/reviewer/src/**/*.test.ts
+agents/reviewer/src/test-support/**
+packages/contracts/src/**/*.test.ts

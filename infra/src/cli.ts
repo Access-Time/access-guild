@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
+import { boardAcceptance } from "./board-acceptance.ts";
 import { bridgeAcceptance, reconcileOnDemand } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
@@ -23,9 +25,11 @@ import {
   showSessions,
 } from "./evidence.ts";
 import {
+  BOARD_TOKEN_FILE,
   bootstrapState,
   type ComposeSettings,
   checkReviewerSecretAccess,
+  configureBoard,
   currentHost,
   loadComposeSettings,
   readComposeSettings,
@@ -75,7 +79,20 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  prints the webhook or cron secret.
   bridge-reconcile --url URL --cron-secret-file PATH
                  Runs the deployed bridge's reconciliation now over every enabled repository's
-                 open PRs (when enabling or recovering the bridge) and prints each outcome.`;
+                 open PRs (when enabling or recovering the bridge) and prints each outcome.
+  board-setup --team SLUG --producer PRINCIPAL [--channel review] [--board-name NAME]
+              (--token-file PATH | --vercel-login)
+                 Points the reviewer's Board worker at the review channel and the trusted
+                 bridge producer, and stores its Board credential in the state directory
+                 (checked against Board first; never printed). --vercel-login copies your
+                 Vercel CLI login: your whole account in the reviewer, so prefer a dedicated
+                 team-scoped token. Run \`pnpm factory up\` afterwards.
+  board-verify [--producer-profile NAME] [--idle SECONDS] [--wait SECONDS] [--evidence DIR]
+                 Hosted acceptance of the reviewer's Board lifecycle with your Vercel login:
+                 zero idle inference, untrusted, mislabelled, wrong-channel and directly
+                 referenced tasks left unclaimed, and a trusted task claimed, reviewed in a
+                 fresh Eve session and completed with an accepted report. Needs BOARD_TRUSTED_PRODUCER
+                 to be your own \`<principal>+<profile>\` actor for the run (see README).`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -123,6 +140,40 @@ function reviewerRunning(): boolean {
   } catch {
     return false;
   }
+}
+
+/** A fetch that sends `token` as a Bearer credential to Vercel's API. */
+function bearerFetch(token: string): typeof fetch {
+  return (input, init = {}) => {
+    const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : {}));
+    headers.set("authorization", `Bearer ${token}`);
+    return fetch(input, { ...init, headers });
+  };
+}
+
+/** The token of your Vercel CLI login, read from its auth file and never printed. */
+function vercelLoginToken(): string {
+  const file =
+    process.platform === "darwin"
+      ? join(homedir(), "Library/Application Support/com.vercel.cli/auth.json")
+      : join(
+          process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"),
+          "com.vercel.cli/auth.json",
+        );
+  let token: unknown;
+  try {
+    token = (JSON.parse(readFileSync(file, "utf8")) as { token?: unknown }).token;
+  } catch {
+    throw new Error(
+      `No Vercel CLI login found at ${file}; run \`vercel login\` or pass --token-file.`,
+    );
+  }
+  if (typeof token !== "string" || !token) {
+    throw new Error(
+      "The Vercel CLI login holds no token; run `vercel login` or pass --token-file.",
+    );
+  }
+  return token;
 }
 
 /** Reads an operator-held secret file without ever printing it. */
@@ -196,6 +247,10 @@ async function main(argv: string[]): Promise<number> {
       "cron-secret-file": { type: "string" },
       "reconcile-url": { type: "string" },
       "schedule-wait": { type: "string" },
+      "token-file": { type: "string" },
+      "vercel-login": { type: "boolean", default: false },
+      "producer-profile": { type: "string" },
+      idle: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -260,6 +315,11 @@ async function main(argv: string[]): Promise<number> {
     }
     case "up": {
       const current = settings();
+      if (!existsSync(join(current.FACTORY_STATE_DIR, BOARD_TOKEN_FILE))) {
+        throw new Error(
+          "The state directory predates the reviewer's Board credential: run `pnpm factory bootstrap` (keeps existing credentials), then `pnpm factory up`.",
+        );
+      }
       checkReviewerSecretAccess(current, currentHost());
       checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
       await composeInteractive(ctx, ["up", "-d", "--build", "--wait"]);
@@ -421,6 +481,49 @@ async function main(argv: string[]): Promise<number> {
         passed ? "Reconciled." : "Not everything was reconciled; see the outcomes above.",
       );
       return passed ? 0 : 1;
+    }
+    case "board-setup": {
+      if (!values.team || !values.producer) {
+        throw new Error("board-setup needs --team and --producer; see `pnpm factory --help`.");
+      }
+      if (!!values["token-file"] === values["vercel-login"]) {
+        throw new Error("board-setup needs exactly one of --token-file and --vercel-login.");
+      }
+      const token = values["token-file"]
+        ? secretFile(values["token-file"], "Board credential")
+        : vercelLoginToken();
+      const reviewer = board({
+        team: values.team,
+        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
+        fetch: bearerFetch(token),
+      }).as("reviewer");
+      const me = await reviewer.me();
+      configureBoard({
+        envFile: ENV_FILE,
+        team: values.team,
+        channel: values.channel ?? "review",
+        producer: values.producer,
+        token,
+        ...(values["board-name"] ? { boardName: values["board-name"] } : {}),
+      });
+      console.log(
+        `Board credential accepted: the reviewer writes as ${me.actor} (value not shown).`,
+      );
+      console.log(
+        `Review channel ${values.channel ?? "review"}; trusted producer ${values.producer}. Next: \`pnpm factory up\`.`,
+      );
+      return 0;
+    }
+    case "board-verify": {
+      const current = settings();
+      return (await boardAcceptance(ctx, current, {
+        producerProfile: values["producer-profile"],
+        idleSeconds: values.idle ? Number(values.idle) : 90,
+        waitSeconds: values.wait ? Number(values.wait) : 240,
+        ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+      }))
+        ? 0
+        : 1;
     }
     default:
       console.error(USAGE);

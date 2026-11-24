@@ -1,0 +1,34 @@
+{
+  "schema": "access-guild.review-report/v1",
+  "binding": {
+    "taskId": "msg_2ee7e0e7-5b3a-4545-b95f-aebc85f078f2_1",
+    "attemptId": "review-msg_2ee7e0e7-5b3a-4545-b95f-aebc85f078f2_1-e1-a1",
+    "requestId": "board-verify:20261123095928-433140:trusted",
+    "repository": {
+      "id": 1,
+      "fullName": "access-guild/board-acceptance"
+    },
+    "pullRequest": {
+      "number": 11183342,
+      "headSha": "d82ffc69fc2875500e31f60f539e7ee8c205c737",
+      "baseSha": "9efeb945698e0605d45a1c51f46b2e48a9a4c38c"
+    }
+  },
+  "verdict": "INCOMPLETE",
+  "confidence": {
+    "score": 1,
+    "rationale": "No code was inspected, so there is no basis for confidence in the change."
+  },
+  "explanation": "Placeholder review attempt for access-guild/board-acceptance#11183342 at d82ffc69fc2875500e31f60f539e7ee8c205c737: the review lifecycle ran, but review analysis is not built yet, so the change was not examined.",
+  "coverage": {
+    "standards": "not-performed",
+    "spec": "not-performed"
+  },
+  "findings": [],
+  "limitations": [
+    "Code was not inspected: review analysis is a placeholder until the general review is delivered."
+  ],
+  "sessions": [
+    "wrun_01M83XKP9G037S82PMRNZ759B7"
+  ]
+}
