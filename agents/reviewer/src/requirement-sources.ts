@@ -88,7 +88,21 @@ function locate(reference: RequirementReference, repository: string | undefined)
       reason: `${service[1]} needs an integration this reviewer does not have, so the link was not read`,
     };
   }
-  const segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  const githubHost =
+    host === "github.com" ||
+    host.endsWith(".github.com") ||
+    host.endsWith(".githubusercontent.com");
+  if (!githubHost) return { kind: "page", url: url.href };
+  // Only GitHub paths are decoded: they name repository content. A public page keeps its URL as is.
+  let segments: string[];
+  try {
+    segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return {
+      kind: "unavailable",
+      reason: "the GitHub link's path has malformed percent-encoding, so it names no content",
+    };
+  }
   if (host === "github.com" || host === "www.github.com") {
     const [owner, name, type, ...rest] = segments;
     const full = `${owner ?? ""}/${name ?? ""}`;
@@ -113,18 +127,11 @@ function locate(reference: RequirementReference, repository: string | undefined)
     if (!same(full)) return outside(full);
     return fileAt(rest) ?? { kind: "unavailable", reason: "GitHub link names no file" };
   }
-  if (
-    host === "github.com" ||
-    host.endsWith(".github.com") ||
-    host.endsWith(".githubusercontent.com")
-  ) {
-    return {
-      kind: "unavailable",
-      reason:
-        "GitHub content is read only through the repository access grant, and this resource is not one it reads",
-    };
-  }
-  return { kind: "page", url: url.href };
+  return {
+    kind: "unavailable",
+    reason:
+      "GitHub content is read only through the repository access grant, and this resource is not one it reads",
+  };
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");

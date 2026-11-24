@@ -673,6 +673,51 @@ describe("review against linked requirements", () => {
     expect(result.findings[0]?.requirement?.source).toBe("R1");
   });
 
+  it("discloses a GitHub link with malformed percent-encoding as unreadable and still fetches such a public page", async () => {
+    repo = createFixtureRepository(RULE_ABIDING_HEAD);
+    const github = githubDouble();
+    const rollout = "https://docs.example.org/rollout-100%/plan";
+    const request = requestWith(repo, [
+      { kind: "link", url: "https://github.com/acme/web/blob/main/docs/100%/spec.md" },
+      { kind: "link", url: rollout },
+    ]);
+    const { result } = await analyze(
+      repo,
+      {
+        standards: () => ({ calls: readCode, result: standardsPass }),
+        spec: () => ({
+          calls: readRequirements("PR", "R2"),
+          result: {
+            ...specFail,
+            verdict: "PASS",
+            scope: "No requirements apply.",
+            sources: [{ id: "R2", assessment: "not-requirements", detail: "A rollout plan." }],
+            findings: [],
+          },
+        }),
+        synthesis: () => {
+          throw new Error("no synthesis without applied requirements");
+        },
+      },
+      {
+        request,
+        github,
+        pages: {
+          [rollout]: { url: rollout, text: "Roll out to everyone.", bytes: 21, truncated: false },
+        },
+      },
+    );
+
+    const [r1, r2] = result.specification?.sources ?? [];
+    expect(r1).toMatchObject({
+      status: "inaccessible",
+      detail: expect.stringMatching(/percent-encoding/),
+    });
+    expect(r2).toMatchObject({ status: "retrieved", assessment: { use: "not-requirements" } });
+    expect(github.reads).not.toContainEqual(expect.stringMatching(/^file/));
+    expect(result.limitations.join("\n")).toContain("R1");
+  });
+
   it("retries a GitHub read that failed transiently once, then discloses it rather than failing the review", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
     let tries = 0;
