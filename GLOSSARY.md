@@ -67,7 +67,11 @@ _Avoid_: Coordinator, Markdown queue
 The task-board channel from which reviewer agents claim work admitted by the bridge producer.
 
 **GitHub bridge**:
-The supporting application that translates GitHub events into review tasks, consumes accepted Board results and publishes them through scoped GitHub access.
+The supporting application that translates GitHub events into review tasks, consumes accepted Board results and publishes them through scoped GitHub access. It also serves the reviewer's Board gateway.
+
+**Board gateway**:
+The GitHub bridge route through which the reviewer reaches the task board. It holds the Board credential, fixes the reviewer's identity, and forwards only the reviewer's own work in the review channel; the reviewer holds no Board credential of its own.
+_Avoid_: Board proxy, reviewer credential
 
 **Admission**:
 The GitHub bridge turning an authenticated, eligible PR event into a review task. It succeeds only when Board confirms the task; a delivery that could not be admitted is reported as failed and retried, never queued locally.
@@ -92,7 +96,7 @@ A review task, automatic or manual, whose pinned head is no longer the PR's head
 _Avoid_: Stale task, deleted task
 
 **Bridge producer**:
-The Board principal of the GitHub bridge's production deployment, the only producer reviewers accept review tasks from. Its `github-bridge` profile attributes tasks but does not authenticate them.
+The `github-bridge` actor (`<principal>+github-bridge`) of the GitHub bridge's production deployment, the only producer reviewers accept review tasks from. Only bridge code writes as that principal, and the Board gateway pins the reviewer's writes to its own profile, so within the bridge's principal the profile identifies the writer.
 _Avoid_: GitHub user, bot label
 
 **Publication status**:
