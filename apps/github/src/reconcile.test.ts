@@ -45,7 +45,7 @@ function config(overrides: Partial<BridgeConfig> = {}): BridgeConfig {
     allowedRepositories: ["acme/web"],
     reviewChannel: CHANNEL,
     githubApiUrl: github.url,
-    reconciliationSecret: SECRET,
+    scheduledRunSecret: SECRET,
     ...overrides,
   };
 }
@@ -520,7 +520,7 @@ describe("unauthenticated invocations do nothing", () => {
     "refuses every run while CRON_SECRET is %s, naming only the setting",
     async (_label, secret, reason) => {
       github.addPullRequest(OPENED);
-      const handler = reconciler({ config: () => config({ reconciliationSecret: secret }) });
+      const handler = reconciler({ config: () => config({ scheduledRunSecret: secret }) });
 
       const response = await handler(scheduledRun({ authorization: `Bearer ${secret}` }));
 
@@ -537,7 +537,7 @@ describe("unauthenticated invocations do nothing", () => {
     expect(github.calls).toEqual([]);
   });
 
-  it("keeps the reconciliation secret and App credentials out of reports and logs", async () => {
+  it("keeps the CRON_SECRET and App credentials out of reports and logs", async () => {
     github.addPullRequest(OPENED);
 
     const response = await reconciler()(scheduledRun());

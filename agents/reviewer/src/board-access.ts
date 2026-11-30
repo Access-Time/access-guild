@@ -2,7 +2,7 @@ import { type Board, board } from "@vercel/board";
 import { DEFAULT_SECRET_FILES, readCredential } from "./credentials.ts";
 
 /** Where the Board gateway serves Board's HTTP API on the bridge. */
-const GATEWAY_PATH = "/api/board";
+const GATEWAY_PATH = "/api/board-gateway";
 
 /** Where the reviewer finds its review work on Board, and whose work it accepts. */
 export interface BoardSettings {
@@ -10,7 +10,7 @@ export interface BoardSettings {
   channel: string;
   /** The bridge producer actor (`<bridge principal>+github-bridge`): the only producer trusted. */
   trustedProducer: string;
-  /** The bridge's Board gateway (`<bridge origin>/api/board`), the reviewer's only way to Board. */
+  /** The bridge's Board gateway (`<bridge origin>/api/board-gateway`), the reviewer's only way to Board. */
   gatewayUrl: string;
   /** The mounted reviewer access key, which the gateway accepts as the reviewer. */
   keyFile: string;

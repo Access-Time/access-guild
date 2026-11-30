@@ -183,7 +183,7 @@ export async function startLocalBoard(channel = "review"): Promise<LocalBoard> {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const url = req.url ?? "";
-    const path = url.replace(/^\/api\/board/, "").replace(/\?.*$/, "");
+    const path = url.replace(/^\/api\/board-gateway/, "").replace(/\?.*$/, "");
     const method = req.method ?? "GET";
     const forward = () => {
       const headers = new Headers();
@@ -192,7 +192,7 @@ export async function startLocalBoard(channel = "review"): Promise<LocalBoard> {
           headers.set(name, Array.isArray(value) ? value.join(", ") : value);
         }
       }
-      return fetch(`${gateway.url}${url.replace(/^\/api\/board/, "")}`, {
+      return fetch(`${gateway.url}${url.replace(/^\/api\/board-gateway/, "")}`, {
         method,
         headers,
         ...(method === "GET" || method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
@@ -208,7 +208,7 @@ export async function startLocalBoard(channel = "review"): Promise<LocalBoard> {
   };
   const front = createServer(handle);
   servers.push(front);
-  const settings = { gatewayUrl: `${await listen(front)}/api/board`, keyFile };
+  const settings = { gatewayUrl: `${await listen(front)}/api/board-gateway`, keyFile };
 
   const reviewerProcess = () => reviewerBoard(settings);
   const reviewer = reviewerProcess();
@@ -219,7 +219,7 @@ export async function startLocalBoard(channel = "review"): Promise<LocalBoard> {
       // Its own front to the same gateway, so its requests can be cut off without the others'.
       let dead = false;
       const own = createServer((req, res) => {
-        const path = (req.url ?? "").replace(/^\/api\/board/, "").replace(/\?.*$/, "");
+        const path = (req.url ?? "").replace(/^\/api\/board-gateway/, "").replace(/\?.*$/, "");
         if (!dead && killOn?.({ method: req.method ?? "GET", path })) dead = true;
         if (dead) {
           req.socket.destroy();
@@ -228,7 +228,7 @@ export async function startLocalBoard(channel = "review"): Promise<LocalBoard> {
         handle(req, res);
       });
       servers.push(own);
-      const ownUrl = `${await listen(own)}/api/board`;
+      const ownUrl = `${await listen(own)}/api/board-gateway`;
       return {
         board: reviewerBoard({ gatewayUrl: ownUrl, keyFile }),
         kill: () => {

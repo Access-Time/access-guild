@@ -2,7 +2,7 @@ import { BoardError, type MessageView } from "@vercel/board";
 
 /**
  * The reviewer's side of the bridge's Board gateway, for acceptance runs that act as the reviewer:
- * Board's HTTP API at `<bridge>/api/board`, authenticated with the reviewer access key, as the
+ * Board's HTTP API at `<bridge>/api/board-gateway`, authenticated with the reviewer access key, as the
  * reviewer container reaches it. The gateway writes as `<bridge principal>+reviewer`.
  *
  * It speaks HTTP itself because `@vercel/board` takes a board URL and credential only from

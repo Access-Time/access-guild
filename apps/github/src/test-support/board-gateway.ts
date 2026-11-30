@@ -56,7 +56,7 @@ export async function startBoardGateway(channel = "review"): Promise<BoardGatewa
 
 /** The Board gateway function served over real HTTP, as the deployed bridge serves it. */
 export interface ServedBoardGateway {
-  /** The gateway's Board API URL (`<bridge>/api/board`): a caller's `BOARD_URL`. */
+  /** The gateway's Board API URL (`<bridge>/api/board-gateway`): a caller's `BOARD_URL`. */
   url: string;
   /** The gateway's settings, changeable between requests as the project's environment is. */
   config: BoardGatewayConfig;
@@ -123,7 +123,7 @@ export async function serveBoardGateway(options: {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
-    url: `${origin}/api/board`,
+    url: `${origin}/api/board-gateway`,
     config,
     logs,
     ...(github ? { repositoryAccess: { url: `${origin}/${REPOSITORY_ACCESS_PATH}`, github } } : {}),

@@ -55,7 +55,7 @@ Upgrading from a setup that used a reviewer Board token: older bootstraps create
 
 ### Connect the reviewer to the bridge
 
-The reviewer holds no Board or Vercel credential and no GitHub App key. It reaches both through the deployed GitHub bridge with one secret, its reviewer access key: Board through the bridge's [Board gateway](docs/architecture.md#board-gateway) (`<bridge origin>/api/board`), and repositories through a short-lived read-only token the bridge mints for a review task the reviewer holds. Point it at the deployed bridge once and give both sides the same key:
+The reviewer holds no Board or Vercel credential and no GitHub App key. It reaches both through the deployed GitHub bridge with one secret, its reviewer access key: Board through the bridge's [Board gateway](docs/architecture.md#board-gateway) (`<bridge origin>/api/board-gateway`), and repositories through a short-lived read-only token the bridge mints for a review task the reviewer holds. Point it at the deployed bridge once and give both sides the same key:
 
 ```sh
 pnpm factory bridge-access --url https://<bridge production domain>
@@ -189,9 +189,9 @@ Local diagnostic retention defaults to 30 days. Change it with `pnpm factory boo
 
 ## Deploy the GitHub bridge
 
-The bridge (`apps/github`) is its own Vercel project and never part of Compose. It admits eligible newly opened, non-draft PRs of enabled repositories as review tasks on Board ([how](docs/architecture.md#github-bridge)). It reviews each PR head once. When a review fails, the PR author closes and reopens the PR to get a [review retry](docs/architecture.md#review-retry); nothing else retries it. Every five minutes it [reconciles](docs/architecture.md#reconciliation) enabled repositories' open PRs with Board, so missed deliveries are recovered without duplicate work. The five-minute schedule is a Vercel Cron Job, which needs a **Pro or Enterprise** team: Hobby allows cron jobs at most daily and fails the deployment. Setting it up is an explicit operator step: nothing in `pnpm validate` or tests touches GitHub, Vercel or the hosted Board.
+The bridge (`apps/github`) is its own Vercel project and never part of Compose. It admits eligible newly opened, non-draft PRs of enabled repositories as review tasks on Board ([how](docs/architecture.md#github-bridge)). It reviews each PR head once. When a review fails, the PR author closes and reopens the PR to get a [review retry](docs/architecture.md#review-retry); nothing else retries it. Every five minutes it [reconciles](docs/architecture.md#reconciliation) enabled repositories' open PRs with Board, so missed deliveries are recovered without duplicate work. When the reviewer completes a review task with an accepted report, a hosted Board watcher wakes the bridge, which [publishes](docs/architecture.md#publication) the report as one COMMENT review on the reviewed commit and records the publication status on the task. Every five minutes it also [recovers](docs/architecture.md#publication) deliveries a missed wake-up, a GitHub outage or a crash left unfinished, from the saved report and without a second review. Each five-minute schedule is a Vercel Cron Job, which needs a **Pro or Enterprise** team: Hobby allows cron jobs at most daily and fails the deployment. Setting it up is an explicit operator step: nothing in `pnpm validate` or tests touches GitHub, Vercel or the hosted Board.
 
-1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permissions **Pull requests: Read-only**, **Issues: Read-only** (the reviewer reads issues a PR closes or links as its specification), **Metadata: Read-only** (always granted) and **Contents: Read-only** (the reviewer's repository access), optionally **Checks: Read-only** and **Commit statuses: Read-only** so reviews can cite existing CI results, event subscription **Pull request**. Install it on **selected repositories** only. An App that was already installed and subscribed to **Issue comment** for manual re-review can drop that subscription: the bridge now ignores comments. Note the App ID and generate a private key.
+1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permissions **Pull requests: Read and write** (read for admission; write only to publish COMMENT reviews, the one write the bridge makes), **Issues: Read-only** (the reviewer reads issues a PR closes or links as its specification), **Metadata: Read-only** (always granted) and **Contents: Read-only** (the reviewer's repository access), optionally **Checks: Read-only** and **Commit statuses: Read-only** so reviews can cite existing CI results, event subscription **Pull request**. Install it on **selected repositories** only. An App that was already installed and subscribed to **Issue comment** for manual re-review can drop that subscription: the bridge now ignores comments. Note the App ID and generate a private key.
 2. **Vercel project**: from `apps/github`, `vercel link` a new project with Root Directory `apps/github` and Framework Preset "Other"; keep "Include files outside the root directory" on (the bridge uses the workspace's `packages/contracts`). `vercel.json` sets install and build; the build writes Build Output API functions with Node.js 24 and the reconciliation cron job.
 3. **Production environment variables** (mark secrets sensitive):
 
@@ -205,17 +205,22 @@ The bridge (`apps/github`) is its own Vercel project and never part of Compose. 
    | `BOARD_NAME`                  | optional: a named team board instead of the default one (must exist)                                                                               |
    | `BOARD_PRODUCER_PROFILE`      | optional: producer profile, default `github-bridge`                                                                                                |
    | `GITHUB_API_URL`              | optional: GitHub API base, default `https://api.github.com`                                                                                        |
-   | `CRON_SECRET`                 | secret: random letters and digits, at least 16; authenticates reconciliation                                                                       |
+   | `CRON_SECRET`                 | secret: random letters and digits, at least 16; authenticates the scheduled routes                                                                 |
    | `REVIEWER_ACCESS_KEY`         | secret: the reviewer's key (`pnpm factory bridge-access`) for repository access and the Board gateway, 32+ chars; unset, both refuse every request |
+   | `BOARD_REVIEWER_ACTOR`        | the reviewer's Board actor, `<bridge principal>+reviewer` (what the Board gateway writes as); only its completions publish                         |
+   | `BOARD_PUBLICATION_WATCHER`   | optional: `paused` only to prove scheduled publication recovery (no watcher)                                                                       |
 
-   The Board gateway (`/api/board/…`, [how](docs/architecture.md#board-gateway)) uses `BOARD_REVIEW_CHANNEL`, `REVIEWER_ACCESS_KEY` and `BOARD_NAME`, and the deployment's own Board access below: it writes as `<bridge principal>+reviewer`.
+   The Board gateway (`/api/board-gateway/…`, [how](docs/architecture.md#board-gateway)) uses `BOARD_REVIEW_CHANNEL`, `REVIEWER_ACCESS_KEY` and `BOARD_NAME`, and the deployment's own Board access below: it writes as `<bridge principal>+reviewer`.
+
+   The Board function (`/api/board/…`, [how](docs/architecture.md#publication)) runs the publication watcher. It uses `BOARD_REVIEW_CHANNEL`, `BOARD_REVIEWER_ACTOR` and `BOARD_PUBLICATION_WATCHER`, and writes as `<bridge principal>+github-publisher`.
 
    Vercel sends `CRON_SECRET` to scheduled runs as `Authorization: Bearer <value>`; keep a copy in a private file outside the repository for `bridge-reconcile` and acceptance. A deployment keeps the value it was built with, so redeploy after changing it.
 
 4. **Board access**: the production deployment authenticates to Board with its own OIDC token as `vercel:project:<project id>:production` (the project id is in `apps/github/.vercel/project.json`); no Board token is stored. Board's default grant g2 already lets team projects post and label, but it also lets every other project, previews included, do so. Narrow it so only the bridge writes the review channel, for example `npx @vercel/board@0.54.0 grants create --project <bridge project> --environment production --can 'review=read,post,label'` plus closing `review` to other projects (`npx @vercel/board@0.54.0 grants explain review` shows what decides it; `vercel board` works too on a CLI release that carries it). Reviewers trust the bridge producer actor `<principal>+github-bridge` (`board-setup --producer <principal>` writes it), never a display name alone; the gateway's own writes as `<principal>+reviewer` are not trusted. Superseding obsolete tasks needs nothing more: `read` lists them, `label` marks them, and canceling is the owner's right. Keep `BOARD_PRODUCER_PROFILE` unchanged once tasks exist, since a profile can cancel only the tasks it made.
 5. **Deployment Protection**: GitHub cannot log in. Use Standard Protection (production domains stay public) and point the webhook at the production domain, never a generated per-deployment URL, which Standard Protection protects. Cron jobs invoke the production deployment.
-6. **Deploy**: `vercel deploy --prod` from `apps/github` (or the Git integration). The build registers the cron job `/api/github/reconcile` every five minutes (`*/5 * * * *`, UTC); check it on the project's **Schedules → Cron Jobs** tab or with `vercel crons list`. Keep cron jobs enabled there.
-7. **Enable or recover**: reconcile once now instead of waiting for the schedule, for example after enabling the bridge or an outage. It admits whatever eligible open PRs lack their review task and duplicates nothing:
+6. **Deploy**: `vercel deploy --prod` from `apps/github` (or the Git integration). The build registers two cron jobs every five minutes (`*/5 * * * *`, UTC): `/api/github/reconcile` and `/api/github/publication-recovery` (a 300 s function, within the Pro default); check them on the project's **Schedules → Cron Jobs** tab or with `vercel crons list`. Keep cron jobs enabled there.
+7. **Publication watcher**: the build adds the Board function at `/api/board` (Vercel's Board API wakes it at `/api/board/wake`). Register its watcher once after the first production deploy, and again whenever the watcher set changes: `curl -X POST https://<production domain>/api/board/watchers`. The deployment registers it with its own OIDC token; the request itself carries no authority. A wake-up carries nothing either: the deployment pulls what matched from Board with its own credentials. `BOARD_REVIEWER_ACTOR` is the actor the reviewer completes tasks as: the bridge's own principal plus the `reviewer` profile, which the Board gateway gives every reviewer call (`pnpm factory bridge-access` prints it). Publication writes its records as the bridge principal's `github-publisher` profile, which the review channel's grant for the bridge (`read,post,label`) already covers.
+8. **Enable or recover**: reconcile once now instead of waiting for the schedule, for example after enabling the bridge or an outage. It admits whatever eligible open PRs lack their review task and duplicates nothing:
 
    ```sh
    pnpm factory bridge-reconcile --url https://<production domain>/api/github/reconcile \
@@ -223,6 +228,15 @@ The bridge (`apps/github`) is its own Vercel project and never part of Compose. 
    ```
 
    It prints each repository's and PR's outcome and exits non-zero if anything failed (rerun it, or let the schedule retry). Scheduled runs log the same outcomes in the deployment's runtime logs (**Cron Jobs → View Logs**); a run answers 503 when something was not reconciled.
+
+   Recover publication the same way after each production deploy, instead of waiting up to five minutes. It delivers completions whose wake-up was missed or whose delivery is `pending`, from their saved reports:
+
+   ```sh
+   curl -X POST -H "Authorization: Bearer $(cat <private copy of CRON_SECRET>)" \
+     https://<production domain>/api/github/publication-recovery
+   ```
+
+   The answer lists each task's outcome. A `failed` delivery (its `publication` record names the cause: `permission`, `config`, `github` or `unavailable`) is never retried on schedule. Fix the cause, then deliver that task again with `?task=<task id>&redeliver=1` on the same request. Neither reopens the task nor reruns the review.
 
 ### Hosted acceptance
 
@@ -246,9 +260,84 @@ It waits for the task GitHub's own signed delivery created for the PR's current 
 
 Every signed delivery it sends that admits or finds a task (the `opened` and `synchronize` replays and the fork case) is timed from sending to the bridge's full answer; the run fails if any takes GitHub's 10 s delivery deadline or longer, and the evidence records each measured `durationMs` and the slowest. GitHub's own deliveries are timed only by GitHub: check their duration under the App's **Advanced → Recent Deliveries** for the PR's `opened` and `synchronize` deliveries, which must show a 2xx response well under 10 s.
 
-With `--repository-access` (after `pnpm factory bridge-access` and setting `REVIEWER_ACCESS_KEY`), the run claims the task as the reviewer through the bridge's Board gateway (`/api/board`) with the reviewer's key instead of with your login, so repository access is checked with the reviewer's real claim (`<bridge principal>+reviewer`). While it holds that claim, the run checks that a wrong key is refused, that the reviewer's key gets a token for exactly the task's repository with read permissions only, that the token reads the PR's head commit, cannot write (it tries to create an unreferenced blob) and cannot read `--disallowed-repo`, and that access is refused once the claim is released. Neither the key nor the token is printed or written to evidence.
+With `--repository-access` (after `pnpm factory bridge-access` and setting `REVIEWER_ACCESS_KEY`), the run claims the task as the reviewer through the bridge's Board gateway (`/api/board-gateway`) with the reviewer's key instead of with your login, so repository access is checked with the reviewer's real claim (`<bridge principal>+reviewer`). While it holds that claim, the run checks that a wrong key is refused, that the reviewer's key gets a token for exactly the task's repository with read permissions only, that the token reads the PR's head commit, cannot write (it tries to create an unreferenced blob) and cannot read `--disallowed-repo`, and that access is refused once the claim is released. Neither the key nor the token is printed or written to evidence.
 
 With `--missed-pr`, first prove recovery of a delivery GitHub never made: in the App's settings uncheck **Webhook → Active**, open a non-draft PR in the repository, check **Active** again (optionally redeploy the bridge too), then run the command right away. It checks the deployment's registered cron jobs (via `vercel crons list --json` in the linked `apps/github`), that reconciliation without or with a wrong `CRON_SECRET` is refused by the bridge itself, then waits up to `--schedule-wait` seconds (default 11 minutes, two scheduled runs) for a scheduled run to admit the missed PR as the bridge principal, with no webhook-sourced task for it. Finally it runs reconciliation on demand and checks that it finds the recovered task and the PR's delivered task as `current`, leaving one automatic task per head.
+
+### Hosted publication acceptance
+
+Pending until the operator runs it: no hosted publication has been observed yet. `pnpm factory publication-verify` proves the deployed path with your Vercel login, the deployed bridge, the running reviewer (`pnpm factory up`) and a controlled repository with an open PR the bridge admitted:
+
+```sh
+pnpm factory publication-verify \
+  --url https://<production domain> --repo <owner>/<name> --pr <PR number> \
+  --producer vercel:project:<project id>:production \
+  --reviewer-actor <BOARD_REVIEWER_ACTOR> \
+  --team <team slug> [--board-name <name>] [--channel review] [--wait 900] [--denied-wait 60] \
+  [--github-token-file <read-only token for a private repository>] \
+  [--evidence docs/evidence/github-review-publication]
+```
+
+It registers the watcher through the bridge's Board route and checks Board lists it for the bridge principal (your account needs `manage` in the channel to list registrations), waits for the reviewer to complete the bridge's task for the PR's current head, then for a `published` publication record by `<bridge principal>+github-publisher`. It checks the task stayed completed with its result and has the `publication=published` label, that GitHub has that review as a COMMENT on the reviewed commit, that exactly one review on the PR carries the publication's marker, that the body states verdict, confidence, explanation and spec coverage, that inline comments sit only on the report's locations while every finding appears, and that no credential leaks. Last, it makes a forged completion as you (not the bridge) with a copy of the report and sends a forged `POST /api/board/wake`, and checks neither publishes or records anything. The forged task stays completed on Board as evidence. The token file is never printed or written to evidence.
+
+Scheduled publication recovery is also pending until the operator runs it. To prove the scheduler alone delivers a missed completion:
+
+1. Set `BOARD_PUBLICATION_WATCHER=paused` on the bridge's production environment and redeploy. The Board function then registers no watcher, so no wake-up reaches the bridge.
+2. Open a fresh PR in the controlled repository and let the reviewer complete its task.
+3. Run the check right away:
+
+   ```sh
+   pnpm factory publication-verify <the options above> --recovery \
+     --cron-secret-file <private copy of CRON_SECRET> [--schedule-wait 660]
+   ```
+
+   It re-registers the (now empty) watcher set and checks the publisher watcher is gone, that the deployment registered the publication recovery cron (`vercel crons list --json` in the linked `apps/github`), and that the recovery route refuses runs without or with a wrong `CRON_SECRET`. It then waits up to `--schedule-wait` seconds (default 11 minutes, two scheduled runs) for a `published` record whose delivery was started by a `scheduled` run. It runs the normal publication checks and, last, an operator recovery run for the task, which must answer `already-published` with still one marked review and the task completed at the same epoch. The cron secret is never printed or written to evidence.
+
+4. Remove `BOARD_PUBLICATION_WATCHER`, redeploy and register the watcher again (`curl -X POST https://<production domain>/api/board/watchers`).
+
+A GitHub outage, a timed-out write or a crash between the GitHub review and its Board publication record cannot be caused on demand on the hosted services; they are proven only by the deterministic fault tests ([status](docs/architecture.md#publication-acceptance-status)).
+
+### Deployed review journey
+
+Pending until the operator runs it: no complete deployed journey has been observed yet (status and what to record: [evidence](docs/evidence/github-review-publication/README.md)). `pnpm factory journey-verify` proves the whole path once on real services: a signed GitHub PR event, a trusted Board review task, a claimed real Eve review through the model endpoint, an accepted report on the completed task, the hosted watcher, and a GitHub COMMENT review with its Board publication record. It composes `bridge-verify` and `publication-verify` and does not repeat their checks.
+
+Prerequisites, all set up as described above:
+
+1. The bridge deployed with every production variable, including `BOARD_REVIEWER_ACTOR` and `REVIEWER_ACCESS_KEY`, its watcher registered, its cron jobs enabled.
+2. The reviewer pointed at the deployed bridge and the bridge's producer actor: `pnpm factory board-setup --channel <channel> --producer vercel:project:<project id>:production` (it writes the bridge producer actor `…+github-bridge`) and `pnpm factory bridge-access --url https://<production domain>`. `journey-verify` checks the reviewer's `.env` and stops with a blocker if they point elsewhere.
+3. A controlled repository, enabled in `GITHUB_ALLOWED_REPOSITORIES`, with the App installed, a repository rule file (`AGENTS.md` or a coding standard) and these seeded open, non-draft PRs, opened while the reviewer is stopped:
+   - `--general-pr`: a change with a defect against the repository's own rules and no linked specification. Expected: a disclosed general review (spec `unavailable`), no requirement invented.
+   - `--spec-pr`: a change that closes an issue in the same repository stating its requirements, with one seeded Standards defect and one seeded Spec miss. Expected: verdict FAIL with a blocking Standards finding citing the rule and a blocking Spec finding quoting the requirement.
+   - `--incomplete-pr`: a change whose changed code the reviewer cannot read (for example a changed source file with NUL bytes, which git reads as binary). Expected: an INCOMPLETE report published as not a full review, or a failed task with INCOMPLETE evidence and nothing published. Never PASS.
+   - optional: a fork PR (`--fork-pr`).
+4. Recorded passing runs of the commands the journey cannot repeat in one run (each needs a paused watcher, an inactive webhook, stand-in reviewer processes or restarts): `verify --review`, `verify --restart --provider-failure --retention`, `board-verify`, `bridge-verify --missed-pr` and `publication-verify --recovery`, each with `--evidence` at the path the journey reads (listed in its blockers when absent).
+
+Run it with the reviewer stopped. It starts the reviewer itself once intake is proven:
+
+```sh
+pnpm factory down
+pnpm factory journey-verify \
+  --url https://<production domain> --repo <owner>/<name> \
+  --webhook-secret-file <private copy of the webhook secret> \
+  --producer vercel:project:<project id>:production \
+  --reviewer-actor <BOARD_REVIEWER_ACTOR> --team <team slug> [--board-name <name>] [--channel review] \
+  --general-pr <N> --spec-pr <N> --incomplete-pr <N> \
+  --disallowed-repo <owner>/<other> --fork-pr <N> \
+  --repository-access [--github-token-file <read-only token for a private repository>] \
+  [--intake-wait 120] [--wait 1800] [--denied-wait 60] \
+  --evidence docs/evidence/github-review-publication/journey
+```
+
+In order, it:
+
+1. Lists blockers: a bridge URL that is not https, reviewer settings (`BOARD_REVIEW_CHANNEL`, `BOARD_TRUSTED_PRODUCER`, `GITHUB_BRIDGE_URL`) that do not match this journey, options left out, companion runs without passing evidence, and checks nothing can prove on demand yet (headless provider credential refresh). It checks that Compose defines only the reviewer (the model endpoint runs outside this project). A configuration blocker stops the run here.
+2. Runs `bridge-verify` on the general PR with the reviewer stopped: signed intake, unsigned and tampered deliveries refused, replays deduplicated, disallowed repository refused, the fork PR, repository access.
+3. Registers the publication watcher, then starts the reviewer (`pnpm factory up`) and records its model.
+4. For each seeded PR, waits until its review tasks settle, then runs `publication-verify` (the forged completion and wake-up only once) and judges the accepted report: confidence 1–5 with its rationale, bound to the reviewed commit; the reviewer's static inspection stated apart from CI evidence; the trace from task to attempt, local Eve sessions, report digest and GitHub review; the PR's expectation above; and one published review per completed task (a review retry is its own review).
+
+It writes `journey-acceptance.json` (and the composed commands' own evidence under `intake/` and `publication-pr-<N>/`): the run kind, the model and settings used, every check, the blockers, the trace, and the behaviors proven only by deterministic fault injection, listed apart. It prints `Journey: PASS` and exits 0 only when every check passed and nothing is blocked; `BLOCKED` means the checks it could run passed but something is unproven. Secrets are never printed or written. The reviewer's tasks, reports and the GitHub reviews stay as evidence.
+
+`infra/src/journey-acceptance.test.ts` rehearses the command against the built bridge functions, the GitHub double, a local Board and the reviewer's real Board worker with a stand-in analysis; its evidence says `rehearsal`, and a rehearsal is always blocked from passing.
 
 ## Contributing
 

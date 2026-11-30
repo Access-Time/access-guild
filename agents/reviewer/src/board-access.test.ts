@@ -31,7 +31,7 @@ describe("Board settings of the reviewer", () => {
     ).toEqual({
       channel: "review",
       trustedProducer: BRIDGE_PRODUCER,
-      gatewayUrl: "https://bridge.example.com/api/board",
+      gatewayUrl: "https://bridge.example.com/api/board-gateway",
       keyFile: "/run/secrets/x",
       deadlineMs: 20 * 60_000,
     });
@@ -42,7 +42,7 @@ describe("Board settings of the reviewer", () => {
       ...complete,
       GITHUB_BRIDGE_URL: "https://bridge.example.com",
     });
-    expect(settings?.gatewayUrl).toBe("https://bridge.example.com/api/board");
+    expect(settings?.gatewayUrl).toBe("https://bridge.example.com/api/board-gateway");
     expect(settings?.keyFile).toBe("/run/secrets/reviewer_bridge_key");
   });
 
@@ -114,7 +114,7 @@ describe("the reviewer's Board handle", () => {
     });
     await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
     return {
-      url: `http://127.0.0.1:${((server as Server).address() as AddressInfo).port}/api/board`,
+      url: `http://127.0.0.1:${((server as Server).address() as AddressInfo).port}/api/board-gateway`,
       seen,
     };
   }
@@ -142,7 +142,7 @@ describe("the reviewer's Board handle", () => {
     dir = keys;
     const empty = join(keys, "key");
     writeFileSync(empty, "\n");
-    const gatewayUrl = "https://bridge.example.com/api/board";
+    const gatewayUrl = "https://bridge.example.com/api/board-gateway";
 
     expect(() => reviewerBoard({ gatewayUrl, keyFile: join(keys, "absent") })).toThrow(
       /Reviewer access key is unreadable/,

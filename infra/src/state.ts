@@ -35,7 +35,7 @@ export interface ComposeSettings {
   REVIEW_DEADLINE_MINUTES?: string;
   /**
    * The bridge's repository-access URL, set by `pnpm factory bridge-access`. The reviewer derives
-   * the Board gateway (`<origin>/api/board`) from the same origin.
+   * the Board gateway (`<origin>/api/board-gateway`) from the same origin.
    */
   GITHUB_BRIDGE_URL?: string;
 }
@@ -185,7 +185,7 @@ export const BRIDGE_KEY_FILE = "reviewer/bridge-key";
 
 const REPOSITORY_ACCESS_PATH = "/api/github/repository-access";
 /** The bridge's Board gateway, as the reviewer derives it from the bridge origin. */
-const BOARD_GATEWAY_PATH = "/api/board";
+const BOARD_GATEWAY_PATH = "/api/board-gateway";
 /** The profile the bridge's own admissions write as, and the one the gateway gives the reviewer. */
 const BRIDGE_PRODUCER_PROFILE = "github-bridge";
 const REVIEWER_PROFILE = "reviewer";

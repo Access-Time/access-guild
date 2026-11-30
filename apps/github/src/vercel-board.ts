@@ -4,7 +4,9 @@ import type { BoardGatewayBoard } from "./board-gateway.ts";
 import type { RepositoryAccessBoard } from "./repository-access.ts";
 
 /** Default producer profile: the bridge deployment writes review tasks as `<project principal>+github-bridge`. */
-const DEFAULT_PRODUCER_PROFILE = "github-bridge";
+export const PRODUCER_PROFILE = "github-bridge";
+/** Where the deployment's Board route is mounted; Vercel's Board API wakes it below this path. */
+export const BOARD_ROUTE_BASE = "/api/board";
 
 let deployment: Board | undefined;
 let producer: Board | undefined;
@@ -25,9 +27,7 @@ function deploymentBoard(): Board {
  * it, so both write as the same producer profile and their idempotency keys meet.
  */
 function producerBoard(): Board {
-  producer ??= deploymentBoard().as(
-    process.env.BOARD_PRODUCER_PROFILE?.trim() || DEFAULT_PRODUCER_PROFILE,
-  );
+  producer ??= deploymentBoard().as(process.env.BOARD_PRODUCER_PROFILE?.trim() || PRODUCER_PROFILE);
   return producer;
 }
 

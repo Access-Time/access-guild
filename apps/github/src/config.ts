@@ -2,7 +2,6 @@ import { type BridgeConfig, BridgeConfigError } from "./admission.ts";
 import type { BoardGatewayConfig } from "./board-gateway.ts";
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-/** A user login, or an App's bot account `<app slug>[bot]`, which ordinary accounts cannot take. */
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
@@ -33,8 +32,9 @@ export function configFromEnvironment(env: NodeJS.ProcessEnv = process.env): Bri
     reviewChannel: channel,
     githubApiUrl: (env.GITHUB_API_URL?.trim() || "https://api.github.com").replace(/\/+$/, ""),
     // Compared exactly as Vercel sends it to scheduled runs; checked where it is used.
-    ...(env.CRON_SECRET ? { reconciliationSecret: env.CRON_SECRET } : {}),
+    ...(env.CRON_SECRET ? { scheduledRunSecret: env.CRON_SECRET } : {}),
     ...reviewerAccessKey(env),
+    ...(env.BOARD_REVIEWER_ACTOR?.trim() ? { reviewerActor: env.BOARD_REVIEWER_ACTOR.trim() } : {}),
   };
 }
 

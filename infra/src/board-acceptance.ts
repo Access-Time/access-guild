@@ -197,7 +197,7 @@ export async function boardAcceptance(
   const origin = new URL(options.bridgeUrl).origin;
   const webhookUrl = `${origin}/api/github/webhook`;
   const gateway: ReviewerGateway = reviewerGateway(
-    `${origin}/api/board`,
+    `${origin}/api/board-gateway`,
     options.reviewerKey,
     doFetch,
   );

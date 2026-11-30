@@ -64,7 +64,7 @@ export interface RecoveryOptions {
 export interface RepositoryAccessCheck {
   /** e.g. https://<project>.vercel.app/api/github/repository-access */
   url: string;
-  /** The Board gateway, e.g. https://<project>.vercel.app/api/board */
+  /** The Board gateway, e.g. https://<project>.vercel.app/api/board-gateway */
   gatewayUrl: string;
   /** The reviewer access key; never printed or written to evidence. */
   key: string;

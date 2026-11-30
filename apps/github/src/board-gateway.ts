@@ -2,8 +2,8 @@ import { type Board, BoardError } from "@vercel/board";
 import { BridgeConfigError } from "./admission.ts";
 import { reviewerAccessRefusal } from "./reviewer-access-key.ts";
 
-/** Where the gateway serves Board's HTTP API: the reviewer's `BOARD_URL` is `<bridge>/api/board`. */
-export const BOARD_GATEWAY_PREFIX = "/api/board";
+/** Where the gateway serves Board's HTTP API: the reviewer's `BOARD_URL` is `<bridge>/api/board-gateway`. */
+export const BOARD_GATEWAY_PREFIX = "/api/board-gateway";
 /**
  * The query parameter a deployment rewrite may carry the Board path in, when the function sees
  * the rewritten URL rather than the one the caller sent.
@@ -85,7 +85,7 @@ const ROUTES: Route[] = [
 ];
 
 /**
- * The Board gateway: Board's HTTP API under `/api/board`, for the reviewer. The caller
+ * The Board gateway: Board's HTTP API under `/api/board-gateway`, for the reviewer. The caller
  * authenticates with `REVIEWER_ACCESS_KEY` and holds no Board credential; the gateway forwards an
  * allowlist of the reviewer's own task work with the bridge's Board handle (deployment OIDC on
  * Vercel), as the profile `reviewer`, narrowed to `<review channel>=read,post,label`. Whatever

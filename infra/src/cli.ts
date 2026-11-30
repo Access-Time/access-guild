@@ -22,6 +22,8 @@ import {
   listSessions,
   showSessions,
 } from "./evidence.ts";
+import { journeyAcceptance } from "./journey-acceptance.ts";
+import { publicationAcceptance } from "./publication-acceptance.ts";
 import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptance.ts";
 import {
   BRIDGE_KEY_FILE,
@@ -109,7 +111,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  Run \`pnpm factory up\` afterwards.
   bridge-access --url https://<bridge production domain> [--rotate]
                  Points the reviewer at the deployed bridge: its repository-access route and
-                 its Board gateway (/api/board), both from this one URL. Generates the
+                 its Board gateway (/api/board-gateway), both from this one URL. Generates the
                  reviewer access key in the state directory once (--rotate replaces it).
                  The key is never printed: store the same file as the bridge project's
                  sensitive REVIEWER_ACCESS_KEY (see README), then \`pnpm factory up\`.
@@ -128,7 +130,41 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  top-level post, edit, label change, another channel), claim loss, ownership
                  and recovery (the reviewer is stopped, killed and restarted). Stand-ins of
                  the reviewer act through the gateway with the reviewer access key. Your
-                 Vercel login observes, cancels and reopens. --wait defaults to 600.`;
+                 Vercel login observes, cancels and reopens. --wait defaults to 600.
+  publication-verify --url https://<bridge production domain> --repo OWNER/NAME --pr N
+                --producer PRINCIPAL --reviewer-actor ACTOR [--channel NAME] [--board-name NAME]
+                [--team SLUG] [--wait SECONDS] [--denied-wait SECONDS]
+                [--github-token-file PATH] [--evidence DIR]
+                [--recovery --cron-secret-file PATH [--schedule-wait SECONDS]]
+                 Hosted acceptance of review publication with your Vercel login, the deployed
+                 bridge and the running reviewer: the publication watcher registered through the
+                 bridge's Board route, the PR's current-head task completed by the reviewer and
+                 published as one COMMENT review on the reviewed commit (marker, verdict,
+                 confidence, spec coverage, inline comments only on the report's locations), a
+                 published publication record on the still-completed task, and a forged
+                 completion (made as you) and a forged wake-up publishing nothing. --github-token-file is a read-only
+                 token for a private repository; it is never printed. --recovery proves scheduled
+                 publication recovery instead: with the watcher paused on the bridge
+                 (BOARD_PUBLICATION_WATCHER=paused, redeployed), the recovery cron is registered,
+                 the route refuses runs without CRON_SECRET, a scheduled run (within
+                 --schedule-wait, default 660) publishes the missed completion, and an operator
+                 run then finds it already published.
+  journey-verify --url https://<bridge production domain> --repo OWNER/NAME
+                --webhook-secret-file PATH --producer PRINCIPAL --reviewer-actor ACTOR
+                --general-pr N [--spec-pr N] [--incomplete-pr N] [--team SLUG]
+                [--board-name NAME] [--channel NAME] [--disallowed-repo OWNER/NAME]
+                [--fork-pr N] [--repository-access]
+                [--intake-wait SECONDS] [--wait SECONDS] [--denied-wait SECONDS]
+                [--github-token-file PATH] [--evidence DIR]
+                 The complete deployed review journey on a controlled repository's seeded PRs,
+                 composing bridge-verify (with the reviewer stopped) and publication-verify (after
+                 starting it): signed intake, real Eve review, accepted completion, COMMENT review
+                 and Board publication record. It then checks each review's content (general
+                 review without a spec, blocking Standards and Spec findings, INCOMPLETE never
+                 PASS), the trace from task to GitHub review, and lists unmet prerequisites
+                 (reviewer settings, seeded PRs, companion runs without passing evidence,
+                 unsupported checks) as blockers. Exits
+                 0 only when every check passed and nothing is blocked.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -237,6 +273,37 @@ function ensureModelNetwork(current: ComposeSettings): void {
   );
 }
 
+/** Builds and starts the reviewer and waits until ready; answers the running model. */
+async function up(): Promise<string> {
+  const current = settings();
+  checkReviewerStartable(current);
+  checkReviewerSecretAccess(current, currentHost());
+  checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
+  ensureModelNetwork(current);
+  await composeInteractive(ctx, ["up", "-d", "--build", "--wait", "--remove-orphans"]);
+  await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, undefined).waitReady();
+  const running = runningReviewerModel(ctx);
+  if (running !== current.REVIEWER_MODEL) {
+    throw new Error(
+      `Reviewer runs ${running ? `model-endpoint/${running}` : "no labelled reviewer image"} but .env selects model-endpoint/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
+    );
+  }
+  console.log(
+    `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model model-endpoint/${running}).`,
+  );
+  return running;
+}
+
+/** The reviewer's non-secret Board and bridge settings from `.env`. */
+function reviewerSettings(): Record<string, string | undefined> {
+  const env = readComposeSettings(ENV_FILE);
+  return {
+    BOARD_REVIEW_CHANNEL: env.BOARD_REVIEW_CHANNEL,
+    BOARD_TRUSTED_PRODUCER: env.BOARD_TRUSTED_PRODUCER,
+    GITHUB_BRIDGE_URL: env.GITHUB_BRIDGE_URL,
+  };
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -282,6 +349,14 @@ async function main(argv: string[]): Promise<number> {
       idle: { type: "string" },
       rotate: { type: "boolean", default: false },
       "repository-access": { type: "boolean", default: false },
+      "reviewer-actor": { type: "string" },
+      "denied-wait": { type: "string" },
+      "github-token-file": { type: "string" },
+      recovery: { type: "boolean", default: false },
+      "general-pr": { type: "string" },
+      "spec-pr": { type: "string" },
+      "incomplete-pr": { type: "string" },
+      "intake-wait": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -339,25 +414,9 @@ async function main(argv: string[]): Promise<number> {
       console.log("Next: `pnpm factory up`, then `pnpm factory verify`.");
       return 0;
     }
-    case "up": {
-      const current = settings();
-      checkReviewerStartable(current);
-      checkReviewerSecretAccess(current, currentHost());
-      checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
-      ensureModelNetwork(current);
-      await composeInteractive(ctx, ["up", "-d", "--build", "--wait", "--remove-orphans"]);
-      await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, undefined).waitReady();
-      const running = runningReviewerModel(ctx);
-      if (running !== current.REVIEWER_MODEL) {
-        throw new Error(
-          `Reviewer runs ${running ? `model-endpoint/${running}` : "no labelled reviewer image"} but .env selects model-endpoint/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
-        );
-      }
-      console.log(
-        `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model model-endpoint/${running}).`,
-      );
+    case "up":
+      await up();
       return 0;
-    }
     case "status": {
       const current = settings();
       console.log(compose(ctx, ["ps", "--all"]));
@@ -488,7 +547,7 @@ async function main(argv: string[]): Promise<number> {
             ? {
                 repositoryAccess: {
                   url: new URL("/api/github/repository-access", need("url")).toString(),
-                  gatewayUrl: new URL("/api/board", need("url")).toString(),
+                  gatewayUrl: new URL("/api/board-gateway", need("url")).toString(),
                   // The reviewer's own key, as the reviewer sends it; read here, never printed.
                   key: secretFile(
                     join(settings().FACTORY_STATE_DIR, BRIDGE_KEY_FILE),
@@ -647,6 +706,156 @@ async function main(argv: string[]): Promise<number> {
       ))
         ? 0
         : 1;
+    }
+    case "publication-verify": {
+      const need = (name: "url" | "repo" | "pr" | "producer" | "reviewer-actor") => {
+        const value = values[name];
+        if (!value) {
+          throw new Error(`publication-verify needs --${name}; see \`pnpm factory --help\`.`);
+        }
+        return value;
+      };
+      const number = (value: string, flag: string): number => {
+        if (!/^[1-9]\d*$/.test(value)) throw new Error(`--${flag} must be a positive number.`);
+        return Number(value);
+      };
+      if (values.recovery && !values["cron-secret-file"]) {
+        throw new Error("--recovery needs --cron-secret-file with your copy of CRON_SECRET.");
+      }
+      const team = board({
+        ...(values.team ? { team: values.team } : {}),
+        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
+      });
+      return (await publicationAcceptance(
+        {
+          url: need("url"),
+          repository: need("repo"),
+          pr: number(need("pr"), "pr"),
+          channel: values.channel ?? "review",
+          producer: need("producer"),
+          reviewerActor: need("reviewer-actor"),
+          waitSeconds: values.wait ? number(values.wait, "wait") : 900,
+          deniedWaitSeconds: values["denied-wait"]
+            ? number(values["denied-wait"], "denied-wait")
+            : 60,
+          ...(values["github-token-file"]
+            ? { githubToken: secretFile(values["github-token-file"], "GitHub read token") }
+            : {}),
+          ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+          ...(values.recovery
+            ? {
+                recovery: {
+                  cronSecret: secretFile(values["cron-secret-file"] ?? "", "cron secret"),
+                  scheduleWaitSeconds: values["schedule-wait"]
+                    ? number(values["schedule-wait"], "schedule-wait")
+                    : 660,
+                },
+              }
+            : {}),
+        },
+        { board: team, deployedCrons },
+      ))
+        ? 0
+        : 1;
+    }
+    case "journey-verify": {
+      const need = (
+        name: "url" | "repo" | "webhook-secret-file" | "producer" | "reviewer-actor" | "general-pr",
+      ) => {
+        const value = values[name];
+        if (!value) throw new Error(`journey-verify needs --${name}; see \`pnpm factory --help\`.`);
+        return value;
+      };
+      const number = (value: string, flag: string): number => {
+        if (!/^[1-9]\d*$/.test(value)) throw new Error(`--${flag} must be a positive number.`);
+        return Number(value);
+      };
+      const optional = (flag: "spec-pr" | "incomplete-pr" | "fork-pr") => {
+        const value = values[flag];
+        return value ? number(value, flag) : undefined;
+      };
+      const team = board({
+        ...(values.team ? { team: values.team } : {}),
+        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
+      });
+      const [specPr, incompletePr, forkPr] = [
+        optional("spec-pr"),
+        optional("incomplete-pr"),
+        optional("fork-pr"),
+      ];
+      const outcome = await journeyAcceptance(
+        {
+          kind: "deployed",
+          url: need("url"),
+          repository: need("repo"),
+          webhookSecret: secretFile(need("webhook-secret-file"), "webhook secret"),
+          producer: need("producer"),
+          reviewerActor: need("reviewer-actor"),
+          channel: values.channel ?? "review",
+          ...(values.team ? { team: values.team } : {}),
+          ...(values["board-name"] ? { boardName: values["board-name"] } : {}),
+          generalPr: number(need("general-pr"), "general-pr"),
+          ...(specPr ? { specPr } : {}),
+          ...(incompletePr ? { incompletePr } : {}),
+          ...(forkPr ? { forkPr } : {}),
+          ...(values["disallowed-repo"] ? { disallowedRepository: values["disallowed-repo"] } : {}),
+          ...(values["repository-access"]
+            ? {
+                repositoryAccess: {
+                  url: new URL("/api/github/repository-access", need("url")).toString(),
+                  gatewayUrl: new URL("/api/board-gateway", need("url")).toString(),
+                  // The reviewer's own key, as the reviewer sends it; read here, never printed.
+                  key: secretFile(
+                    join(settings().FACTORY_STATE_DIR, BRIDGE_KEY_FILE),
+                    "reviewer access key (run `pnpm factory bridge-access`)",
+                  ),
+                },
+              }
+            : {}),
+          intakeWaitSeconds: values["intake-wait"]
+            ? number(values["intake-wait"], "intake-wait")
+            : 120,
+          waitSeconds: values.wait ? number(values.wait, "wait") : 1800,
+          deniedWaitSeconds: values["denied-wait"]
+            ? number(values["denied-wait"], "denied-wait")
+            : 60,
+          ...(values["github-token-file"]
+            ? { githubToken: secretFile(values["github-token-file"], "GitHub read token") }
+            : {}),
+          ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+        },
+        {
+          board: team,
+          reviewerRunning,
+          startReviewer: up,
+          reviewerSettings,
+          composeServices: () => {
+            try {
+              return compose(ctx, ["config", "--services"]).split("\n").filter(Boolean);
+            } catch {
+              return null;
+            }
+          },
+          sessionsForAttempt: (attempt) => {
+            try {
+              return listSessions(ctx)
+                .filter((session) => session.attempt === attempt)
+                .map((session) => session.sessionId);
+            } catch {
+              return null;
+            }
+          },
+          readEvidence: (path) => {
+            try {
+              return JSON.parse(readFileSync(resolve(ROOT, path), "utf8"));
+            } catch {
+              return null;
+            }
+          },
+          deployedCrons,
+        },
+      );
+      return outcome === "PASS" ? 0 : 1;
     }
     default:
       console.error(USAGE);

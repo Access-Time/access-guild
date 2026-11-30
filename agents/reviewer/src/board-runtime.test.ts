@@ -35,7 +35,7 @@ function env(): NodeJS.ProcessEnv {
     PORT: String((eve.address() as AddressInfo).port),
     BOARD_REVIEW_CHANNEL: "review",
     BOARD_TRUSTED_PRODUCER: board.trustedProducer,
-    // The bridge's origin: the runtime derives the gateway (`/api/board`) from it.
+    // The bridge's origin: the runtime derives the gateway (`/api/board-gateway`) from it.
     GITHUB_BRIDGE_URL: new URL(board.settings.gatewayUrl).origin,
     BRIDGE_KEY_FILE: board.settings.keyFile,
   };

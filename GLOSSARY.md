@@ -101,7 +101,26 @@ The `github-bridge` actor (`<principal>+github-bridge`) of the GitHub bridge's p
 _Avoid_: GitHub user, bot label
 
 **Publication status**:
-The downstream delivery state of an accepted review result, such as pending, published or failed. It is separate from review-task completion and the report's code verdict.
+The downstream delivery state of an accepted review result: `pending` (a delivery attempt started, or failed transiently and waits for publication recovery, with its cause and retry context), `published` (GitHub confirmed the review's id and URL), `withheld` (the result is no authority to publish, or no longer the PR's current review) or `failed` (delivery could not proceed and needs the operator, with its cause). The bridge's publisher records it on the review task as a publication record and a `publication` label. It is separate from review-task completion and the report's code verdict.
+_Avoid_: Receipt (for the publication record)
+
+**Delivery attempt**:
+One numbered try at publishing one completion's accepted result to GitHub, started by the watcher, a scheduled publication recovery run or the operator. Its first publication record is its lock, so concurrent runs never deliver the same attempt twice. It is not a review attempt: it never reruns review or touches the completed task.
+_Avoid_: Retry job, republish
+
+**Publication recovery**:
+The GitHub bridge delivering, every five minutes and on the operator's demand, the completed review tasks whose wake-up was missed or whose delivery is still `pending`, from their saved reports on Board. It reconciles GitHub by the publication marker before any write, and Board and GitHub are its only record. Board completion, the GitHub review and Board's publication record stay separate transactions with no exactly-once guarantee across them.
+_Avoid_: Republish, backfill
+
+**Publication marker**:
+The identity of one accepted result's GitHub review (task, attempt and report digest), hidden in the review body, by which the bridge finds a review it already published instead of posting another. A new review task has a new marker, so a fresh attempt at the same head is a new review, not a duplicate.
+
+**Journey acceptance**:
+The operator's proof of the whole review path on real services: a controlled repository's seeded PRs go from GitHub's signed delivery through the deployed GitHub bridge and the hosted task board to the Docker reviewer's real analysis, and come back as GitHub COMMENT reviews with publication records (`pnpm factory journey-verify`). It composes the narrower acceptance commands and lists every prerequisite it could not prove as a blocker, never as a pass.
+_Avoid_: End-to-end test, smoke test
+
+**Rehearsal**:
+A run of an acceptance command against local doubles (built bridge functions, the GitHub double, Board's local backend, a stand-in review analysis), so the operator's hosted run is not its first run. A rehearsal proves the pieces agree; it is not acceptance, which always uses the real services.
 
 **Model endpoint**:
 The OpenAI-compatible model API the reviewer calls, run outside this project (for example the model-proxy project, CLIProxyAPI in Docker). It holds the provider logins; the reviewer holds only the client key it issued. Eve reports the reviewer's model as `model-endpoint/<model>`.

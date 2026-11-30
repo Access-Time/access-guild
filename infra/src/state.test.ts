@@ -385,7 +385,7 @@ describe("repository access through the GitHub bridge", () => {
 
     expect(configureBridgeAccess({ envFile, url: "https://bridge.example.test" })).toEqual({
       url: URL,
-      gatewayUrl: "https://bridge.example.test/api/board",
+      gatewayUrl: "https://bridge.example.test/api/board-gateway",
       generated: true,
     });
     const key = read(keyFile()).trim();
@@ -413,7 +413,7 @@ describe("repository access through the GitHub bridge", () => {
     });
 
     expect(configureBridgeAccess({ envFile, url: URL })).toMatchObject({
-      gatewayUrl: "https://bridge.example.test/api/board",
+      gatewayUrl: "https://bridge.example.test/api/board-gateway",
       reviewerActor: "vercel:project:prj_bridge:production+reviewer",
     });
   });

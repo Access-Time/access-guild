@@ -86,6 +86,8 @@ export async function startBridgeBoard(channel = "review"): Promise<BridgeBoard>
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
       }
+      // A publication watcher's tail long-polls the board until the process ends.
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     },
   };

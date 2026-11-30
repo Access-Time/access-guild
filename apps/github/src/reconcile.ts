@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { BoardError } from "@vercel/board";
 import {
   type Admission,
@@ -17,6 +17,7 @@ import {
   type OpenPullRequest,
 } from "./github-app.ts";
 import { RECONCILE_INTERVAL_MS } from "./reconcile-schedule.ts";
+import { type RunKind, runKind, scheduledRunRefusal } from "./scheduled-run.ts";
 import { obsoleteTasks, ReviewTasksTruncated, reviewTasksOf } from "./supersession.ts";
 
 export interface ReconcileOptions {
@@ -41,11 +42,7 @@ const DEFAULT_BUDGET_MS = 40_000;
 const DEFAULT_ADMISSION_DEADLINE_MS = 8_000;
 const DEFAULT_PULL_REQUESTS_PER_RUN = 100;
 const DEFAULT_MAX_PAGES = 10;
-/** Vercel recommends a random `CRON_SECRET` of at least 16 characters. */
-const MIN_SECRET_LENGTH = 16;
 const RETRY = "the next reconciliation run retries";
-
-type RunKind = "scheduled" | "operator";
 
 interface RepositoryReport {
   repository: string;
@@ -65,15 +62,6 @@ type PullRequestReport = {
   outcome: Admission["outcome"] | "current";
   status?: number;
 } & Record<string, unknown>;
-
-function digest(value: string): Buffer {
-  return createHash("sha256").update(value).digest();
-}
-
-/** Constant-time check of `Authorization: Bearer <secret>`, as Vercel sends `CRON_SECRET`. */
-function authorized(header: string | null, secret: string): boolean {
-  return header !== null && timingSafeEqual(digest(header), digest(`Bearer ${secret}`));
-}
 
 /** Why GitHub refused or failed a repository's listing, as a recoverable report. */
 function repositoryFailure(error: unknown): Pick<RepositoryReport, "outcome" | "reason"> {
@@ -118,8 +106,7 @@ export function createReconcileHandler(
     const started = performance.now();
     const receivedAt = new Date(now());
     const runId = randomUUID();
-    // Vercel's scheduler marks its invocations; anything else authenticated is the operator.
-    const run: RunKind = request.headers.has("x-vercel-cron-schedule") ? "scheduled" : "operator";
+    const run: RunKind = runKind(request);
     const finish = (status: number, outcome: string, details: Record<string, unknown>) => {
       log({ event: "reconciliation", runId, run, status, outcome, ...details });
       return Response.json({ outcome, runId, run, ...details }, { status });
@@ -137,17 +124,8 @@ export function createReconcileHandler(
       }
       throw error;
     }
-    if (!config.reconciliationSecret) {
-      return finish(500, "failed", { reason: "bridge misconfigured: CRON_SECRET is not set" });
-    }
-    if (config.reconciliationSecret.length < MIN_SECRET_LENGTH) {
-      return finish(500, "failed", {
-        reason: `bridge misconfigured: CRON_SECRET must be at least ${MIN_SECRET_LENGTH} characters`,
-      });
-    }
-    if (!authorized(request.headers.get("authorization"), config.reconciliationSecret)) {
-      return finish(401, "rejected", { reason: "missing or wrong reconciliation secret" });
-    }
+    const refusal = scheduledRunRefusal(request, config);
+    if (refusal) return finish(refusal.status, refusal.outcome, { reason: refusal.reason });
     const fromParam = new URL(request.url).searchParams.get("from");
     if (fromParam !== null && !/^\d{1,9}$/.test(fromParam)) {
       return finish(400, "rejected", { reason: "from must be a non-negative integer" });
