@@ -44,7 +44,7 @@ function start(
   const worker = startReviewWorker({
     board: board.reviewer,
     channel: "review",
-    trustedProducer: board.principals.bridge,
+    trustedProducer: board.trustedProducer,
     analysis,
     log: process.env.DEBUG_WORKER ? (line) => console.log(line) : () => {},
     retryDelayMs: 0,

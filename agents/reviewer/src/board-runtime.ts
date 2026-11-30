@@ -1,7 +1,7 @@
 import { BoardError } from "@vercel/board";
 import { acceptanceFixtures } from "./acceptance-fixtures.ts";
 import { boardSettings, reviewerBoard } from "./board-access.ts";
-import { DEFAULT_SECRET_FILES, readCredential } from "./credentials.ts";
+import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { type EveSessions, eveSessions } from "./eve-session.ts";
 import { bridgeRepositorySource } from "./repository-access.ts";
 import { repositoryWorkspace } from "./repository-workspace.ts";
@@ -62,9 +62,11 @@ export interface BoardRuntime {
 
 /**
  * Starts the reviewer's Board lifecycle inside the Eve server process: it waits for Eve to be
- * ready, confirms who the Board credential is, then runs the review worker. Returns null when no
- * review channel is configured. A partial configuration or a missing credential throws, which
- * stops startup with the cause.
+ * ready, confirms the actor the Board gateway gives it, then runs the review worker. Returns null
+ * when no review channel is configured. A partial configuration or a missing reviewer access key
+ * throws, which stops startup with the cause. A gateway that rejects the key (401) is a
+ * configuration error: nothing is claimed until the operator fixes it and restarts the reviewer.
+ * A gateway that cannot answer is retried, as a Board outage is.
  */
 export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRuntime | null {
   const settings = boardSettings(env);
@@ -72,8 +74,7 @@ export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRu
     log("off: no Board review channel configured (run `pnpm factory board-setup`)");
     return null;
   }
-  // Fail closed at startup rather than at the first Board call.
-  readCredential(settings.tokenFile, "Board credential");
+  // Fails closed at startup, naming the key, rather than at the first Board call.
   const board = reviewerBoard(settings);
   const baseUrl = `http://127.0.0.1:${env.PORT ?? "3000"}`;
   const analysis = runtimeAnalysis(
@@ -89,15 +90,31 @@ export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRu
       try {
         const me = await board.me();
         log(
-          `Board identity ${me.actor}; working channel ${settings.channel} for ${settings.trustedProducer}`,
+          `Board identity ${me.actor} through the Board gateway; working channel ${settings.channel} for ${settings.trustedProducer}`,
         );
         break;
       } catch (error) {
+        if (error instanceof BoardError && error.status === 401) {
+          log(
+            "halted: config failure: Board gateway rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ. Fix it (run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY) and restart the reviewer (`pnpm factory up`); no work is claimed.",
+          );
+          return;
+        }
         const cause = error instanceof BoardError ? `${error.status} ${error.code}` : "unreachable";
         log(
-          `Board credential not accepted (${cause}); no work is claimed. Fix it with \`pnpm factory board-setup\`; retrying in ${IDENTITY_RETRY_MS / 1000}s.`,
+          `Board gateway did not answer who the reviewer is (${cause}); no work is claimed yet, retrying in ${IDENTITY_RETRY_MS / 1000}s.`,
         );
-        await new Promise((resolve) => setTimeout(resolve, IDENTITY_RETRY_MS));
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, IDENTITY_RETRY_MS);
+          stopping.signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
       }
     }
     if (stopping.signal.aborted) return;

@@ -111,9 +111,9 @@ export interface ReviewWorkerOptions {
   /** The review channel; tasks anywhere else are never worked. */
   channel: string;
   /**
-   * The only producer whose review tasks are accepted: a principal ID (the bridge project's
-   * production principal) matching a task's owner, or an actor ID (`<principal>+<profile>`)
-   * matching who made it. Never a handle or display name.
+   * The only producer whose review tasks are accepted: the bridge producer actor
+   * (`<bridge principal>+github-bridge`), matching who made a task. Never a principal alone: the
+   * reviewer's own writes, through the Board gateway, share the bridge's principal.
    */
   trustedProducer: string;
   analysis: ReviewAnalysis;
@@ -236,7 +236,7 @@ function reportSummary(report: ReviewReport): string {
 function untrusted(task: MessageView, channel: string, trustedProducer: string): string | null {
   if (!task.task) return "not a task";
   if (task.channel !== channel) return `channel ${task.channel} is not the review channel`;
-  if (task.task.owner !== trustedProducer && task.task.by !== trustedProducer) {
+  if (task.task.by !== trustedProducer) {
     return `producer ${task.task.by} is not the trusted producer`;
   }
   if (task.from !== null) return "root was imported by sync, not written on Board";
@@ -275,8 +275,6 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   const claimWaitSeconds = options.claimWaitSeconds ?? DEFAULT_CLAIM_WAIT_SECONDS;
   const releasedBackoffMs = options.releasedBackoffMs ?? DEFAULT_RELEASED_BACKOFF_MS;
-  /** Claim-and-wait takes another owner's tasks only when named by principal ID. */
-  const producerOwner = trustedProducer.split("+")[0] ?? trustedProducer;
   const log = options.log ?? ((line: string) => console.log(`[board-worker] ${line}`));
   const stopping = new AbortController();
   /** Set when an auth/config failure means no further work can succeed until the operator acts. */
@@ -894,7 +892,6 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         {
           channel,
           label: { kind: "review" },
-          from: [producerOwner],
           wait: claimWaitSeconds,
           lease: leaseSeconds,
         },
@@ -902,6 +899,14 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       );
     } catch (error) {
       if (stopping.signal.aborted) return null;
+      if (error instanceof BoardError && error.status === 401) {
+        halted =
+          "config failure: Board gateway rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ";
+        log(
+          `halted: ${halted}. Fix it (run \`pnpm factory bridge-access\` and store that key as the bridge's REVIEWER_ACCESS_KEY) and restart the reviewer (\`pnpm factory up\`); queued tasks stay ready.`,
+        );
+        return null;
+      }
       log(`claim-and-wait failed, asking again shortly: ${errorText(error)}`);
       await pause(CLAIM_RETRY_MS, stopping.signal);
       return null;

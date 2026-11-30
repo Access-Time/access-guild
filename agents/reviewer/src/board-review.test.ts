@@ -117,7 +117,7 @@ async function startReviewer() {
   worker = startReviewWorker({
     board: board.reviewer,
     channel: "review",
-    trustedProducer: board.principals.bridge,
+    trustedProducer: board.trustedProducer,
     analysis: runtimeAnalysis(
       { REVIEW_WORKSPACE_DIR: root },
       eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile }),

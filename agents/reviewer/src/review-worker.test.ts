@@ -6,6 +6,8 @@ import {
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bridgeRepositorySource } from "./repository-access.ts";
+import type { RepositoryRemote } from "./repository-workspace.ts";
 import {
   type ReviewAnalysis,
   type ReviewAnalysisResult,
@@ -46,7 +48,7 @@ function start(
   const worker = startReviewWorker({
     board: board.reviewer,
     channel: "review",
-    trustedProducer: board.principals.bridge,
+    trustedProducer: board.trustedProducer,
     analysis,
     log: process.env.DEBUG_WORKER ? (line) => console.log(line) : () => {},
     retryDelayMs: 0,
@@ -108,6 +110,19 @@ describe("reviewer working trusted review tasks from Board", () => {
     expect(report.binding.attemptId).toBe(calls[0]?.input.attemptId);
     expect(report.findings).toEqual(failingReview.findings);
     expect(report.sessions).toEqual(["ses_review_1"]);
+
+    // All of it went through the Board gateway's allowlist, none of it refused.
+    const routes = new Set(board.gateway.logs.map((entry) => `${entry.route} ${entry.outcome}`));
+    for (const route of [
+      "POST /tasks/claim",
+      "POST /tasks/:id/<claim write>",
+      "POST /messages",
+      "POST /attachments",
+      "GET /messages/:id",
+    ]) {
+      expect(routes).toContain(`${route} forwarded`);
+    }
+    expect(board.gateway.logs.filter((entry) => entry.outcome !== "forwarded")).toEqual([]);
   });
 });
 
@@ -550,7 +565,11 @@ describe("work the reviewer refuses", () => {
 
     await lookingAWhile();
     await expectUntouched(id, calls);
-    expect(await reviewer.consider(id)).toMatchObject({ outcome: "denied" });
+    // The gateway narrows the reviewer to the review channel: it cannot even read the task.
+    expect(await reviewer.consider(id)).toMatchObject({
+      outcome: "skipped",
+      reason: expect.stringMatching(/review-elsewhere|forbidden|not found/i),
+    });
     await expectUntouched(id, calls);
   });
 
@@ -570,10 +589,10 @@ describe("work the reviewer refuses", () => {
     await expectUntouched(task.id, calls);
   });
 
-  it("releases and logs a claimed task that fails the trust re-check, without working it", async () => {
-    // The bridge's profile name on the reviewer's own principal: claim-and-wait answers the
-    // reviewer's own tasks, so it claims this one, and the re-check refuses its producer.
-    const { id } = await admitReviewTask(board.reviewer.as("github-bridge"));
+  it("trusts only the bridge producer actor: another profile of the bridge's principal is claimed, released and logged", async () => {
+    // The bridge's principal with another profile: claim-and-wait answers the principal's tasks,
+    // so it claims this one, and the re-check refuses its producer.
+    const { id } = await admitReviewTask(board.bridgeDeployment.as("triage"));
     const { analysis, calls } = recordingAnalysis(board.bridge);
     const lines: string[] = [];
     start(analysis, { log: (line) => lines.push(line) });
@@ -592,6 +611,31 @@ describe("work the reviewer refuses", () => {
     expect((await taskOf(id))?.epoch).toBe(1);
   });
 
+  it("releases a task the gateway should never answer, forced into claim-and-wait by a fault", async () => {
+    const { id } = await admitReviewTask(board.impostor);
+    // A faulty gateway answers claim-and-wait with the impostor's task, claimed by ID.
+    board.intercept(async ({ method, path, send }) => {
+      if (method !== "POST" || path !== "/tasks/claim") return undefined;
+      board.intercept(null);
+      return send("POST", `/tasks/${id}/claim`, { lease: 300 });
+    });
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    const lines: string[] = [];
+    start(analysis, { log: (line) => lines.push(line) });
+
+    const released = await until(
+      async () => lines,
+      (logged) => logged.some((line) => line.startsWith(`task ${id} released:`)),
+    );
+    expect(released.find((line) => line.startsWith(`task ${id} released:`))).toMatch(
+      /not the trusted producer/,
+    );
+    const task = await taskOf(id);
+    expect(task?.state).toBe("ready");
+    expect(task?.epoch).toBe(1);
+    expect(calls).toHaveLength(0);
+  });
+
   it("fails a trusted task whose review request is unreadable, without reasoning", async () => {
     const { task } = await board.bridge.tasks.create("review", {
       text: 'Review acme/web#1\n\n```review-request\n{"schema":"nope"}\n```',
@@ -607,5 +651,86 @@ describe("work the reviewer refuses", () => {
     );
     expect(state?.reason).toMatch(/review request is invalid/);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("the reviewer's way to Board: the bridge's Board gateway", () => {
+  it("halts as a configuration problem when the gateway rejects the reviewer access key", async () => {
+    board.gateway.config.reviewerAccessKey = "another-reviewer-access-key-0123456789";
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    const lines: string[] = [];
+    start(analysis, { claimWaitSeconds: 1, log: (line) => lines.push(line) });
+
+    const logged = await until(
+      async () => lines,
+      (seen) => seen.some((line) => line.startsWith("halted:")),
+    );
+    const halted = logged.find((line) => line.startsWith("halted:")) ?? "";
+    expect(halted).toMatch(/Board gateway rejected the reviewer access key \(401\)/);
+    expect(halted).toMatch(/pnpm factory bridge-access/);
+    expect(halted).not.toContain(board.reviewerToken);
+
+    // Halted until restarted: a task admitted once the key matches again stays ready.
+    board.gateway.config.reviewerAccessKey = board.reviewerToken;
+    const { id } = await admitReviewTask(board.bridge);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect((await taskOf(id))?.epoch).toBe(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("gets repository access from the bridge for the task the gateway claimed for it", async () => {
+    const { github, url } = board.gateway.repositoryAccess;
+    const request = reviewRequest();
+    github.addPullRequest({
+      owner: "acme",
+      repo: "web",
+      repositoryId: request.repository.id,
+      number: request.pullRequest.number,
+      headSha: request.pullRequest.head.sha,
+      baseSha: request.pullRequest.base.sha,
+    });
+    github.install(77, [request.repository.id], { metadata: "read", contents: "read" });
+    const { id } = await admitReviewTask(board.bridge, request);
+    const remotes: RepositoryRemote[] = [];
+    const { analysis } = recordingAnalysis(board.bridge, async ({ taskId, signal }) => {
+      const source = bridgeRepositorySource({
+        bridgeUrl: url,
+        keyFile: board.settings.keyFile,
+        taskId,
+        repository: { id: request.repository.id, fullName: request.repository.fullName },
+        headSha: request.pullRequest.head.sha,
+        signal,
+      });
+      remotes.push(await source.remote({ refresh: false }));
+      return failingReview;
+    });
+    start(analysis);
+
+    await settled(id, "completed");
+    expect(remotes).toHaveLength(1);
+    expect(remotes[0]?.token).toBe(github.mintedTokens.at(-1));
+  });
+
+  it("rides out a gateway outage as a Board outage, then works the task", {
+    timeout: 20_000,
+  }, async () => {
+    let refused = 0;
+    board.intercept(({ method, path }) => {
+      if (method !== "POST" || path !== "/tasks/claim") return undefined;
+      refused += 1;
+      board.intercept(null);
+      return new Response("bridge unavailable", { status: 503 });
+    });
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis);
+
+    await until(
+      () => taskOf(id),
+      (task) => task?.state === "completed",
+      15_000,
+    );
+    expect(refused).toBe(1);
+    expect(calls).toHaveLength(1);
   });
 });
