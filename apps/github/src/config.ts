@@ -1,4 +1,5 @@
 import { type BridgeConfig, BridgeConfigError } from "./admission.ts";
+import type { BoardGatewayConfig } from "./board-gateway.ts";
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** A user login, or an App's bot account `<app slug>[bot]`, which ordinary accounts cannot take. */
@@ -41,6 +42,19 @@ export function configFromEnvironment(env: NodeJS.ProcessEnv = process.env): Bri
     automationAllowlist,
     // Compared exactly as Vercel sends it to scheduled runs; checked where it is used.
     ...(env.CRON_SECRET ? { reconciliationSecret: env.CRON_SECRET } : {}),
+    ...(env.REVIEWER_ACCESS_KEY ? { reviewerAccessKey: env.REVIEWER_ACCESS_KEY } : {}),
+  };
+}
+
+/**
+ * The Board gateway's settings, read per request: the review channel it narrows every call to,
+ * and `REVIEWER_ACCESS_KEY`, checked where it is used. It needs no GitHub settings.
+ */
+export function boardGatewayConfigFromEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+): BoardGatewayConfig {
+  return {
+    reviewChannel: required(env, "BOARD_REVIEW_CHANNEL"),
     ...(env.REVIEWER_ACCESS_KEY ? { reviewerAccessKey: env.REVIEWER_ACCESS_KEY } : {}),
   };
 }

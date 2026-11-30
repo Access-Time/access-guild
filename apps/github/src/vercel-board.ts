@@ -1,22 +1,33 @@
 import { type Board, board } from "@vercel/board";
 import type { ReviewTaskBoard } from "./admission.ts";
+import type { BoardGatewayBoard } from "./board-gateway.ts";
 import type { RepositoryAccessBoard } from "./repository-access.ts";
 
 /** Default producer profile: the bridge deployment writes review tasks as `<project principal>+github-bridge`. */
 const DEFAULT_PRODUCER_PROFILE = "github-bridge";
 
+let deployment: Board | undefined;
 let producer: Board | undefined;
 
 /**
  * The bridge deployment's Board handle. On Vercel it authenticates with the deployment's OIDC
  * token as its project, so no Board credential is stored; `BOARD_NAME` picks a named team board.
- * Webhook admission and reconciliation share it, so both write as the same producer profile and
- * their idempotency keys meet.
+ */
+function deploymentBoard(): Board {
+  deployment ??= board(
+    process.env.BOARD_NAME?.trim() ? { name: process.env.BOARD_NAME.trim(), ensure: false } : {},
+  );
+  return deployment;
+}
+
+/**
+ * The producer profile of the deployment's handle. Webhook admission and reconciliation share
+ * it, so both write as the same producer profile and their idempotency keys meet.
  */
 function producerBoard(): Board {
-  producer ??= board(
-    process.env.BOARD_NAME?.trim() ? { name: process.env.BOARD_NAME.trim(), ensure: false } : {},
-  ).as(process.env.BOARD_PRODUCER_PROFILE?.trim() || DEFAULT_PRODUCER_PROFILE);
+  producer ??= deploymentBoard().as(
+    process.env.BOARD_PRODUCER_PROFILE?.trim() || DEFAULT_PRODUCER_PROFILE,
+  );
   return producer;
 }
 
@@ -35,4 +46,9 @@ export const reviewTasks: ReviewTaskBoard = {
 export const reviewTaskReader: RepositoryAccessBoard = {
   me: () => producerBoard().me(),
   thread: (id, range) => producerBoard().thread(id, range),
+};
+
+/** The deployment's handle for the Board gateway, which acts only through its `reviewer` profile. */
+export const gatewayBoard: BoardGatewayBoard = {
+  as: (profile, options) => deploymentBoard().as(profile, options),
 };

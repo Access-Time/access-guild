@@ -1,4 +1,3 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
 import { type Board, BoardError } from "@vercel/board";
 import { z } from "zod";
@@ -14,6 +13,7 @@ import {
   GitHubAppRejected,
   GitHubUnavailable,
 } from "./github-app.ts";
+import { reviewerAccessRefusal } from "./reviewer-access-key.ts";
 
 /** The Board reads the route needs: its own identity and a task's thread root. */
 export type RepositoryAccessBoard = Pick<Board, "me" | "thread">;
@@ -30,13 +30,9 @@ export interface RepositoryAccessOptions {
 /** The only permissions a grant can carry; `contents` is required, the rest when accepted. */
 const REQUIRED = "contents";
 const OPTIONAL_READS = ["metadata", "pull_requests", "issues", "checks", "statuses"] as const;
-/** A random key of this length is far beyond guessing; shorter values are refused. */
-const MIN_KEY_LENGTH = 32;
 const DEFAULT_DEADLINE_MS = 8_000;
 
 const body = z.object({ taskId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/) }).strict();
-
-const digest = (value: string) => createHash("sha256").update(value).digest();
 
 /**
  * `POST /api/github/repository-access`: a read-only GitHub capability for the repository of a
@@ -74,17 +70,12 @@ export function createRepositoryAccessHandler(
       }
       throw error;
     }
-    const key = config.reviewerAccessKey;
-    if (!key || key.length < MIN_KEY_LENGTH) {
-      return refuse(
-        500,
-        "failed",
-        `bridge misconfigured: REVIEWER_ACCESS_KEY is unset or shorter than ${MIN_KEY_LENGTH} characters`,
-      );
-    }
-    const authorization = request.headers.get("authorization");
-    if (!authorization || !timingSafeEqual(digest(authorization), digest(`Bearer ${key}`))) {
-      return refuse(401, "rejected", "missing or wrong reviewer access key");
+    const unauthorized = reviewerAccessRefusal(
+      config.reviewerAccessKey,
+      request.headers.get("authorization"),
+    );
+    if (unauthorized) {
+      return refuse(unauthorized.status, unauthorized.outcome, unauthorized.reason);
     }
     const parsed = body.safeParse(await request.json().catch(() => undefined));
     if (!parsed.success) return refuse(400, "rejected", "body must be { taskId }");
