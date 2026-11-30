@@ -502,10 +502,6 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
     offline.task?.state === "completed" && offline.task.epoch === 1 && !!offline.result,
     { task: offlineTask.id, state: offline.task?.state, epoch: offline.task?.epoch },
   );
-  record(
-    "restarted reviewer resumed its event feed from the saved cursor",
-    afterRestart.some((line) => line.startsWith("event feed resuming after cursor")),
-  );
   const killed = view(killedTask.id);
   const resumed = killed.mine("review-attempt-resumed");
   record(

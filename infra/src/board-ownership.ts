@@ -151,7 +151,7 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
       id: request.requestId,
       noSync: true,
     });
-    // Races the reviewer, which hears of the new task through its event feed.
+    // Races the reviewer, whose claim-and-wait answers as soon as the task is ready.
     let claim: ClaimedTask | null = null;
     let raced: string | null = null;
     try {
