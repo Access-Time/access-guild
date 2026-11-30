@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
-import { boardAcceptance } from "./board-acceptance.ts";
+import { boardAcceptance, dockerReviewer } from "./board-acceptance.ts";
 import { bridgeAcceptance, reconcileOnDemand } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
@@ -23,6 +23,7 @@ import {
   listSessions,
   showSessions,
 } from "./evidence.ts";
+import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptance.ts";
 import {
   BRIDGE_KEY_FILE,
   bootstrapState,
@@ -85,9 +86,10 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  comment and a read-only caller's refused command. --missed-pr checks recovery
                  of a PR opened while the App's webhook was inactive: the five-minute schedule
                  registered on the deployment admitted it, unauthenticated runs are refused, and
-                 an on-demand run duplicates nothing. --repository-access checks, while the
-                 task is claimed, that the bridge grants the reviewer's key (from the state
-                 directory) a read-only token scoped to the task's repository that reads the
+                 an on-demand run duplicates nothing. --repository-access claims the task as
+                 the reviewer through the bridge's Board gateway with the reviewer's key (from
+                 the state directory) and checks, while it is claimed, that the bridge grants
+                 that key a read-only token scoped to the task's repository that reads the
                  pinned head, cannot write or see --disallowed-repo, and is refused after release.
                  Uses your Vercel login for Board; never prints the webhook or cron secret,
                  the reviewer access key or a granted token.
@@ -107,15 +109,22 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  reviewer access key in the state directory once (--rotate replaces it).
                  The key is never printed: store the same file as the bridge project's
                  sensitive REVIEWER_ACCESS_KEY (see README), then \`pnpm factory up\`.
-  board-verify --team SLUG [--board-name NAME] [--producer-profile NAME] [--idle SECONDS]
-               [--wait SECONDS] [--evidence DIR]
-                 Hosted acceptance of the reviewer's Board lifecycle with your Vercel login:
-                 zero idle inference, untrusted, mislabelled, wrong-channel and directly
-                 referenced tasks left unclaimed, and a trusted task claimed, reviewed in a
-                 fresh Eve session and completed with an accepted report. Each trusted task
-                 reviews a synthetic fixture PR the run stages in the reviewer (no bridge
-                 needed), with real analysis; --wait defaults to 600. Needs BOARD_TRUSTED_PRODUCER
-                 to be your own \`<principal>+<profile>\` actor for the run (see README).`;
+  board-verify --team SLUG [--board-name NAME] --repo OWNER/NAME --pr N
+               --webhook-secret-file PATH --requester LOGIN [--requester-id N]
+               [--idle SECONDS] [--wait SECONDS] [--evidence DIR]
+  board-verify --fixture-repository DIR
+                 Hosted acceptance of the reviewer's Board lifecycle through the deployed
+                 bridge. The bridge admits every trusted task from a signed synthetic
+                 \`@reviewer review\` comment by --requester (write access) on the acceptance
+                 PR, which must be open between board-verify's fixture branches
+                 (--fixture-repository writes them for you to push). Each task is reviewed with
+                 real analysis from the fixture staged under the bridge's request id. Checks
+                 zero idle inference, work by other principals left unclaimed, the completed
+                 task and its accepted report, the Board gateway's refusals (task creation,
+                 top-level post, edit, label change, another channel), claim loss, ownership
+                 and recovery (the reviewer is stopped, killed and restarted). Stand-ins of
+                 the reviewer act through the gateway with the reviewer access key. Your
+                 Vercel login observes, cancels and reopens. --wait defaults to 600.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -166,6 +175,16 @@ function reviewerRunning(): boolean {
 }
 
 /** Reads an operator-held secret file without ever printing it. */
+/** A GitHub account's numeric ID, from GitHub's public API. */
+async function githubUserId(login: string): Promise<string> {
+  const response = await fetch(`https://api.github.com/users/${encodeURIComponent(login)}`, {
+    headers: { accept: "application/vnd.github+json", "user-agent": "access-guild-board-verify" },
+  });
+  const id = response.ok ? ((await response.json()) as { id?: number }).id : undefined;
+  if (!id) throw new Error(`GitHub has no account ${login}; pass --requester-id.`);
+  return String(id);
+}
+
 function secretFile(path: string, what: string): string {
   const secret = readFileSync(resolve(path), "utf8").trim();
   if (!secret) throw new Error(`The ${what} file is empty.`);
@@ -240,7 +259,9 @@ async function main(argv: string[]): Promise<number> {
       "schedule-wait": { type: "string" },
       "token-file": { type: "string" },
       "vercel-login": { type: "boolean", default: false },
-      "producer-profile": { type: "string" },
+      requester: { type: "string" },
+      "requester-id": { type: "string" },
+      "fixture-repository": { type: "string" },
       idle: { type: "string" },
       rotate: { type: "boolean", default: false },
       "repository-access": { type: "boolean", default: false },
@@ -456,6 +477,7 @@ async function main(argv: string[]): Promise<number> {
             ? {
                 repositoryAccess: {
                   url: new URL("/api/github/repository-access", need("url")).toString(),
+                  gatewayUrl: new URL("/api/board", need("url")).toString(),
                   // The reviewer's own key, as the reviewer sends it; read here, never printed.
                   key: secretFile(
                     join(settings().FACTORY_STATE_DIR, BRIDGE_KEY_FILE),
@@ -545,16 +567,73 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "board-verify": {
+      if (values["fixture-repository"]) {
+        const target = resolve(values["fixture-repository"]);
+        const fixture = boardVerifyRepository();
+        try {
+          fixture.writeTo(target);
+        } finally {
+          fixture.dispose();
+        }
+        console.log(
+          `Wrote board-verify's fixture to ${target}. Push its branches to the enabled acceptance repository and open a PR from ${BOARD_VERIFY_BRANCHES.head} into ${BOARD_VERIFY_BRANCHES.base}:\n  git -C ${target} push <repository URL> ${BOARD_VERIFY_BRANCHES.base} ${BOARD_VERIFY_BRANCHES.head}\n  gh pr create --repo OWNER/NAME --base ${BOARD_VERIFY_BRANCHES.base} --head ${BOARD_VERIFY_BRANCHES.head} --title "board-verify fixture" --body "Acceptance fixture; keep it open."`,
+        );
+        return 0;
+      }
+      const need = (name: "repo" | "pr" | "webhook-secret-file" | "requester" | "team") => {
+        const value = values[name];
+        if (!value) throw new Error(`board-verify needs --${name}; see \`pnpm factory --help\`.`);
+        return value;
+      };
       const current = settings();
-      if (!values.team) throw new Error("board-verify needs --team; see `pnpm factory --help`.");
-      return (await boardAcceptance(ctx, current, {
-        team: values.team,
-        ...(values["board-name"] ? { boardName: values["board-name"] } : {}),
-        producerProfile: values["producer-profile"],
-        idleSeconds: values.idle ? Number(values.idle) : 90,
-        waitSeconds: values.wait ? Number(values.wait) : 600,
-        ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
-      }))
+      const channel = current.BOARD_REVIEW_CHANNEL;
+      const trustedProducer = current.BOARD_TRUSTED_PRODUCER;
+      const bridgeUrl = current.GITHUB_BRIDGE_URL;
+      if (!channel || !trustedProducer || !bridgeUrl) {
+        throw new Error(
+          "The reviewer is not set up for Board; run `pnpm factory bridge-access` and `pnpm factory board-setup` first.",
+        );
+      }
+      const login = need("requester");
+      const requesterId = values["requester-id"] ?? (await githubUserId(login));
+      if (!/^[1-9]\d*$/.test(requesterId)) throw new Error("--requester-id must be a number.");
+      const stateFile = (file: string) => join(current.FACTORY_STATE_DIR, file);
+      const reviewerKey = secretFile(
+        stateFile(BRIDGE_KEY_FILE),
+        "reviewer access key (run `pnpm factory bridge-access`)",
+      );
+      const webhookSecret = secretFile(need("webhook-secret-file"), "webhook secret");
+      const secrets: Record<string, string> = {
+        "reviewer access key": reviewerKey,
+        "webhook secret": webhookSecret,
+      };
+      for (const [label, file] of [
+        ["proxy client key", SECRET_FILES.reviewerProxyKey],
+        ["reviewer operator key", SECRET_FILES.reviewerEveKey],
+      ] as const) {
+        const value = readFileSync(stateFile(file), "utf8").trim();
+        if (value) secrets[label] = value;
+      }
+      const operator = board({
+        team: need("team"),
+        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
+      }).as(null);
+      return (await boardAcceptance(
+        {
+          bridgeUrl,
+          webhookSecret,
+          reviewerKey,
+          channel,
+          trustedProducer,
+          repository: need("repo"),
+          pr: Number(need("pr")),
+          requester: { login, id: Number(requesterId) },
+          idleSeconds: values.idle ? Number(values.idle) : 90,
+          waitSeconds: values.wait ? Number(values.wait) : 600,
+          ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+        },
+        { operator, reviewer: dockerReviewer(ctx), secrets },
+      ))
         ? 0
         : 1;
     }

@@ -19,6 +19,8 @@ export interface ScriptedTurn {
 export interface ScriptedMessage {
   sessionId: string;
   turn: number;
+  /** When the message reached the model. */
+  at: string;
   message: string;
   attempt?: string;
   outputSchema?: unknown;
@@ -50,15 +52,36 @@ export async function startScriptedEve(
     hang?: boolean;
     /** Stream reads that end before the session's last turn settled, as a dropped connection does. */
     droppedStreams?: number;
+    /**
+     * How long each turn takes, as a real model's does: the session is created at once, its turn
+     * settles later, and a stream read waits for it. Without it a turn settles before Eve answers.
+     */
+    turnMs?: number;
   } = {},
 ): Promise<ScriptedEve> {
   const tools = reviewTools(workspaceRoot);
   const messages: ScriptedMessage[] = [];
   const sessions: string[] = [];
   const requests: string[] = [];
-  const state = new Map<string, { attempt?: string; facts: object[]; turns: number }>();
+  const state = new Map<
+    string,
+    { attempt?: string; facts: object[]; turns: number; running?: Promise<void> }
+  >();
   let dropped = options.droppedStreams ?? 0;
   for (const id of options.existing ?? []) state.set(id, { facts: [], turns: 0 });
+
+  /** Runs a turn: at once, or in the background after `turnMs`, which stream reads wait for. */
+  async function startTurn(sessionId: string, message: ScriptedMessage): Promise<void> {
+    const session = state.get(sessionId);
+    if (!session) return;
+    if (options.turnMs === undefined) return runTurn(sessionId, message);
+    const delay = options.turnMs;
+    const previous = session.running ?? Promise.resolve();
+    session.running = previous.then(async () => {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      await runTurn(sessionId, message);
+    });
+  }
 
   async function runTurn(sessionId: string, message: ScriptedMessage): Promise<void> {
     const session = state.get(sessionId);
@@ -102,6 +125,12 @@ export async function startScriptedEve(
   }
 
   const server: Server = createServer(async (req, res) => {
+    if (req.method === "GET" && req.url === "/eve/v1/health") {
+      // Unauthenticated, as Eve's own readiness probe is.
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ status: "ready" }));
+      return;
+    }
     if (req.headers.authorization !== `Bearer ${OPERATOR_KEY}`) {
       res.writeHead(401).end();
       return;
@@ -118,13 +147,14 @@ export async function startScriptedEve(
       const message: ScriptedMessage = {
         sessionId,
         turn: 0,
+        at: new Date().toISOString(),
         message: String(body.message ?? ""),
         ...(attempt ? { attempt } : {}),
         ...(body.outputSchema ? { outputSchema: body.outputSchema } : {}),
       };
       messages.push(message);
       // The turn settles before the caller reads the stream, so the stream ends after it.
-      if (!options.hang) await runTurn(sessionId, message);
+      if (!options.hang) await startTurn(sessionId, message);
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ sessionId }));
       return;
@@ -141,12 +171,13 @@ export async function startScriptedEve(
       const message: ScriptedMessage = {
         sessionId,
         turn: session.turns,
+        at: new Date().toISOString(),
         message: String(body.message ?? ""),
         ...(session.attempt ? { attempt: session.attempt } : {}),
         ...(body.outputSchema ? { outputSchema: body.outputSchema } : {}),
       };
       messages.push(message);
-      await runTurn(sessionId, message);
+      await startTurn(sessionId, message);
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ ok: true }));
       return;
@@ -164,6 +195,7 @@ export async function startScriptedEve(
       );
       return;
     }
+    await session.running;
     let facts = session.facts;
     if (dropped > 0) {
       dropped--;

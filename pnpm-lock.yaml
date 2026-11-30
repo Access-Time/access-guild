@@ -73,6 +73,10 @@ importers:
       '@vercel/board':
         specifier: 0.54.0
         version: 0.54.0
+    devDependencies:
+      '@access-guild/reviewer':
+        specifier: workspace:*
+        version: link:../agents/reviewer
 
   packages/contracts:
     dependencies:

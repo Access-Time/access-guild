@@ -68,6 +68,8 @@ export function refund(capture: Capture, amountDollars: number): Capture {
 }
 `;
 
+const FIXTURE_DATE = "2026-11-24T00:00:00Z";
+
 const run = (dir: string, ...args: string[]) =>
   execFileSync("git", args, {
     cwd: dir,
@@ -79,6 +81,9 @@ const run = (dir: string, ...args: string[]) =>
       GIT_AUTHOR_EMAIL: "acceptance@example.invalid",
       GIT_COMMITTER_NAME: "Acceptance",
       GIT_COMMITTER_EMAIL: "acceptance@example.invalid",
+      // Fixed dates make a fixture's commits the same on every run and every machine.
+      GIT_AUTHOR_DATE: FIXTURE_DATE,
+      GIT_COMMITTER_DATE: FIXTURE_DATE,
     },
   })
     .toString()
@@ -115,11 +120,15 @@ function commitFixture(
   }
 }
 
-/** A base64 git bundle of the target branch and the PR head as `refs/pull/<number>/head`. */
-function bundleOf(dir: string, headSha: string, number: number): string {
+/**
+ * A base64 git bundle of the target branch (`refs/heads/<baseRef>`, `main` by default) and the PR
+ * head as `refs/pull/<number>/head`.
+ */
+function bundleOf(dir: string, headSha: string, number: number, baseRef = "main"): string {
   run(dir, "update-ref", `refs/pull/${number}/head`, headSha);
+  if (baseRef !== "main") run(dir, "update-ref", `refs/heads/${baseRef}`, "main");
   const path = join(dir, `pull-${number}.bundle`);
-  run(dir, "bundle", "create", "-q", path, "main", `refs/pull/${number}/head`);
+  run(dir, "bundle", "create", "-q", path, `refs/heads/${baseRef}`, `refs/pull/${number}/head`);
   const bundle = readFileSync(path).toString("base64");
   rmSync(path, { force: true });
   return bundle;
@@ -153,15 +162,25 @@ const DEFECT_HEAD = {
   ) as string,
 };
 
+/** Branches the operator pushes the fixture to, and opens the acceptance PR between. */
+export const BOARD_VERIFY_BRANCHES = {
+  base: "board-verify-base",
+  head: "board-verify-change",
+} as const;
+
 /**
- * The repository `board-verify`'s review tasks review: the defect fixture's change, served to the
- * reviewer as a bundle per task (each task its own PR number). `dispose` removes it.
+ * The change `board-verify`'s review tasks review: the defect fixture, with the same commits on
+ * every run. The operator pushes it once to an enabled acceptance repository and opens a PR from
+ * it (`writeTo`); the bridge admits the run's tasks for that PR, and each is served to the reviewer
+ * as a staged bundle of these commits. `dispose` removes it.
  */
 export interface BoardVerifyRepository {
-  repository: { id: number; fullName: string };
   baseSha: string;
   headSha: string;
-  bundle(number: number): string;
+  /** The commits as a bundle: the base as `refs/heads/<baseRef>`, the head as the PR's ref. */
+  bundle(number: number, baseRef: string): string;
+  /** Clones the fixture to `dir` with its base and head on {@link BOARD_VERIFY_BRANCHES}. */
+  writeTo(dir: string): void;
   dispose(): void;
 }
 
@@ -170,10 +189,15 @@ export function boardVerifyRepository(): BoardVerifyRepository {
     "src/refunds.ts": BASE_REFUNDS,
   });
   return {
-    repository: { id: 900_100, fullName: "acceptance/board-verify" },
     baseSha,
     headSha,
-    bundle: (number) => bundleOf(dir, headSha, number),
+    bundle: (number, baseRef) => bundleOf(dir, headSha, number, baseRef),
+    writeTo(target) {
+      run(dir, "clone", "-q", "--no-checkout", dir, target);
+      run(target, "branch", "-q", "-f", BOARD_VERIFY_BRANCHES.base, baseSha);
+      run(target, "branch", "-q", "-f", BOARD_VERIFY_BRANCHES.head, headSha);
+      run(target, "remote", "remove", "origin");
+    },
     dispose: () => rmSync(dir, { recursive: true, force: true }),
   };
 }

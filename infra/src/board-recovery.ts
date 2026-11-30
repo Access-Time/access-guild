@@ -1,36 +1,43 @@
 import { createHash, randomBytes } from "node:crypto";
-import { formatReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
+import type { ReviewRequest } from "@access-guild/contracts";
 import {
   parseReviewReport,
   parseReviewResult,
   REVIEW_REPORT_SCHEMA,
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
-import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
+import { type Board, BoardError, type MessageView } from "@vercel/board";
+import type { BoardVerifyTiming } from "./board-acceptance.ts";
+import type { GatewayClaim, ReviewerGateway } from "./board-gateway-client.ts";
+import { claimShort } from "./board-ownership.ts";
 import { fenced, recordsIn, wholeThread } from "./board-records.ts";
 import type { SessionEvidence, SessionReference } from "./evidence.ts";
 
 /** What the recovery scenarios need from the surrounding hosted acceptance run. */
 export interface RecoveryContext {
-  /** Your Vercel login on the team board, as observer. */
+  /** Your Vercel login on the team board: observes, and reopens a task as a person would. */
   operator: Board;
-  /** The trusted producer profile of your principal. */
-  producer: Board;
+  /** The bridge's Board gateway with the reviewer access key: the reviewer's own actor. */
+  gateway: ReviewerGateway;
   channel: string;
-  /** The actor the reviewer container writes as (`<principal>+<profile>`). */
+  /** The actor the reviewer writes as through the gateway (`<bridge principal>+reviewer`). */
   reviewerActor: string;
-  request(label: string): ReviewRequest;
+  /** Has the bridge admit a trusted review task for this run, its fixture staged. */
+  admit(label: string): Promise<{ task: MessageView; request: ReviewRequest }>;
   /** Seconds to wait for the reviewer beyond lease expiry. */
   waitSeconds: number;
+  timing: BoardVerifyTiming;
   /** Tasks the reviewer completed earlier in the run: a restart must leave them untouched. */
   completedEarlier: string[];
   record(name: string, pass: boolean, detail?: unknown): boolean;
   reviewerLogs(): string;
   sessions(): SessionReference[];
   sessionEvidence(sessionId: string): SessionEvidence[];
-  /** SIGKILLs the reviewer container: no shutdown, no claim release. */
-  killReviewer(): void;
-  /** Starts the killed reviewer container again, on the same volumes, once it works Board. */
+  /** SIGKILLs the reviewer: no shutdown, no claim release. */
+  killReviewer(): void | Promise<void>;
+  /** Stops the reviewer gracefully, so stand-ins can take claims it would otherwise win. */
+  stopReviewer(): void | Promise<void>;
+  /** Starts the reviewer again, on the same volumes, and returns once it works Board. */
   startReviewer(): Promise<void>;
 }
 
@@ -56,45 +63,17 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const settledStates = ["completed", "failed", "canceled", "blocked"];
 const UNSETTLED = "failed without its settlement record, then reopened";
 
-function admit(producer: Board, channel: string, request: ReviewRequest) {
-  return producer.tasks.create(channel, {
-    text: formatReviewTaskText(request),
-    labels: {
-      kind: "review",
-      repository: request.repository.fullName,
-      pr: String(request.pullRequest.number),
-      head: request.pullRequest.head.sha,
-      trigger: request.trigger.kind,
-      acceptance: "board-verify",
-    },
-    id: request.requestId,
-    noSync: true,
-  });
-}
-
-/** Claims a task as the reviewer's own actor with the shortest lease the board grants. */
-async function claimShort(handle: Board, id: string): Promise<ClaimedTask> {
-  let last: unknown;
-  for (const lease of [30, 60]) {
-    try {
-      return await handle.tasks.claim(id, { lease });
-    } catch (error) {
-      last = error;
-      if (!(error instanceof BoardError && error.status === 400)) throw error;
-    }
-  }
-  throw last;
-}
-
 /**
  * A reviewer process that crashed at some point of its attempt, played by the reviewer's own
  * actor exactly as the reviewer writes its records: it claims the task, records attempt 1 and,
  * depending on the scenario, an Eve session or a stored report, and is never heard from again.
  */
 async function crashedProcess(
-  handle: Board,
+  handle: ReviewerGateway,
   task: MessageView,
   request: ReviewRequest,
+  leases: number[],
+  skewMs: number,
   crash: {
     session?: string;
     report?: "valid" | "other-snapshot" | "after-lease";
@@ -102,7 +81,7 @@ async function crashedProcess(
     unsettled?: boolean;
   },
 ) {
-  const claim = await claimShort(handle, task.id);
+  const claim = await claimShort(handle, task.id, leases);
   const attemptId = `review-${task.id}-e${claim.epoch}-a1`;
   const binding = {
     taskId: task.id,
@@ -166,10 +145,10 @@ async function crashedProcess(
     });
   }
   if (crash.report) {
-    const lease = await claim.renew(60);
+    const lease = await claim.renew(leases.at(-1));
     if (crash.report === "after-lease") {
       // A process stalled past its lease between renewing and storing.
-      await sleep(Math.max(Date.parse(lease.until) - Date.now(), 0) + 3_000);
+      await sleep(Math.max(Date.parse(lease.until) - Date.now(), 0) + Math.min(skewMs, 3_000));
     }
     const report: ReviewReport = parseReviewReport({
       schema: REVIEW_REPORT_SCHEMA,
@@ -211,7 +190,7 @@ async function crashedProcess(
     });
     if (crash.report !== "after-lease") {
       // As the reviewer does, the claim proves it still held the task after the report landed.
-      const held = await claim.renew(60);
+      const held = await claim.renew(leases.at(-1));
       await handle.reply(task.id, {
         text: fenced("review-report-confirmed", {
           attemptId,
@@ -228,37 +207,35 @@ async function crashedProcess(
 
 /**
  * Hosted recovery: interrupted review work on Vercel's board. Stand-ins of the reviewer's own
- * actor crash mid-attempt (after recording a session that no longer exists, after storing a
- * report, after storing one for another snapshot, or after storing one past their lease) and the
- * real reviewer container must reconcile each after the lease runs out. Then the real reviewer
+ * actor (this run, through the Board gateway with the reviewer access key) crash mid-attempt
+ * (after recording a session that no longer exists, after storing a report, after storing one for
+ * another snapshot, or after storing one past their lease) while the reviewer is stopped, and the
+ * real reviewer must reconcile each after the lease runs out. Then the real reviewer
  * is SIGKILLed mid-attempt, work is admitted while it is down, and the restarted reviewer must
  * find that work, resume the killed attempt's recorded Eve session rather than start another,
  * and leave completed tasks alone. Model-call evidence is the reviewer's local session evidence.
  */
 export async function recoveryAcceptance(ctx: RecoveryContext): Promise<RecoveryEvidence> {
-  const { operator, producer, channel, reviewerActor, record } = ctx;
+  const { operator, gateway, reviewerActor, record, timing } = ctx;
   const evidence: RecoveryEvidence = {
     tasks: [],
     restart: { killedAt: "", startedAt: "", logAfterRestart: [] },
   };
-  const [principal, profile] = reviewerActor.split("+");
-  if (principal !== (await operator.me()).principal || !profile) {
-    record("recovery scenarios run as the reviewer's own actor", false, { reviewerActor });
-    return evidence;
-  }
-  const crashedAs = operator.as(profile);
   const sessionsBefore = new Set(ctx.sessions().map((s) => s.sessionId));
   const earlierReplies = new Map<string, number>();
   for (const id of ctx.completedEarlier) {
     earlierReplies.set(id, (await wholeThread(operator, id)).replies.length);
   }
 
-  // Stand-in crashes, each holding its task until its short lease runs out.
+  // Stand-in crashes, each holding its task until its short lease runs out. The reviewer stops
+  // first; its last claim-and-wait ends within the gateway's cap.
+  await ctx.stopReviewer();
+  await sleep(timing.claimWaitMs);
   const missingSession = `wrun_boardverify_missing_${randomBytes(6).toString("hex")}`;
   const standIns: {
     scenario: string;
     task: MessageView;
-    claim: ClaimedTask | null;
+    claim: GatewayClaim | null;
     attemptId: string | null;
     raced: string | null;
   }[] = [];
@@ -269,12 +246,20 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
     ["recorded Eve session unavailable", { session: missingSession }],
     [UNSETTLED, { unsettled: true }],
   ] as const) {
-    const request = ctx.request(`recovery-${scenario.split(" ").slice(0, 3).join("-")}`);
-    const { task } = await admit(producer, channel, request);
+    const { task, request } = await ctx.admit(
+      `recovery-${scenario.split(" ").slice(0, 3).join("-")}`,
+    );
     try {
-      const { claim, attemptId } = await crashedProcess(crashedAs, task, request, crash);
+      const { claim, attemptId } = await crashedProcess(
+        gateway,
+        task,
+        request,
+        timing.shortLeases,
+        timing.skewMs,
+        crash,
+      );
       // A person reopens the failed task to have it reviewed again.
-      if ("unsettled" in crash) await producer.tasks.reopen(task.id);
+      if ("unsettled" in crash) await operator.tasks.reopen(task.id);
       standIns.push({ scenario, task, claim, attemptId, raced: null });
     } catch (error) {
       standIns.push({
@@ -287,13 +272,14 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
     }
   }
   record(
-    "crashed stand-ins of the reviewer's actor held each recovery task first",
+    "crashed stand-ins of the reviewer's actor held each recovery task through the gateway",
     standIns.every(({ claim }) => claim !== null),
     { standIns: standIns.map(({ scenario, task, raced }) => ({ scenario, task: task.id, raced })) },
   );
 
   // The real reviewer: killed mid-attempt, with work admitted while it is down.
-  const killedTask = (await admit(producer, channel, ctx.request("recovery-killed"))).task;
+  await ctx.startReviewer();
+  const killedTask = (await ctx.admit("recovery-killed")).task;
   let killedSession: string | undefined;
   let killedAttempt: string | undefined;
   for (const deadline = Date.now() + ctx.waitSeconds * 1000; Date.now() < deadline; ) {
@@ -305,9 +291,9 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
       killedAttempt = String(session.attemptId);
       break;
     }
-    await sleep(500);
+    await sleep(Math.min(500, timing.pollMs));
   }
-  ctx.killReviewer();
+  await ctx.killReviewer();
   evidence.restart.killedAt = new Date().toISOString();
   record(
     "reviewer killed mid-attempt after recording its Eve session on the task",
@@ -318,8 +304,8 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
       sessionId: killedSession,
     },
   );
-  const offlineTask = (await admit(producer, channel, ctx.request("recovery-offline"))).task;
-  await sleep(5_000);
+  const offlineTask = (await ctx.admit("recovery-offline")).task;
+  await sleep(timing.holdMs);
   const whileDown = (await wholeThread(operator, offlineTask.id)).message.task;
   await ctx.startReviewer();
   evidence.restart.startedAt = new Date().toISOString();
@@ -330,12 +316,12 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
 
   // Everything settles after the longest lease (the killed reviewer's, five minutes at most).
   const all = [...standIns.map(({ task }) => task), killedTask, offlineTask];
-  const waitUntil = Date.now() + (300 + ctx.waitSeconds) * 1000;
+  const waitUntil = Date.now() + (timing.reviewerLeaseSeconds + ctx.waitSeconds) * 1000;
   let threads = await Promise.all(all.map((task) => wholeThread(operator, task.id)));
   while (Date.now() < waitUntil) {
     threads = await Promise.all(all.map((task) => wholeThread(operator, task.id)));
     if (threads.every(({ message }) => settledStates.includes(message.task?.state ?? ""))) break;
-    await sleep(5_000);
+    await sleep(timing.pollMs);
   }
   const newSessions = ctx.sessions().filter((s) => !sessionsBefore.has(s.sessionId));
   const sessionsOf = (taskId: string) =>
@@ -412,7 +398,7 @@ export async function recoveryAcceptance(ctx: RecoveryContext): Promise<Recovery
           sessions: v.sessions,
         },
       );
-      const completeAs = await claimLost(() => (claim as ClaimedTask).complete('{"stale":true}'));
+      const completeAs = await claimLost(() => (claim as GatewayClaim).complete('{"stale":true}'));
       const after = (await wholeThread(operator, task.id)).message.task;
       record(
         "stored-report/completion gap: the crashed claim cannot complete the task afterwards",

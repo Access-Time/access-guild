@@ -3,6 +3,11 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./rehearsal-reviewer": "./src/test-support/rehearsal-reviewer.ts",
+    "./scripted-eve": "./src/test-support/scripted-eve.ts",
+    "./acceptance-fixtures": "./src/acceptance-fixtures.ts"
+  },
   "engines": {
     "node": ">=24"
   },

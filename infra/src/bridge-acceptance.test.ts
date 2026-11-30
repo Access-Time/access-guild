@@ -120,6 +120,7 @@ beforeAll(async () => {
     },
     repositoryAccess: {
       url: rehearsal.repositoryAccessUrl,
+      gatewayUrl: rehearsal.boardGatewayUrl,
       key: REVIEWER_ACCESS_KEY,
       githubApiUrl: rehearsal.github.url,
     },
@@ -143,6 +144,12 @@ describe("bridge acceptance", () => {
     expect(lines.join("\n")).not.toContain(REVIEWER_ACCESS_KEY);
     for (const token of rehearsal.github.mintedTokens)
       expect(lines.join("\n")).not.toContain(token);
+    expect(lines).toContainEqual(
+      expect.stringContaining(
+        `PASS  the reviewer claims the admitted task through the Board gateway  {"claimed":`,
+      ),
+    );
+    expect(lines.join("\n")).toContain(`"actor":"${BRIDGE_PRINCIPAL}+reviewer"`);
     expect(lines).toContainEqual(
       expect.stringContaining(
         "PASS  repository access for the claimed task is a read-only token scoped to its repository",
@@ -282,6 +289,26 @@ describe("bridge acceptance", () => {
     log.mockRestore();
     expect(passed).toBe(false);
     expect(failed).toEqual([expect.stringContaining("older head's task is superseded")]);
+  }, 30_000);
+
+  it("fails the repository access check when the gateway refuses the reviewer's key", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const check = options.repositoryAccess as NonNullable<
+      BridgeAcceptanceOptions["repositoryAccess"]
+    >;
+
+    const passed = await bridgeAcceptance(
+      { ...options, repositoryAccess: { ...check, key: `${REVIEWER_ACCESS_KEY}-rotated` } },
+      deps,
+    );
+
+    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
+    log.mockRestore();
+    expect(passed).toBe(false);
+    expect(failed).toEqual([
+      expect.stringContaining("the reviewer claims the admitted task through the Board gateway"),
+    ]);
+    expect(failed.join("\n")).toContain('"status":401');
   }, 30_000);
 
   it("fails when the Docker reviewer is running during admission", async () => {

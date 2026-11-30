@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
 import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
-import type { Board, ThreadSummaryView } from "@vercel/board";
+import { type Board, BoardError, type ThreadSummaryView } from "@vercel/board";
+import { type GatewayClaim, reviewerGateway } from "./board-gateway-client.ts";
 
 /**
  * Hosted acceptance of GitHub review intake: run by the operator against the deployed bridge
@@ -64,12 +65,15 @@ export interface RecoveryOptions {
 }
 
 /**
- * Repository access exercise: the deployed bridge's repository-access route, with the reviewer
- * access key the reviewer holds (the bridge project's `REVIEWER_ACCESS_KEY`).
+ * Repository access exercise: the reviewer claims the admitted task through the deployed
+ * bridge's Board gateway, then asks its repository-access route for access, both with the
+ * reviewer access key the reviewer holds (the bridge project's `REVIEWER_ACCESS_KEY`).
  */
 export interface RepositoryAccessCheck {
   /** e.g. https://<project>.vercel.app/api/github/repository-access */
   url: string;
+  /** The Board gateway, e.g. https://<project>.vercel.app/api/board */
+  gatewayUrl: string;
   /** The reviewer access key; never printed or written to evidence. */
   key: string;
   /** GitHub's API, where the granted token is tried; default https://api.github.com. */
@@ -462,41 +466,60 @@ export async function bridgeAcceptance(
     );
   }
 
-  // 4. The task is claimable from the trusted producer, then handed back.
-  const claimer = deps.board.as("acceptance");
-  try {
-    const claim = await claimer.tasks.claim({
-      channel: options.channel,
-      from: [options.producer],
-      label: {
-        repository: options.repository,
-        pr: String(options.pr),
-        head: request.pullRequest.head.sha,
-        trigger: "automatic",
-      },
-    });
-    record("task is claimable from the trusted producer", claim?.task.id === task.id, {
-      claimed: claim?.task.id ?? null,
-    });
-    if (options.repositoryAccess && claim) {
-      await repositoryAccessWhileClaimed(options.repositoryAccess, task.id, request, options);
+  // 4. The task is claimable, then handed back: by the reviewer through the Board gateway when
+  // repository access is checked (the bridge grants access to the reviewer's real claim), or
+  // else by your login.
+  if (options.repositoryAccess) {
+    const check = options.repositoryAccess;
+    let claim: GatewayClaim | undefined;
+    try {
+      claim = await reviewerGateway(check.gatewayUrl, check.key, doFetch).claim(task.id);
+    } catch (error) {
+      record("the reviewer claims the admitted task through the Board gateway", false, {
+        status: error instanceof BoardError ? error.status : null,
+        error: error instanceof BoardError ? error.code : (error as Error).message,
+      });
     }
-    await claim?.release();
-    if (options.repositoryAccess && claim) {
-      const after = await askForAccess(
-        options.repositoryAccess,
-        task.id,
-        options.repositoryAccess.key,
+    if (claim) {
+      record(
+        "the reviewer claims the admitted task through the Board gateway",
+        claim.task.id === task.id && claim.task.task?.claim?.actor.endsWith("+reviewer") === true,
+        {
+          claimed: claim.task.id,
+          actor: claim.task.task?.claim?.actor ?? null,
+          epoch: claim.epoch,
+        },
       );
+      await repositoryAccessWhileClaimed(check, task.id, request, options);
+      await claim.release();
+      const after = await askForAccess(check, task.id, check.key);
       record("repository access is refused once the claim is released", after.status === 409, {
         status: after.status,
         reason: after.json.reason ?? null,
       });
     }
-  } catch (error) {
-    record("task is claimable from the trusted producer", false, {
-      error: (error as Error).message,
-    });
+  } else {
+    const claimer = deps.board.as("acceptance");
+    try {
+      const claim = await claimer.tasks.claim({
+        channel: options.channel,
+        from: [options.producer],
+        label: {
+          repository: options.repository,
+          pr: String(options.pr),
+          head: request.pullRequest.head.sha,
+          trigger: "automatic",
+        },
+      });
+      record("task is claimable from the trusted producer", claim?.task.id === task.id, {
+        claimed: claim?.task.id ?? null,
+      });
+      await claim?.release();
+    } catch (error) {
+      record("task is claimable from the trusted producer", false, {
+        error: (error as Error).message,
+      });
+    }
   }
 
   if (options.draftPr !== undefined) {

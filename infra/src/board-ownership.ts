@@ -1,6 +1,8 @@
-import { formatReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
+import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
 import { parseReviewResult } from "@access-guild/contracts/review-report";
-import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
+import { type Board, BoardError, type MessageView } from "@vercel/board";
+import type { BoardVerifyTiming } from "./board-acceptance.ts";
+import type { GatewayClaim, ReviewerGateway } from "./board-gateway-client.ts";
 import { fenced, recordsIn, wholeThread } from "./board-records.ts";
 import type { SessionReference } from "./evidence.ts";
 
@@ -8,18 +10,23 @@ import type { SessionReference } from "./evidence.ts";
 export interface OwnershipContext {
   /** Your Vercel login on the team board, as observer. */
   operator: Board;
-  /** The trusted producer profile of your principal. */
-  producer: Board;
+  /** The bridge's Board gateway with the reviewer access key: the reviewer's own actor. */
+  gateway: ReviewerGateway;
   channel: string;
-  /** The actor the reviewer container writes as (`<principal>+<profile>`). */
+  /** The actor the reviewer writes as through the gateway (`<bridge principal>+reviewer`). */
   reviewerActor: string;
-  /** Builds a synthetic review request for this run. */
-  request(label: string): ReviewRequest;
+  /** Has the bridge admit a trusted review task for this run, its fixture staged. */
+  admit(label: string): Promise<MessageView>;
   /** Seconds to wait for the reviewer after a lease has run out. */
   waitSeconds: number;
+  timing: BoardVerifyTiming;
   record(name: string, pass: boolean, detail?: unknown): boolean;
   reviewerLogs(): string;
   sessions(): SessionReference[];
+  /** Stops the reviewer gracefully, so stand-ins can take claims it would otherwise win. */
+  stopReviewer(): void | Promise<void>;
+  /** Starts the reviewer again and returns once it works Board. */
+  startReviewer(): Promise<void>;
 }
 
 export interface OwnershipEvidence {
@@ -70,11 +77,15 @@ function crashedAttempt(
 }
 
 /** Claims a task as the reviewer's own actor with the shortest lease the board grants. */
-async function claimShort(handle: Board, id: string): Promise<ClaimedTask> {
+export async function claimShort(
+  gateway: ReviewerGateway,
+  id: string,
+  leases: number[],
+): Promise<GatewayClaim> {
   let last: unknown;
-  for (const lease of [30, 60]) {
+  for (const lease of leases) {
     try {
-      return await handle.tasks.claim(id, { lease });
+      return await gateway.claim(id, { lease });
     } catch (error) {
       last = error;
       if (!(error instanceof BoardError && error.status === 400)) throw error;
@@ -93,28 +104,19 @@ const claimLost = async (write: () => Promise<unknown>) => {
 };
 
 /**
- * Hosted ownership and bounds: a competing claim by another process of the reviewer's own actor
- * holds trusted tasks, as a reviewer process that crashed mid-attempt would, then lets their
- * short leases run out. The real reviewer container must take each over only after expiry,
- * continue the recorded attempt count and execution budget instead of resetting them, fail a task
- * whose retries or deadline are spent with INCOMPLETE evidence and no model session, and the
- * stale claim must be refused when it tries to settle the task afterwards. Board's lease and
- * fencing semantics are the hosted board's own; nothing here is simulated locally.
+ * Hosted ownership and bounds: another process of the reviewer's own actor (this run, through
+ * the Board gateway with the reviewer access key) holds trusted tasks, as a reviewer process that
+ * crashed mid-attempt would, then lets their short leases run out. The reviewer is stopped while
+ * the stand-ins claim, since its claim-and-wait would otherwise take each new task first. The
+ * real reviewer must take each over only after expiry, continue the recorded attempt count and
+ * execution budget instead of resetting them, fail a task whose retries or deadline are spent
+ * with INCOMPLETE evidence and no model session, and the stale claim must be refused when it
+ * tries to settle the task afterwards. Lease and fencing semantics are the board's own.
  */
 export async function ownershipAcceptance(ctx: OwnershipContext): Promise<OwnershipEvidence> {
-  const { operator, producer, channel, reviewerActor, record } = ctx;
-  const me = await operator.me();
-  const [principal, profile] = reviewerActor.split("+");
+  const { operator, gateway, reviewerActor, record, timing } = ctx;
   const evidence: OwnershipEvidence = { leaseSeconds: 0, tasks: [] };
-  if (principal !== me.principal || !profile) {
-    record("ownership scenarios run as the reviewer's own actor", false, {
-      reviewerActor,
-      you: me.principal,
-      hint: "the reviewer writes through the bridge's Board gateway as <bridge principal>+reviewer, which your login cannot act as",
-    });
-    return evidence;
-  }
-  const crashed = operator.as(profile);
+  const crashed = gateway;
   const overdue = new Date(Date.now() - 25 * 60_000).toISOString();
   const now = new Date().toISOString();
   const scenarios = [
@@ -132,31 +134,20 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
     scenario: string;
     task: MessageView;
     request: ReviewRequest;
-    claim: ClaimedTask | null;
+    claim: GatewayClaim | null;
     raced: string | null;
     budgetStartedAt: string;
   }[] = [];
+  // The reviewer stops first; its last claim-and-wait ends within the gateway's cap.
+  await ctx.stopReviewer();
+  await sleep(timing.claimWaitMs);
   for (const { scenario, label, crashedAttempts, budgetStartedAt } of scenarios) {
-    const request = ctx.request(`ownership-${label}`);
-    const { task } = await producer.tasks.create(channel, {
-      text: formatReviewTaskText(request),
-      labels: {
-        kind: "review",
-        repository: request.repository.fullName,
-        pr: String(request.pullRequest.number),
-        head: request.pullRequest.head.sha,
-        trigger: request.trigger.kind,
-        acceptance: "board-verify",
-      },
-      id: request.requestId,
-      noSync: true,
-    });
-    // Races the reviewer, whose claim-and-wait answers as soon as the task is ready.
-    let claim: ClaimedTask | null = null;
+    const task = await ctx.admit(`ownership-${label}`);
+    const request = parseReviewTaskText(task.text);
+    let claim: GatewayClaim | null = null;
     let raced: string | null = null;
     try {
-      claim = await claimShort(crashed, task.id);
-      evidence.leaseSeconds = Math.round((Date.parse(claim.until) - Date.now()) / 1000);
+      claim = await claimShort(crashed, task.id, timing.shortLeases);
       for (let n = 1; n <= crashedAttempts; n += 1) {
         await crashed.reply(task.id, {
           text: crashedAttempt(task.id, request, n, budgetStartedAt),
@@ -168,27 +159,38 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
     }
     held.push({ scenario, task, request, claim, raced, budgetStartedAt });
   }
+  await ctx.startReviewer();
+  // The stand-ins renew, so the reviewer meets every task held whatever its start took.
+  const renewed = await Promise.all(
+    held.map(({ claim }) =>
+      claim
+        ?.renew(timing.shortLeases[0])
+        .then(({ until }) => until)
+        .catch(() => null),
+    ),
+  );
+  evidence.leaseSeconds = Math.max(
+    0,
+    ...renewed.map((until) => (until ? Math.round((Date.parse(until) - Date.now()) / 1000) : 0)),
+  );
 
-  const owners = held.map(({ scenario, task, claim, raced }) => ({
+  const owners = held.map(({ scenario, task, claim, raced }, index) => ({
     scenario,
     task: task.id,
-    competingClaim: claim ? { epoch: claim.epoch, until: claim.until } : { refused: raced },
+    standIn: claim ? { epoch: claim.epoch, until: renewed[index] ?? null } : { refused: raced },
   }));
-  record(
-    "racing claims on a new trusted task leave exactly one owner",
-    held.every(({ claim, raced }) => (claim !== null) !== (raced !== null)),
-    { owners },
-  );
-  if (held.some(({ claim }) => claim === null)) {
-    record("competing claims held every scenario's task", false, {
-      owners,
-      hint: "the reviewer claimed first; rerun",
-    });
+  if (
+    !record(
+      "stand-ins of the reviewer's actor held every scenario's task through the gateway",
+      held.every(({ claim }, index) => claim !== null && !!renewed[index]),
+      { owners },
+    )
+  ) {
     return evidence;
   }
 
-  // While the competing claims hold, the reviewer must not work the tasks.
-  await sleep(10_000);
+  // While the stand-ins hold, the reviewer must not work the tasks.
+  await sleep(timing.holdMs);
   const during = await Promise.all(held.map(({ task }) => wholeThread(operator, task.id)));
   record(
     "the reviewer starts no attempt on a task another process holds",
@@ -207,7 +209,7 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
   while (Date.now() < waitUntil) {
     threads = await Promise.all(held.map(({ task }) => wholeThread(operator, task.id)));
     if (threads.every(({ message }) => settledStates.includes(message.task?.state ?? ""))) break;
-    await sleep(5_000);
+    await sleep(timing.pollMs);
   }
   const logs = ctx.reviewerLogs();
   const newSessions = ctx.sessions().filter((s) => !sessionsBefore.has(s.sessionId));
@@ -269,9 +271,9 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
     }
     // The stale claim tries to settle the task after the reviewer did.
     const completeAs = await claimLost(() =>
-      (claim as ClaimedTask).complete('{"stale":"board-verify"}'),
+      (claim as GatewayClaim).complete('{"stale":"board-verify"}'),
     );
-    const failAs = await claimLost(() => (claim as ClaimedTask).fail("board-verify stale owner"));
+    const failAs = await claimLost(() => (claim as GatewayClaim).fail("board-verify stale owner"));
     const after = (await wholeThread(operator, task.id)).message.task;
     record(
       `${scenario}: the stale claim cannot complete or fail the task, and its result stays`,

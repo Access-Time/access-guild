@@ -7,7 +7,12 @@ import { bridgeRepositorySource } from "./repository-access.ts";
 import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
-import { type ReviewAnalysis, type ReviewWorker, startReviewWorker } from "./review-worker.ts";
+import {
+  type ReviewAnalysis,
+  type ReviewWorker,
+  type ReviewWorkerOptions,
+  startReviewWorker,
+} from "./review-worker.ts";
 
 const READY_POLL_MS = 1_000;
 const IDENTITY_RETRY_MS = 60_000;
@@ -31,9 +36,9 @@ async function eveReady(baseUrl: string, signal: AbortSignal): Promise<void> {
 
 /**
  * The review analysis the Board worker runs: real Eve sessions over the attempt's pinned snapshot,
- * with repository access from the GitHub bridge for the task the reviewer holds. A task that
- * `pnpm factory board-verify` made is read from the fixture that run staged for it instead (see
- * `acceptanceFixtures`). Repository access is checked when a review needs it: a missing bridge URL
+ * with repository access from the GitHub bridge for the task the reviewer holds. A task the bridge
+ * admitted for `pnpm factory board-verify` is read from the fixture that run staged for its
+ * request instead (see `acceptanceFixtures`). Repository access is checked when a review needs it: a missing bridge URL
  * or key fails that task as a configuration problem and halts the worker, with the fix in the
  * cause; a repository the bridge refuses fails only its task.
  */
@@ -68,7 +73,14 @@ export interface BoardRuntime {
  * configuration error: nothing is claimed until the operator fixes it and restarts the reviewer.
  * A gateway that cannot answer is retried, as a Board outage is.
  */
-export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRuntime | null {
+export function startBoardRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  /** Worker timing for a rehearsal of the runtime (short leases); production uses the defaults. */
+  timing: Pick<
+    ReviewWorkerOptions,
+    "leaseSeconds" | "claimWaitSeconds" | "releasedBackoffMs" | "retryDelayMs"
+  > = {},
+): BoardRuntime | null {
   const settings = boardSettings(env);
   if (!settings) {
     log("off: no Board review channel configured (run `pnpm factory board-setup`)");
@@ -119,6 +131,7 @@ export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRu
     }
     if (stopping.signal.aborted) return;
     worker = startReviewWorker({
+      ...timing,
       board,
       channel: settings.channel,
       trustedProducer: settings.trustedProducer,

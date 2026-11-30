@@ -56,6 +56,10 @@ function requestOf(requestId: string): ReviewRequest {
   };
 }
 
+/** The bridge's request ids for the fixture PR: a manual review and the automatic one. */
+const manualId = (comment: number) => `github:1:pr:${PR}:manual:${comment}`;
+const automaticId = () => `github:1:pr:${PR}:head:${repo.headSha}:automatic`;
+
 /** Stages the fixture repository for `requestId` the way `board-verify` does, as a git bundle. */
 async function stage(requestId: string, request: ReviewRequest) {
   fixtureGit(repo.dir, "update-ref", `refs/pull/${PR}/head`, repo.headSha);
@@ -131,7 +135,7 @@ const taskOf = async (id: string) => (await board.bridge.thread(id)).message.tas
 
 describe("staged acceptance fixtures", () => {
   it("serves nothing from a staged record that is not a fixture record", async () => {
-    const request = requestOf("board-verify:run-1:malformed");
+    const request = requestOf(manualId(9_200_000_001));
     await stage(request.requestId, request);
     const fixtures = acceptanceFixtures(root);
     expect(fixtures.sourceFor(request)).not.toBeNull();
@@ -148,8 +152,8 @@ describe("staged acceptance fixtures", () => {
 });
 
 describe("review tasks worked through the reviewer's real analysis", () => {
-  it("completes a staged board-verify task with the report its analysis made of the fixture snapshot", async () => {
-    const requestId = "board-verify:run-1:trusted";
+  it("completes a bridge-admitted task staged by board-verify with the report its analysis made of the fixture snapshot", async () => {
+    const requestId = manualId(9_200_000_002);
     const request = requestOf(requestId);
     await stage(requestId, request);
     await startReviewer();
@@ -178,11 +182,19 @@ describe("review tasks worked through the reviewer's real analysis", () => {
     expect(report.ruleChanges?.[0]).toMatchObject({ path: "CODING_STANDARDS.md" });
   }, 30_000);
 
-  it("never serves a bridge-admitted request from a staged fixture: it needs the bridge", async () => {
-    const staged = requestOf("board-verify:run-1:trusted");
+  it("refuses to stage anything but a bridge request id", async () => {
+    for (const requestId of ["board-verify:run-1:trusted", "acceptance:a1", `${manualId(1)} `]) {
+      await expect(stage(requestId, requestOf(requestId))).rejects.toThrow(
+        /only bridge review requests/,
+      );
+    }
+  });
+
+  it("serves a bridge-admitted request with nothing staged for it through the bridge", async () => {
+    // Staged for the PR's manual review; its automatic review of the same commits is not.
+    const staged = requestOf(manualId(9_200_000_003));
     await stage(staged.requestId, staged);
-    // The bridge's request for the very same repository, PR and commits.
-    const bridged = requestOf(`github:1:pr:${PR}:head:${repo.headSha}:automatic`);
+    const bridged = requestOf(automaticId());
     await startReviewer();
     const { id } = await admitReviewTask(board.bridge, bridged);
 
@@ -202,8 +214,8 @@ describe("review tasks worked through the reviewer's real analysis", () => {
     expect(log).toMatch(/halted: .*bridge-access/);
   }, 30_000);
 
-  it("does not serve a board-verify request whose staged fixture names other commits", async () => {
-    const request = requestOf("board-verify:run-1:moved");
+  it("does not serve a bridge request whose staged fixture names other commits", async () => {
+    const request = requestOf(manualId(9_200_000_004));
     await stage(request.requestId, request);
     const moved = {
       ...request,
