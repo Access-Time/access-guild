@@ -144,10 +144,7 @@ describe("built bridge function", () => {
   it("registers reconciliation every five minutes on the production deployment", () => {
     const config = JSON.parse(readFileSync(join(rehearsal.outputDir, "config.json"), "utf8"));
 
-    expect(config).toEqual({
-      version: 3,
-      crons: [{ path: "/api/github/reconcile", schedule: "*/5 * * * *" }],
-    });
+    expect(config.crons).toEqual([{ path: "/api/github/reconcile", schedule: "*/5 * * * *" }]);
   });
 
   it("builds reconciliation as its own Node.js 24 function with room for a bounded run", () => {
@@ -251,5 +248,70 @@ describe("built bridge function", () => {
       pull_requests: "read",
     });
     expect(rehearsal.github.mintedTokens).toContain(grant.token);
+  });
+
+  it("builds the Board gateway as its own function with room for a capped claim-and-wait", () => {
+    const config = readFileSync(join(rehearsal.boardGatewayFunctionDir, ".vc-config.json"), "utf8");
+    const output = JSON.parse(readFileSync(join(rehearsal.outputDir, "config.json"), "utf8"));
+
+    expect(JSON.parse(config)).toEqual({
+      runtime: "nodejs24.x",
+      handler: "index.mjs",
+      launcherType: "Nodejs",
+      shouldAddHelpers: false,
+      maxDuration: 30,
+    });
+    // Every Board path under the prefix reaches the one function.
+    expect(output.routes).toEqual([
+      { handle: "filesystem" },
+      { src: "^/api/board/(.*)$", dest: "/api/board?board-path=$1" },
+    ]);
+  });
+
+  it("claims and completes an admitted review task through the built Board gateway as the reviewer", async () => {
+    const fixture = { ...PR, number: 32, headSha: "5".repeat(40) };
+    rehearsal.github.addPullRequest(fixture);
+    const opened = JSON.stringify(pullRequestEvent(fixture));
+    const admitted = await post(opened, {
+      "x-hub-signature-256": sign(opened),
+      "x-github-delivery": "deploy-gateway-1",
+    });
+    expect(admitted.status).toBe(202);
+    const gateway = (path: string, body?: unknown, key = REVIEWER_ACCESS_KEY) =>
+      fetch(`${rehearsal.boardGatewayUrl}${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+
+    expect((await gateway("/me", undefined, "guessed-reviewer-key-0123456789abcdef")).status).toBe(
+      401,
+    );
+    expect((await gateway("/tasks", { channel: "review", text: "forged" })).status).toBe(403);
+
+    const claimed = await gateway("/tasks/claim", { wait: 0 });
+    expect(claimed.status).toBe(200);
+    const { task, claim } = (await claimed.json()) as {
+      task: { id: string; task: { by: string; claim: { actor: string } } };
+      claim: { epoch: number; token: string };
+    };
+    // The oldest ready review task the bridge admitted, this one or one an earlier test left.
+    expect(task.task.by).toBe(`${BRIDGE_PRINCIPAL}+github-bridge`);
+    expect(task.task.claim.actor).toBe(`${BRIDGE_PRINCIPAL}+reviewer`);
+    const taskId = task.id;
+
+    // As the deployment's rewrite delivers it, when the function sees the rewritten URL.
+    const completed = await fetch(
+      `${rehearsal.boardGatewayUrl}?board-path=tasks/${taskId}/complete`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${REVIEWER_ACCESS_KEY}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ epoch: claim.epoch, token: claim.token }),
+      },
+    );
+    expect(completed.status).toBe(200);
   });
 });
