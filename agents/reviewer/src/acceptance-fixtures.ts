@@ -8,11 +8,12 @@ import { SourceUnavailable } from "./public-page.ts";
 import type { GitHubReader, RepositorySource } from "./repository-workspace.ts";
 
 /**
- * The bridge's request ids: a PR head's automatic review or a manual review of a comment. Only
- * these are staged: `pnpm factory board-verify` has the deployed bridge admit its review tasks.
+ * The bridge's request ids: a PR head's automatic review, or its retry after a failed review.
+ * Only these are staged: `pnpm factory board-verify` has the deployed bridge admit its review
+ * tasks.
  */
 const BRIDGE_REQUEST =
-  /^github:\d{1,20}:pr:\d{1,10}:(?:head:[0-9a-f]{40}:automatic|manual:\d{1,20})$/;
+  /^github:\d{1,20}:pr:\d{1,10}:head:[0-9a-f]{40}:automatic(?::retry-\d{1,6})?$/;
 
 /** A fixture repository's GitHub content, standing in for what a repository access grant reads. */
 export interface FixtureGitHubContent {

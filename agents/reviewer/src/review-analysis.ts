@@ -238,7 +238,7 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       if (settled.failure?.category === "auth") {
         throw new ReviewAnalysisError(
           "auth",
-          `${ended} (${settled.failure.code}): the model provider refused the proxy's login; run \`pnpm factory login codex\``,
+          `${ended} (${settled.failure.code}): the model provider refused the model endpoint's login; renew the provider login where the model endpoint runs`,
         );
       }
       const failure = settled.failure ? `${ended} (${settled.failure.code})` : ended;

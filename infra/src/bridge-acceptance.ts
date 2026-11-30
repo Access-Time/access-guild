@@ -33,14 +33,6 @@ export interface BridgeAcceptanceOptions {
    * delivery must have superseded the older head's tasks.
    */
   expectSupersession?: boolean;
-  /**
-   * Check manual re-review: before the run, after the PR's latest push, an account with write
-   * access commented `@reviewer review` on the PR, so GitHub's own `issue_comment` delivery
-   * admitted a task for the current head.
-   */
-  manual?: boolean;
-  /** An existing account with at most read access, whose (synthetic) command must be refused. */
-  readOnlyCaller?: string;
   /** Check recovery of intake GitHub never delivered. */
   recovery?: RecoveryOptions;
   /** Check the reviewer's repository access for the admitted task while it is claimed. */
@@ -157,7 +149,6 @@ const GITHUB_DELIVERY_DEADLINE_MS = 10_000;
 /** A signed acceptance delivery that admitted or found a task, as timed by the operator. */
 interface TimedDelivery {
   deliveryId: string;
-  event: string;
   status: number;
   outcome: unknown;
   taskId: unknown;
@@ -198,15 +189,10 @@ export async function bridgeAcceptance(
         label: { kind: "review", repository, pr: String(pr) },
       })
     ).tasks;
-  const deliver = async (
-    body: string,
-    signature: string | null,
-    deliveryId = randomUUID(),
-    event = "pull_request",
-  ) => {
+  const deliver = async (body: string, signature: string | null, deliveryId = randomUUID()) => {
     const headers: Record<string, string> = {
       "content-type": "application/json",
-      "x-github-event": event,
+      "x-github-event": "pull_request",
       "x-github-delivery": `acceptance-${deliveryId}`,
     };
     if (signature !== null) headers["x-hub-signature-256"] = signature;
@@ -222,7 +208,6 @@ export async function bridgeAcceptance(
     if (signature !== null && typeof json?.taskId === "string") {
       timed.push({
         deliveryId: headers["x-github-delivery"] as string,
-        event,
         status: response.status,
         outcome: json.outcome,
         taskId: json.taskId,
@@ -239,7 +224,7 @@ export async function bridgeAcceptance(
   });
 
   // 1. The automatic task GitHub's own signed deliveries created for the PR's current head, and
-  // the superseded tasks, automatic or manual, of its older heads.
+  // the superseded tasks of its older heads.
   let found: ThreadSummaryView | undefined;
   let older: ThreadSummaryView[] = [];
   for (let waited = 0; ; waited += 5) {
@@ -558,7 +543,6 @@ export async function bridgeAcceptance(
       status: refused.status,
     });
   }
-  if (options.manual) await manualChecks(request);
   if (options.recovery) await recoveryChecks(options.recovery);
 
   // GitHub's own deliveries are timed only in its delivery log; the operator's signed ones
@@ -721,129 +705,6 @@ export async function bridgeAcceptance(
       "reconciliation left one automatic task per head",
       counts.length > 0 && counts.every((count) => count === 1),
       { counts },
-    );
-  }
-
-  /**
-   * Manual re-review: GitHub's own command delivery for the current head, replays of it and of
-   * any command for an older head, and commands that must not admit.
-   */
-  async function manualChecks(automatic: ReviewRequest): Promise<void> {
-    const manualTasks = async () =>
-      (await tasksFor(options.repository, options.pr)).filter(
-        (task) => task.message.labels?.trigger === "manual",
-      );
-    const fromGitHub = (await manualTasks()).filter(
-      (task) => !task.message.text.includes('"deliveryId": "acceptance-'),
-    );
-    const own = fromGitHub.find(
-      (task) => task.message.labels?.head === automatic.pullRequest.head.sha,
-    );
-    let manual: ReviewRequest | undefined;
-    try {
-      manual = own ? parseReviewTaskText(own.message.text) : undefined;
-    } catch {}
-    const trigger = manual?.trigger.kind === "manual" ? manual.trigger : undefined;
-    if (
-      !record(
-        "GitHub's signed `@reviewer review` delivery admitted a manual review task",
-        own !== undefined && trigger !== undefined && own.message.task?.owner === options.producer,
-        {
-          taskId: own?.message.id ?? null,
-          requestId: manual?.requestId,
-          requestedBy: trigger?.requestedBy.login,
-          authorization: trigger?.authorization,
-          hint: own
-            ? undefined
-            : "After the PR's latest push, comment `@reviewer review` on it from an account with write access.",
-        },
-      ) ||
-      !own ||
-      !trigger
-    ) {
-      return;
-    }
-    record(
-      "manual review is a fresh request next to the automatic one",
-      manual?.requestId !== automatic.requestId && own.message.id !== task.id,
-    );
-
-    const comment = (commentId: number, body: string, author: { login: string; id: number }) =>
-      JSON.stringify({
-        action: "created",
-        issue: { number: options.pr, pull_request: { url: automatic.pullRequest.url } },
-        comment: {
-          id: commentId,
-          html_url: `${automatic.pullRequest.url}#issuecomment-${commentId}`,
-          body,
-          user: author,
-          performed_via_github_app: null,
-        },
-        repository: {
-          id: automatic.repository.id,
-          full_name: automatic.repository.fullName,
-          html_url: automatic.repository.url,
-        },
-        installation: { id: automatic.source.installationId },
-      });
-    const send = (body: string) => deliver(body, sign(body), randomUUID(), "issue_comment");
-
-    const replay = await send(comment(trigger.commentId, "@reviewer review", trigger.requestedBy));
-    record(
-      "signed replay of the command admits the same task",
-      replay.status === 202 && replay.json?.taskId === own.message.id,
-      { status: replay.status, taskId: replay.json?.taskId },
-    );
-    // A command made before the latest push names a review of a head that is gone: replaying it
-    // finds that task as it is, superseded, and never reopens it.
-    const earlier = fromGitHub.find((task) => task.message.labels?.head !== head);
-    let earlierTrigger: ReviewRequest["trigger"] | undefined;
-    try {
-      earlierTrigger = earlier ? parseReviewTaskText(earlier.message.text).trigger : undefined;
-    } catch {}
-    if (earlier && earlierTrigger?.kind === "manual") {
-      const again = await send(
-        comment(earlierTrigger.commentId, "@reviewer review", earlierTrigger.requestedBy),
-      );
-      const after = (await manualTasks()).find((task) => task.message.id === earlier.message.id);
-      record(
-        "replayed command for an older head finds its superseded task without reopening it",
-        again.status < 300 &&
-          again.json?.taskId === earlier.message.id &&
-          after?.message.task?.state === earlier.message.task?.state &&
-          after?.message.labels?.[SUPERSEDED_BY_LABEL] !== undefined,
-        {
-          status: again.status,
-          outcome: again.json?.outcome,
-          taskId: again.json?.taskId,
-          state: after?.message.task?.state,
-        },
-      );
-    }
-    const before = (await manualTasks()).length;
-    // Synthetic comment ids far above real ones, so they never name an existing comment.
-    const unrelated = await send(
-      comment(9_000_000_000 + (Date.now() % 1_000_000), "Thanks, looks good.", trigger.requestedBy),
-    );
-    record("unrelated comment is ignored", unrelated.status === 200, {
-      status: unrelated.status,
-      reason: unrelated.json?.reason,
-    });
-    if (options.readOnlyCaller !== undefined) {
-      const denied = await send(
-        comment(9_100_000_000 + (Date.now() % 1_000_000), "@reviewer review", {
-          login: options.readOnlyCaller,
-          id: 1,
-        }),
-      );
-      record("read-only caller's command is refused", denied.status === 403, {
-        status: denied.status,
-        reason: denied.json?.reason,
-      });
-    }
-    record(
-      "refused and unrelated comments created no task",
-      (await manualTasks()).length === before,
     );
   }
 

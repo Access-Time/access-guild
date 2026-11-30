@@ -235,30 +235,6 @@ export class GitHubApp {
     return { pulls, truncated: true };
   }
 
-  /**
-   * The account's role on the repository as GitHub reports it now (`admin`, `maintain`, `write`,
-   * `triage`, `read`, a custom role name or `none`), with its legacy base permission, where
-   * maintain counts as write and custom roles as their base. Needs Metadata read. An account
-   * GitHub does not know has no role.
-   */
-  async repositoryRole(
-    token: string,
-    repositoryFullName: string,
-    login: string,
-  ): Promise<{ permission: string; role: string }> {
-    try {
-      const answer = await this.#request(
-        z.object({ permission: z.string(), role_name: z.string() }),
-        `/repos/${repositoryFullName}/collaborators/${encodeURIComponent(login)}/permission`,
-        token,
-      );
-      return { permission: answer.permission, role: answer.role_name };
-    } catch (error) {
-      if (error instanceof GitHubAccessDenied) return { permission: "none", role: "none" };
-      throw error;
-    }
-  }
-
   async pullRequest(
     token: string,
     repositoryFullName: string,

@@ -4,18 +4,13 @@ import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BridgeConfig, ReviewTaskBoard } from "./admission.ts";
 import { createReconcileHandler, type ReconcileOptions } from "./reconcile.ts";
-import {
-  delivery,
-  issueCommentEvent,
-  pullRequestEvent,
-  WEBHOOK_SECRET,
-} from "./test-support/deliveries.ts";
+import { delivery, pullRequestEvent, WEBHOOK_SECRET } from "./test-support/deliveries.ts";
 import {
   type GitHubDouble,
   type PullRequestFixture,
   startGitHubDouble,
 } from "./test-support/github-double.ts";
-import { seedManualReviews } from "./test-support/review-tasks.ts";
+import { seedEarlierReviews } from "./test-support/review-tasks.ts";
 import { createWebhookHandler } from "./webhook.ts";
 
 const CHANNEL = "review";
@@ -234,6 +229,24 @@ describe("recovering missed PR intake", () => {
     await expect(claimed?.renew()).resolves.toBeDefined();
   });
 
+  it("never retries a failed review: only reopening the PR does", async () => {
+    github.addPullRequest(OPENED);
+    await delivered(pullRequestEvent(OPENED));
+    const from = [(await team.as("github-bridge").me()).actor];
+    const failed = await team.as("reviewer").tasks.claim({ channel: CHANNEL, from });
+    await failed?.fail("review attempts exhausted");
+
+    const response = await reconciler()(scheduledRun());
+
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as RunReport).pullRequests).toMatchObject([
+      { outcome: "current", taskId: failed?.task.id },
+    ]);
+    const tasks = await reviewTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.task?.state).toBe("failed");
+  });
+
   it("never revives the canceled task of a head that returned after it was superseded", async () => {
     github.addPullRequest(OPENED);
     await delivered(pullRequestEvent(OPENED));
@@ -249,25 +262,6 @@ describe("recovering missed PR intake", () => {
     ]);
     expect((await tasksFor(HEAD)).map((task) => task.task?.state)).toEqual(["canceled"]);
     expect((await tasksFor(NEXT))[0]?.labels?.["superseded-by"]).toBe(HEAD);
-  });
-
-  it("recovers automatic review next to manual history without blocking a later command", async () => {
-    const maintainer = { login: "maintainer", id: 501 };
-    github.grantRole(WEB.repositoryId, maintainer.login, "write");
-    github.addPullRequest(OPENED); // the opening is lost; a maintainer's command arrives
-    const command = (commentId: number) =>
-      issueCommentEvent(OPENED, { commentId, body: "@reviewer review", author: maintainer });
-    await delivered(command(7001));
-
-    await reconciler()(scheduledRun());
-    await reconciler()(scheduledRun());
-
-    const tasks = await tasksFor(HEAD);
-    expect(tasks.map((task) => task.labels?.trigger).sort()).toEqual(["automatic", "manual"]);
-    await delivered(command(7002));
-    expect((await tasksFor(HEAD)).filter((t) => t.labels?.trigger === "manual")).toHaveLength(2);
-    await reconciler()(scheduledRun());
-    expect(await tasksFor(HEAD)).toHaveLength(3);
   });
 });
 
@@ -412,7 +406,7 @@ describe("partial failures leave recoverable state", () => {
 
   it("records a PR with more review tasks than it reads as failed, naming why", async () => {
     github.addPullRequest(OPENED);
-    await seedManualReviews(team.as("github-bridge"), OPENED, 499);
+    await seedEarlierReviews(team.as("github-bridge"), OPENED, 499);
 
     const atLimit = await reconciler()(scheduledRun());
 
@@ -421,7 +415,7 @@ describe("partial failures leave recoverable state", () => {
       expect.objectContaining({ pr: 12, outcome: "admitted" }),
     ]);
 
-    await seedManualReviews(team.as("github-bridge"), OPENED, 1);
+    await seedEarlierReviews(team.as("github-bridge"), OPENED, 1);
     const overLimit = await reconciler()(scheduledRun());
 
     expect(overLimit.status).toBe(503);

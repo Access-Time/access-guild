@@ -407,13 +407,16 @@ describe("failures only the operator can fix", () => {
     const first = await admitReviewTask(board.bridge);
     const { analysis, calls } = recordingAnalysis(board.bridge, async ({ recordSession }) => {
       recordSession("ses_auth");
-      throw new ReviewAnalysisError("auth", "model provider rejected the proxy's login (401)");
+      throw new ReviewAnalysisError(
+        "auth",
+        "model provider rejected the model endpoint's login (401)",
+      );
     });
     const reviewer = start(analysis);
 
     const task = await settled(first.id, "failed");
     expect(calls).toHaveLength(1);
-    expect(task?.reason).toMatch(/^auth: model provider rejected the proxy's login/);
+    expect(task?.reason).toMatch(/^auth: model provider rejected the model endpoint's login/);
     const evidence = await incompleteEvidence(first.id);
     expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "auth" });
     expect(evidence.attempts[0].sessions).toEqual(["ses_auth"]);

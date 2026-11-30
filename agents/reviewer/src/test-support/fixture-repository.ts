@@ -78,7 +78,7 @@ export function createFixtureRepository(
   const baseSha = run(dir, "rev-parse", "HEAD");
   run(dir, "checkout", "-q", "-b", "feature");
   write(dir, headFiles);
-  symlinkSync("/run/secrets/reviewer_proxy_key", join(dir, "secret-link"));
+  symlinkSync("/run/secrets/reviewer_model_key", join(dir, "secret-link"));
   run(dir, "add", "-A");
   run(dir, "commit", "-q", "-m", "pr");
   const headSha = run(dir, "rev-parse", "HEAD");

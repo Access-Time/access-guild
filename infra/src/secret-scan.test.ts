@@ -7,7 +7,7 @@ async function* chunks(...parts: string[]) {
 
 describe("secret scan", () => {
   const secrets = {
-    "proxy client key": "s3cr3t-proxy-key-value",
+    "model endpoint key": "s3cr3t-model-key-value",
     "operator key": "op-key-0987654321",
   };
 
@@ -17,8 +17,8 @@ describe("secret scan", () => {
   });
 
   it("finds a secret split across chunk boundaries", async () => {
-    const found = await scanForSecrets(chunks("....s3cr3t-pro", "xy-key-", "value...."), secrets);
-    expect(found).toEqual(["proxy client key"]);
+    const found = await scanForSecrets(chunks("....s3cr3t-mo", "del-key-", "value...."), secrets);
+    expect(found).toEqual(["model endpoint key"]);
   });
 
   it("reports nothing for clean content", async () => {

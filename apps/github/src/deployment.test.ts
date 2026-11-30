@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseReviewTaskText } from "@access-guild/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { issueCommentEvent, pullRequestEvent, sign } from "./test-support/deliveries.ts";
+import { pullRequestEvent, sign } from "./test-support/deliveries.ts";
 import {
   BRIDGE_PRINCIPAL,
   CRON_SECRET,
@@ -80,35 +80,6 @@ describe("built bridge function", () => {
     });
     expect(parseReviewTaskText(tasks[0]?.message.text ?? "").pullRequest.head.sha).toBe(HEAD);
   }, 15_000);
-
-  it("takes the automation allowlist from the project environment", async () => {
-    const bot = { login: "release-bot[bot]", id: 650, type: "Bot" as const };
-    const send = (commentId: number) => {
-      const body = JSON.stringify(
-        issueCommentEvent(PR, { commentId, body: "@reviewer review", author: bot }),
-      );
-      return post(body, { "x-github-event": "issue_comment", "x-hub-signature-256": sign(body) });
-    };
-
-    const refused = await send(8001);
-    process.env.GITHUB_REVIEW_AUTOMATION_ALLOWLIST = "renovate[bot], release-bot[bot]";
-    const admitted = await send(8002);
-    delete process.env.GITHUB_REVIEW_AUTOMATION_ALLOWLIST;
-
-    expect([refused.status, admitted.status]).toEqual([403, 202]);
-  }, 15_000);
-
-  it("refuses a malformed automation allowlist by name", async () => {
-    process.env.GITHUB_REVIEW_AUTOMATION_ALLOWLIST = "release bot; <script>";
-    const body = JSON.stringify(pullRequestEvent(PR));
-    const response = await post(body, { "x-hub-signature-256": sign(body) });
-    delete process.env.GITHUB_REVIEW_AUTOMATION_ALLOWLIST;
-
-    expect(response.status).toBe(500);
-    expect(await response.json()).toMatchObject({
-      reason: "bridge misconfigured: GITHUB_REVIEW_AUTOMATION_ALLOWLIST must list GitHub logins",
-    });
-  });
 
   it("supersedes the producer's own task for an older head over HTTP", async () => {
     const pr = { ...PR, number: 8 };

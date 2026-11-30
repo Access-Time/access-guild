@@ -13,7 +13,6 @@ import {
   type DockerContext,
   docker,
   runningReviewerModel,
-  volumeExists,
 } from "./docker.ts";
 import { EveClient } from "./eve-client.ts";
 import {
@@ -32,8 +31,11 @@ import {
   checkReviewerStartable,
   configureBoard,
   configureBridgeAccess,
+  configureModelEndpoint,
   currentHost,
+  DEFAULT_MODEL_NETWORK,
   loadComposeSettings,
+  MODEL_KEY_FILE,
   readComposeSettings,
   SECRET_FILES,
 } from "./state.ts";
@@ -41,13 +43,17 @@ import { verify } from "./verify.ts";
 
 const USAGE = `Usage: pnpm factory <command> [options]
 
-  bootstrap [--proxy-auth-volume NAME] [--model ID] [--port N] [--state-dir DIR]
-            [--retention-days N]
+  bootstrap [--model ID] [--port N] [--state-dir DIR] [--retention-days N]
                  Provision local credentials and Compose settings (idempotent).
                  Local diagnostic retention defaults to 30 days.
-  login codex    Interactive provider device login inside the proxy (operator TTY).
-  up             Build and start proxy + reviewer, wait until ready. Needs
-                 \`pnpm factory bridge-access\` first (bridge URL and reviewer access key).
+  model-endpoint --url URL --key-file PATH [--network NAME]
+                 Points the reviewer at an OpenAI-compatible model endpoint that runs outside
+                 this project (for example the model-proxy project: http://model-proxy:8317/v1)
+                 and copies the client key it issued into the state directory. The reviewer
+                 joins the endpoint's Docker network (default model-proxy). Plain http:// is
+                 accepted only for a host on a Docker network. The key is never printed.
+  up             Build and start the reviewer, wait until ready. Needs
+                 \`pnpm factory model-endpoint\` and \`pnpm factory bridge-access\` first.
   status         Show service state and reviewer health.
   down           Stop services. Never removes volumes or credentials.
   sessions [--attempt REF]
@@ -62,7 +68,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
   verify [--restart] [--provider-failure] [--retention] [--review [--review-set all|general|spec]]
          [--evidence DIR]
                  Real acceptance: rejected credentials, authenticated Eve turn
-                 through the proxy, diagnostic evidence, hardening and secret checks.
+                 through the model endpoint, diagnostic evidence, hardening and secret checks.
                  --review: real-model general review of synthetic fixture PRs (known
                  defects found, unreadable code INCOMPLETE, fresh attempts), the resolved
                  and offered tool inventory, and denied capabilities; then Spec review
@@ -73,7 +79,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
   bridge-verify --url URL --repo OWNER/NAME --pr N --webhook-secret-file PATH
                 --producer PRINCIPAL [--channel NAME] [--board-name NAME] [--team SLUG]
                 [--wait SECONDS] [--draft-pr N] [--fork-pr N] [--disallowed-repo OWNER/NAME]
-                [--expect-supersession] [--manual [--read-only-caller LOGIN]] [--repository-access]
+                [--expect-supersession] [--repository-access]
                 [--missed-pr N --cron-secret-file PATH [--reconcile-url URL]
                  [--schedule-wait SECONDS]] [--evidence DIR]
                  Hosted acceptance of the deployed GitHub bridge: finds the task GitHub's own
@@ -81,9 +87,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  that older heads' tasks are superseded (--expect-supersession: after you pushed
                  a commit to the PR), sends unsigned, tampered and replayed deliveries (each
                  signed one that admits or finds a task must answer within GitHub's 10 s
-                 deadline), and claims then releases the task. --manual also checks the task a write-access
-                 \`@reviewer review\` comment on the PR admitted, its replay, an unrelated
-                 comment and a read-only caller's refused command. --missed-pr checks recovery
+                 deadline), and claims then releases the task. --missed-pr checks recovery
                  of a PR opened while the App's webhook was inactive: the five-minute schedule
                  registered on the deployment admitted it, unauthenticated runs are refused, and
                  an on-demand run duplicates nothing. --repository-access claims the task as
@@ -142,7 +146,7 @@ function settings(): ComposeSettings {
 function modelReport(current: ComposeSettings): string {
   const running = runningReviewerModel(ctx);
   if (running === undefined) {
-    return `reviewer not running (selected local-proxy/${current.REVIEWER_MODEL})`;
+    return `reviewer not running (selected model-endpoint/${current.REVIEWER_MODEL})`;
   }
   if (running === null) {
     return "running reviewer image predates the model label; run `pnpm factory up` to rebuild";
@@ -150,8 +154,8 @@ function modelReport(current: ComposeSettings): string {
   const mismatch =
     running === current.REVIEWER_MODEL
       ? ""
-      : `; .env selects local-proxy/${current.REVIEWER_MODEL}, run \`pnpm factory up\` to rebuild`;
-  return `model local-proxy/${running}${mismatch}`;
+      : `; .env selects model-endpoint/${current.REVIEWER_MODEL}, run \`pnpm factory up\` to rebuild`;
+  return `model model-endpoint/${running}${mismatch}`;
 }
 
 /** Whether the factory's reviewer container is running; no Docker means it is not. */
@@ -219,13 +223,28 @@ async function deployedCrons(): Promise<{ path: string; schedule: string }[] | n
   return crons;
 }
 
+/**
+ * The model endpoint's shared Docker network must exist before Compose attaches the reviewer.
+ * Creating an empty network is harmless; the endpoint's own project joins it when it starts.
+ */
+function ensureModelNetwork(current: ComposeSettings): void {
+  const network = current.MODEL_NETWORK ?? DEFAULT_MODEL_NETWORK;
+  const found = spawnSync("docker", ["network", "inspect", network], { stdio: "ignore" });
+  if (found.status === 0) return;
+  docker(ctx, ["network", "create", network]);
+  console.log(
+    `Created Docker network ${network}; start the model endpoint on it before reviewing.`,
+  );
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
-      "proxy-auth-volume": { type: "string" },
       model: { type: "string" },
+      "key-file": { type: "string" },
+      network: { type: "string" },
       port: { type: "string" },
       "state-dir": { type: "string" },
       restart: { type: "boolean", default: false },
@@ -251,8 +270,6 @@ async function main(argv: string[]): Promise<number> {
       "fork-pr": { type: "string" },
       "disallowed-repo": { type: "string" },
       "expect-supersession": { type: "boolean", default: false },
-      manual: { type: "boolean", default: false },
-      "read-only-caller": { type: "string" },
       "missed-pr": { type: "string" },
       "cron-secret-file": { type: "string" },
       "reconcile-url": { type: "string" },
@@ -282,49 +299,44 @@ async function main(argv: string[]): Promise<number> {
           values["state-dir"] ?? previous.FACTORY_STATE_DIR ?? resolve(ROOT, ".state"),
         ),
         envFile: ENV_FILE,
-        ...(values["proxy-auth-volume"] ? { proxyAuthVolume: values["proxy-auth-volume"] } : {}),
         ...(values.model ? { reviewerModel: values.model } : {}),
         ...(values.port ? { reviewerPort: values.port } : {}),
         ...(values["retention-days"] ? { retentionDays: values["retention-days"] } : {}),
       });
       checkReviewerSecretAccess(result.settings, currentHost());
       checkReviewerVolumeOwnership(ctx, result.settings.REVIEWER_UID, result.settings.REVIEWER_GID);
-      const volume = result.settings.PROXY_AUTH_VOLUME;
-      const reused = volumeExists(volume);
-      if (!reused) docker(ctx, ["volume", "create", volume]);
       console.log(
         `${result.created ? "Created" : "Kept existing"} credentials in ${result.stateDir} (values not shown).`,
-      );
-      console.log(
-        `Proxy auth volume: ${volume} (${reused ? "existing, reused" : "created, empty"}).`,
       );
       console.log(
         `Settings written to ${result.envFile} (local diagnostic retention ${result.settings.DIAGNOSTIC_RETENTION_DAYS} days).`,
       );
       console.log(
-        reused
+        result.settings.MODEL_ENDPOINT_URL
           ? "Next: `pnpm factory up`, then `pnpm factory verify`."
-          : "Next: `pnpm factory login codex` in your terminal, then `pnpm factory up`.",
+          : "Next: `pnpm factory model-endpoint --url <endpoint URL> --key-file <client key file>`.",
       );
       return 0;
     }
-    case "login": {
-      if (argument !== "codex") throw new Error("Only `login codex` (device login) is supported.");
-      if (!process.stdin.isTTY)
-        throw new Error("Run login directly in your terminal; it needs a TTY.");
-      settings();
-      await composeInteractive(ctx, ["up", "-d", "proxy"]);
-      console.log("Open the printed URL and enter the code. Credentials stay in the proxy volume.");
-      await composeInteractive(ctx, [
-        "exec",
-        "proxy",
-        "/CLIProxyAPI/CLIProxyAPI",
-        "-no-browser",
-        "--codex-device-login",
-      ]);
+    case "model-endpoint": {
+      const url = values.url;
+      const keyFile = values["key-file"];
+      if (!url || !keyFile) {
+        throw new Error("model-endpoint needs --url and --key-file; see `pnpm factory --help`.");
+      }
+      const result = configureModelEndpoint({
+        envFile: ENV_FILE,
+        url,
+        keyFile: resolve(keyFile),
+        ...(values.network ? { network: values.network } : {}),
+      });
+      const current = settings();
+      checkReviewerSecretAccess(current, currentHost());
+      console.log(`Model endpoint: ${result.url} on Docker network ${result.network}.`);
       console.log(
-        "Login finished. Login alone does not prove inference: run `pnpm factory verify`.",
+        `Client key copied to ${join(current.FACTORY_STATE_DIR, MODEL_KEY_FILE)} (value not shown).`,
       );
+      console.log("Next: `pnpm factory up`, then `pnpm factory verify`.");
       return 0;
     }
     case "up": {
@@ -332,16 +344,17 @@ async function main(argv: string[]): Promise<number> {
       checkReviewerStartable(current);
       checkReviewerSecretAccess(current, currentHost());
       checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
-      await composeInteractive(ctx, ["up", "-d", "--build", "--wait"]);
+      ensureModelNetwork(current);
+      await composeInteractive(ctx, ["up", "-d", "--build", "--wait", "--remove-orphans"]);
       await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, undefined).waitReady();
       const running = runningReviewerModel(ctx);
       if (running !== current.REVIEWER_MODEL) {
         throw new Error(
-          `Reviewer runs ${running ? `local-proxy/${running}` : "no labelled reviewer image"} but .env selects local-proxy/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
+          `Reviewer runs ${running ? `model-endpoint/${running}` : "no labelled reviewer image"} but .env selects model-endpoint/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
         );
       }
       console.log(
-        `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model local-proxy/${running}).`,
+        `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model model-endpoint/${running}).`,
       );
       return 0;
     }
@@ -458,8 +471,6 @@ async function main(argv: string[]): Promise<number> {
           ...(values["fork-pr"] ? { forkPr: number(values["fork-pr"], "fork-pr") } : {}),
           ...(values["disallowed-repo"] ? { disallowedRepository: values["disallowed-repo"] } : {}),
           expectSupersession: values["expect-supersession"],
-          manual: values.manual,
-          ...(values["read-only-caller"] ? { readOnlyCaller: values["read-only-caller"] } : {}),
           ...(missedPr
             ? {
                 recovery: {
@@ -608,7 +619,7 @@ async function main(argv: string[]): Promise<number> {
         "webhook secret": webhookSecret,
       };
       for (const [label, file] of [
-        ["proxy client key", SECRET_FILES.reviewerProxyKey],
+        ["model endpoint key", MODEL_KEY_FILE],
         ["reviewer operator key", SECRET_FILES.reviewerEveKey],
       ] as const) {
         const value = readFileSync(stateFile(file), "utf8").trim();

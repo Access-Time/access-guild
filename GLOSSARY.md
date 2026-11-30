@@ -82,21 +82,18 @@ The GitHub bridge turning an authenticated, eligible PR event into a review task
 _Avoid_: Enqueue
 
 **Review request**:
-The validated, versioned record a review task carries: repository, PR, pinned head and base, trigger, source event and requirement references. Its request id is the task's idempotency key, so the same automatic request always maps to the same task, and the same manual command always maps to the same task.
+The validated, versioned record a review task carries: repository, PR, pinned head and base, trigger, source event and requirement references. Its request id is the task's idempotency key, so the same automatic request always maps to the same task: one review per PR head.
 
-**Manual re-review**:
-A review requested by an authorized caller with the `@reviewer review` command in a PR conversation comment. Each command is a fresh review request, even at an unchanged head; replaying the same command does not create another. Like any review task it is pinned to the head current at admission, so a later head supersedes it.
-_Avoid_: Rerun mention, retrigger
-
-**Automation allowlist**:
-GitHub accounts, named only in the bridge's trusted configuration, that may request a manual re-review without a repository role. A comment's text, author label or bot status never puts an account on it.
+**Review retry**:
+A new review task for a PR head whose last review task failed, requested by closing and reopening the PR. It is the only way the same head gets another review; its request id adds the retry number (`…:automatic:retry-1`). Nothing retries a failed review on its own.
+_Avoid_: Rerun, retrigger, manual re-review (not available yet)
 
 **Reconciliation**:
-The GitHub bridge comparing enabled repositories' open PRs with Board, on a five-minute schedule or on demand, and admitting through the same admission as webhook deliveries wherever a PR's current head lacks its automatic review task. It recovers missed deliveries without duplicating work, reviving obsolete heads or creating manual requests; Board tasks are its only progress record.
+The GitHub bridge comparing enabled repositories' open PRs with Board, on a five-minute schedule or on demand, and admitting through the same admission as webhook deliveries wherever a PR's current head lacks its automatic review task. It recovers missed deliveries without duplicating work, reviving obsolete heads or retrying failed reviews; Board tasks are its only progress record.
 _Avoid_: Backfill, sync, polling
 
 **Superseded review task**:
-A review task, automatic or manual, whose pinned head is no longer the PR's head. The bridge labels it with the head that replaced it and cancels it unless it already completed; its history and any report stay. Its result is never published as the current review.
+A review task, first attempt or retry, whose pinned head is no longer the PR's head. The bridge labels it with the head that replaced it and cancels it unless it already completed; its history and any report stay. Its result is never published as the current review.
 _Avoid_: Stale task, deleted task
 
 **Bridge producer**:
@@ -105,6 +102,10 @@ _Avoid_: GitHub user, bot label
 
 **Publication status**:
 The downstream delivery state of an accepted review result, such as pending, published or failed. It is separate from review-task completion and the report's code verdict.
+
+**Model endpoint**:
+The OpenAI-compatible model API the reviewer calls, run outside this project (for example the model-proxy project, CLIProxyAPI in Docker). It holds the provider logins; the reviewer holds only the client key it issued. Eve reports the reviewer's model as `model-endpoint/<model>`.
+_Avoid_: proxy (inside this project), provider, AI Gateway
 
 **Integration**:
 Platform-specific capabilities that connect an external service to factory inputs and outputs. GitHub is the initial integration; others can be added independently.

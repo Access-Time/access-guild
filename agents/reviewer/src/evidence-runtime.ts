@@ -5,7 +5,7 @@ import { EvidenceStore, retentionDays } from "./evidence-store.ts";
 /** Runtime secrets the evidence store redacts, by label, with their mounted files. */
 function secretFiles(env: NodeJS.ProcessEnv): Record<string, string> {
   return {
-    "proxy client key": env.PROXY_KEY_FILE ?? DEFAULT_SECRET_FILES.proxyKey,
+    "model endpoint key": env.MODEL_KEY_FILE ?? DEFAULT_SECRET_FILES.modelKey,
     "reviewer operator key": env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey,
     "reviewer access key": env.BRIDGE_KEY_FILE ?? DEFAULT_SECRET_FILES.bridgeKey,
   };

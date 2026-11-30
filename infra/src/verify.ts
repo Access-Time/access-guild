@@ -40,6 +40,7 @@ import { scanForSecrets } from "./secret-scan.ts";
 import {
   BRIDGE_KEY_FILE,
   type ComposeSettings,
+  MODEL_KEY_FILE,
   runningReviewerUserProblem,
   SECRET_FILES,
 } from "./state.ts";
@@ -89,7 +90,6 @@ const STRUCTURED_RESULT_TOOL = "eve__reply";
 /** Broad tools a reviewer must never be offered. */
 const FORBIDDEN_TOOLS =
   /^(bash|shell|exec|run|read_file|write_file|edit_file|glob|grep|web_fetch|web_search|agent|eve__sandbox.*)$/;
-const PROXY_OWNERS = new Set(["openai", "codex"]);
 
 export interface VerifyOptions {
   restart: boolean;
@@ -113,18 +113,21 @@ interface Check {
   detail?: unknown;
 }
 
-interface ProxyProbe {
+interface EndpointProbe {
   missing: number;
   malformed: number;
   authorized: number;
   models: { id: string; owned_by?: string }[];
 }
 
-/** Probes the proxy from inside the reviewer container; prints statuses and model ids only. */
-const PROXY_PROBE = `
+/**
+ * Probes the model endpoint from inside the reviewer container, over the same network path the
+ * reviewer uses; prints statuses and model ids only.
+ */
+const ENDPOINT_PROBE = `
 import { readFileSync } from "node:fs";
-const url = process.env.PROXY_BASE_URL + "/models";
-const key = readFileSync(process.env.PROXY_KEY_FILE, "utf8").trim();
+const url = process.env.MODEL_ENDPOINT_URL + "/models";
+const key = readFileSync(process.env.MODEL_KEY_FILE, "utf8").trim();
 const status = async (headers) => (await fetch(url, { headers })).status;
 const missing = await status({});
 const malformed = await status({ authorization: "Bearer " + key.slice(0, -2) + "xx" });
@@ -211,7 +214,7 @@ export class Acceptance {
     }
     this.secrets = {
       "reviewer operator key": eveKey,
-      "proxy client key": read(SECRET_FILES.reviewerProxyKey),
+      "model endpoint key": read(MODEL_KEY_FILE),
       ...(bridgeKey ? { "reviewer access key": bridgeKey } : {}),
     };
     this.operator = new EveClient(this.baseUrl, `Bearer ${eveKey}`);
@@ -231,23 +234,33 @@ export class Acceptance {
     return pass;
   }
 
-  async proxyAccess(model: string): Promise<boolean> {
-    const probe = execInReviewer<ProxyProbe>(this.ctx, PROXY_PROBE);
-    this.record("proxy rejects missing client key", probe.missing === 401, {
+  async endpointAccess(model: string): Promise<boolean> {
+    let probe: EndpointProbe;
+    try {
+      probe = execInReviewer<EndpointProbe>(this.ctx, ENDPOINT_PROBE);
+    } catch (error) {
+      this.record("reviewer reaches the model endpoint", false, {
+        url: this.settings.MODEL_ENDPOINT_URL,
+        hint: "Start the model endpoint on the reviewer's model network (see README).",
+        error: (error as Error).message.split("\n")[0],
+      });
+      return false;
+    }
+    this.record("model endpoint rejects missing client key", probe.missing === 401, {
       status: probe.missing,
     });
-    this.record("proxy rejects malformed client key", probe.malformed === 401, {
+    this.record("model endpoint rejects malformed client key", probe.malformed === 401, {
       status: probe.malformed,
     });
     const route = probe.models.find((entry) => entry.id === model);
-    const routed = probe.authorized === 200 && !!route && PROXY_OWNERS.has(route.owned_by ?? "");
-    this.record("proxy has authenticated provider route for selected model", routed, {
+    const routed = probe.authorized === 200 && !!route;
+    this.record("model endpoint serves the selected model to the reviewer's key", routed, {
       status: probe.authorized,
       model,
       owner: route?.owned_by ?? null,
       hint: routed
         ? undefined
-        : "Provider login missing or expired: run `pnpm factory login codex`.",
+        : "Check the client key and the provider login where the model endpoint runs.",
     });
     return routed;
   }
@@ -279,7 +292,7 @@ export class Acceptance {
       turn.outcome === "completed" &&
       turn.reply === "Hello world" &&
       turn.modelIds.length > 0 &&
-      turn.modelIds.every((id) => id === `local-proxy/${expectedModel}`);
+      turn.modelIds.every((id) => id === `model-endpoint/${expectedModel}`);
     this.record(name, pass, {
       sessionId: turn.sessionId,
       outcome: turn.outcome,
@@ -327,7 +340,7 @@ export class Acceptance {
       (session, events) =>
         session.outcome === "completed" &&
         session.failures.length === 0 &&
-        session.models.every((id) => id === `local-proxy/${model}`) &&
+        session.models.every((id) => id === `model-endpoint/${model}`) &&
         events.some(
           (event) =>
             event.type === "model.call.settled" &&
@@ -382,7 +395,7 @@ export class Acceptance {
   async restartPreservesState(previous: Turn, model: string): Promise<Turn> {
     this.evidenceReadableWhileStopped(previous);
     await this.operator.waitReady();
-    compose(this.ctx, ["restart", "proxy", "reviewer"]);
+    compose(this.ctx, ["restart", "reviewer"]);
     await this.historyAndEvidenceSurvive("restart", previous, model);
     // Replacement: a new reviewer container from the image, reattached to the volumes.
     const before = compose(this.ctx, ["ps", "-q", "reviewer"]).trim();
@@ -393,7 +406,7 @@ export class Acceptance {
       after: after.slice(0, 12),
     });
     await this.historyAndEvidenceSurvive("container replacement", previous, model);
-    await this.proxyAccess(model);
+    await this.endpointAccess(model);
     const next = await this.helloTurn(
       "authenticated inference after restart and replacement",
       model,
@@ -457,7 +470,7 @@ export class Acceptance {
     this.record("Eve session history intact after retention", replay.reply === real.reply, {
       sessionId: real.sessionId,
     });
-    await this.proxyAccess(model);
+    await this.endpointAccess(model);
   }
 
   /** The tool inventory Eve resolved for the agent: only the narrow review tools. */
@@ -551,7 +564,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
 
   /**
    * Real-model general review acceptance: a fixture PR with known standards and correctness
-   * defects reviewed through the real Eve server, tools, proxy and model; a fixture whose changed
+   * defects reviewed through the real Eve server, tools, model endpoint and model; a fixture whose changed
    * code cannot be read; fresh context per attempt; the effective tool inventory per provider call;
    * and a session asked to attempt denied capabilities.
    */
@@ -581,8 +594,8 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
       turn.attempt = first.attemptId;
       turns.push(turn);
       this.record(
-        "review turn ran through the proxy model",
-        turn.modelIds.length > 0 && turn.modelIds.every((id) => id === `local-proxy/${model}`),
+        "review turn ran through the model endpoint",
+        turn.modelIds.length > 0 && turn.modelIds.every((id) => id === `model-endpoint/${model}`),
         { sessionId: turn.sessionId, modelIds: [...new Set(turn.modelIds)] },
       );
     }
@@ -745,12 +758,12 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
           turns.push(turn);
         }
         this.record(
-          "spec review sessions ran through the proxy model",
+          "spec review sessions ran through the model endpoint",
           turns.length > 0 &&
             turns.every(
               (turn) =>
                 turn.modelIds.length > 0 &&
-                turn.modelIds.every((id) => id === `local-proxy/${model}`),
+                turn.modelIds.every((id) => id === `model-endpoint/${model}`),
             ),
           { sessions: turns.map((turn) => turn.sessionId) },
         );
@@ -770,14 +783,14 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
 
   /** Operational logs must not carry runtime secrets either. */
   async logsHaveNoSecrets(): Promise<void> {
-    const logs = compose(this.ctx, ["logs", "--no-color", "reviewer", "proxy"]);
+    const logs = compose(this.ctx, ["logs", "--no-color", "reviewer"]);
     const found = await scanForSecrets(
       (async function* () {
         yield Buffer.from(logs);
       })(),
       this.secrets,
     );
-    this.record("reviewer and proxy logs contain no runtime secrets", found.length === 0, {
+    this.record("reviewer logs contain no runtime secrets", found.length === 0, {
       found,
     });
   }
@@ -799,7 +812,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         turn.outcome !== "completed" &&
         turn.reply === "" &&
         turn.modelIds.length > 0 &&
-        turn.modelIds.every((id) => id === `local-proxy/${unavailable}`) &&
+        turn.modelIds.every((id) => id === `model-endpoint/${unavailable}`) &&
         turn.failures.some((failure) => failure.message.includes(unavailable));
       this.record("unavailable model fails visibly without fallback", pass, {
         sessionId: turn.sessionId,
@@ -927,7 +940,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     const report = {
       generatedAt: new Date().toISOString(),
       model: this.settings.REVIEWER_MODEL,
-      proxyAuthVolume: this.settings.PROXY_AUTH_VOLUME,
+      modelEndpoint: this.settings.MODEL_ENDPOINT_URL,
       reviewerImage: docker(this.ctx, [
         "image",
         "inspect",
@@ -988,14 +1001,17 @@ export async function verify(
 ): Promise<boolean> {
   const acceptance = new Acceptance(ctx, settings);
   const model = settings.REVIEWER_MODEL;
-  console.log(`Reviewer ${acceptance.baseUrl}; selected model local-proxy/${model}`);
+  console.log(`Reviewer ${acceptance.baseUrl}; selected model model-endpoint/${model}`);
   await new EveClient(acceptance.baseUrl, undefined).waitReady();
   const turns: Turn[] = [];
   acceptance.runningModel(model);
   acceptance.runtimeHardening();
   await acceptance.operatorAccess();
-  if (await acceptance.proxyAccess(model)) {
-    const hello = await acceptance.helloTurn("authenticated Eve turn through proxy", model);
+  if (await acceptance.endpointAccess(model)) {
+    const hello = await acceptance.helloTurn(
+      "authenticated Eve turn through the model endpoint",
+      model,
+    );
     turns.push(hello);
     acceptance.helloEvidence(
       "turn recorded as traceable session reference and evidence",

@@ -11,20 +11,20 @@ Project-specific judgment rules. Formatting, lint and type rules are enforced by
 
 ## Credentials
 
-- Each credential has one owner: provider OAuth in the proxy volume, the proxy client key with agents, GitHub App secrets with the hosted bridge. Never pass credentials through Board payloads, model context, build contexts, images, logs or evidence.
+- Each credential has one owner: provider logins with the model endpoint (outside this project), the client key it issued with agents, GitHub App secrets with the hosted bridge. Never pass credentials through Board payloads, model context, build contexts, images, logs or evidence.
 - Read secret files at use time from mounted paths; do not copy them into environment variables, config objects or error messages. The Vercel-hosted bridge is the exception: its secrets are sensitive project environment variables, read per request and never logged or echoed. The second, narrow exception is the reviewer's Board handle: `@vercel/board` reaches a board at a URL only through `BOARD_URL` and `BOARD_TOKEN`, so `reviewerBoard()` (`agents/reviewer/src/board-access.ts`) sets them to the Board gateway URL and the reviewer access key in the reviewer's own process, for that handle only. Child processes must not inherit `BOARD_*` (git children strip it, see `git.ts`), and a rotated key applies at restart. Remove this exception when `@vercel/board` lets a handle take a URL and token directly.
 - A repository access grant reaches git only as an `http.extraHeader` in the `GIT_CONFIG_*` environment of that one git child process: never in its arguments (visible to other processes), a remote URL, a config file or the reviewer's own environment, and redacted from git's output.
 - Fail closed on missing or malformed credentials, with an error that says which credential is unusable without echoing it.
 
 ## Model access
 
-- Route models through an explicit provider instance (the proxy's compatible provider). A bare model string routes through Vercel AI Gateway.
+- Route models through an explicit provider instance (the model endpoint's compatible provider). A bare model string routes through Vercel AI Gateway.
 - Never add silent fallbacks to another provider or model. Failures must reach the operator with a distinguishable cause (auth, config, provider, inference).
 
 ## Runtime
 
 - Authored containers run as a non-root user with a read-only root filesystem, dropped capabilities, resource limits and only the mounts they need. No Docker socket and no host home directories.
-- Only operator APIs are published, on loopback. Proxy, debug and management interfaces stay private.
+- Only operator APIs are published, on loopback. Debug and management interfaces stay private. The model endpoint is reached over a shared Docker network or HTTPS, never plain HTTP across hosts.
 - Product repositories are cloned at runtime into disposable workspaces, never vendored into this repository.
 
 ## Diagnostics
@@ -36,5 +36,5 @@ Project-specific judgment rules. Formatting, lint and type rules are enforced by
 ## Tests
 
 - Test behavior at agreed public seams: HTTP/channel boundaries, operator commands, provider transport. Do not test private helpers or assert prompt snapshots.
-- Deterministic failure tests may replace external services at their transport boundary (for example, a stub OpenAI-compatible server). Acceptance always uses the real proxy and Eve, and proves both successful inference and rejected unauthorized access.
+- Deterministic failure tests may replace external services at their transport boundary (for example, a stub OpenAI-compatible server). Acceptance always uses the real model endpoint and Eve, and proves both successful inference and rejected unauthorized access.
 - Critical paths need explicit tests: webhook signature verification, task claim/recovery, publication reconciliation (as those slices land).

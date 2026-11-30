@@ -18,6 +18,7 @@ import {
   checkReviewerStartable,
   configureBoard,
   configureBridgeAccess,
+  configureModelEndpoint,
   type HostUser,
   loadComposeSettings,
   readComposeSettings,
@@ -39,83 +40,75 @@ const mode = (path: string) => statSync(path).mode & 0o777;
 const mac: HostUser = { platform: "darwin", uid: 501, gid: 20 };
 const linux: HostUser = { platform: "linux", uid: 4242, gid: 4343 };
 /** The uid that actually owns the bootstrapped secret files in this test process. */
-const secretOwner = () => statSync(join(stateDir, "reviewer/proxy-key")).uid;
+const secretOwner = () => statSync(join(stateDir, "reviewer/eve-key")).uid;
 const read = (path: string) => readFileSync(path, "utf8");
+const ENDPOINT = "http://model-proxy:8317/v1";
+/** A key file as the model endpoint's operator hands it over, outside the state directory. */
+const issuedKey = (value: string) => {
+  const path = join(root, `issued-${value}`);
+  writeFileSync(path, `${value}\n`, { mode: 0o400 });
+  return path;
+};
 
 describe("credential bootstrap", () => {
-  it("provisions proxy config and reviewer secrets with private permissions", () => {
-    const result = bootstrapState({
-      stateDir,
-      envFile,
-      proxyAuthVolume: "existing-auth",
-      host: mac,
-    });
+  it("provisions reviewer secrets with private permissions and no provider credential", () => {
+    const result = bootstrapState({ stateDir, envFile, host: mac });
 
-    const config = JSON.parse(read(join(stateDir, "proxy/config.yaml")));
-    const proxyKey = read(join(stateDir, "reviewer/proxy-key")).trim();
     const eveKey = read(join(stateDir, "reviewer/eve-key")).trim();
-
-    expect(config.access["api-keys"]).toEqual([proxyKey]);
-    expect(config.oauth["auth-dir"]).toBe("/root/.cli-proxy-api");
-    expect(config.management).toMatchObject({
-      "allow-remote": false,
-      "disable-control-panel": true,
-    });
-    expect(proxyKey.length).toBeGreaterThanOrEqual(32);
     expect(eveKey.length).toBeGreaterThanOrEqual(32);
-    expect(eveKey).not.toBe(proxyKey);
+    // Filled later by `model-endpoint` and `bridge-access`.
+    expect(read(join(stateDir, "reviewer/model-key"))).toBe("");
+    expect(read(join(stateDir, "reviewer/bridge-key"))).toBe("");
+    // Provider logins and the proxy config belong to the model endpoint, outside this project.
+    expect(existsSync(join(stateDir, "proxy"))).toBe(false);
 
-    for (const dir of [stateDir, join(stateDir, "proxy"), join(stateDir, "reviewer")]) {
+    for (const dir of [stateDir, join(stateDir, "reviewer")]) {
       expect(mode(dir)).toBe(0o700);
     }
-    for (const file of ["proxy/config.yaml", "reviewer/proxy-key", "reviewer/eve-key"]) {
+    for (const file of ["reviewer/eve-key", "reviewer/model-key", "reviewer/bridge-key"]) {
       expect(mode(join(stateDir, file))).toBe(0o400);
     }
     expect(result.created).toBe(true);
   });
 
-  it("records non-secret Compose settings, including the reused proxy auth volume", () => {
-    bootstrapState({
-      stateDir,
-      envFile,
-      proxyAuthVolume: "existing-auth",
-      reviewerModel: "gpt-6.1-sol",
-      host: mac,
-    });
+  it("records non-secret Compose settings only", () => {
+    bootstrapState({ stateDir, envFile, reviewerModel: "gpt-6.1-sol", host: mac });
 
     expect(readComposeSettings(envFile)).toEqual({
       FACTORY_STATE_DIR: stateDir,
-      PROXY_AUTH_VOLUME: "existing-auth",
       REVIEWER_MODEL: "gpt-6.1-sol",
       REVIEWER_PORT: "3002",
       DIAGNOSTIC_RETENTION_DAYS: "30",
       REVIEWER_UID: "1000",
       REVIEWER_GID: "1000",
     });
-    const env = read(envFile);
-    for (const secret of ["reviewer/proxy-key", "reviewer/eve-key"]) {
-      expect(env).not.toContain(read(join(stateDir, secret)).trim());
-    }
+    expect(read(envFile)).not.toContain(read(join(stateDir, "reviewer/eve-key")).trim());
   });
 
   it("keeps existing credentials and prior settings when run again", () => {
-    bootstrapState({ stateDir, envFile, proxyAuthVolume: "existing-auth", reviewerPort: "3555" });
-    const before = ["proxy/config.yaml", "reviewer/proxy-key", "reviewer/eve-key"].map((f) =>
-      read(join(stateDir, f)),
-    );
+    bootstrapState({ stateDir, envFile, reviewerPort: "3555" });
+    configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
+    const before = ["reviewer/eve-key", "reviewer/model-key"].map((f) => read(join(stateDir, f)));
 
     const result = bootstrapState({ stateDir, envFile });
 
-    expect(
-      ["proxy/config.yaml", "reviewer/proxy-key", "reviewer/eve-key"].map((f) =>
-        read(join(stateDir, f)),
-      ),
-    ).toEqual(before);
+    expect(["reviewer/eve-key", "reviewer/model-key"].map((f) => read(join(stateDir, f)))).toEqual(
+      before,
+    );
     expect(readComposeSettings(envFile)).toMatchObject({
-      PROXY_AUTH_VOLUME: "existing-auth",
       REVIEWER_PORT: "3555",
+      MODEL_ENDPOINT_URL: ENDPOINT,
+      MODEL_NETWORK: "model-proxy",
     });
     expect(result.created).toBe(false);
+  });
+
+  it("drops the proxy login volume setting an older bootstrap wrote", () => {
+    writeFileSync(envFile, `FACTORY_STATE_DIR=${stateDir}\nPROXY_AUTH_VOLUME=old-auth\n`);
+
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    expect(readComposeSettings(envFile)).not.toHaveProperty("PROXY_AUTH_VOLUME");
   });
 
   it("records a configured local diagnostic retention and keeps it on later runs", () => {
@@ -171,13 +164,6 @@ describe("credential bootstrap", () => {
     expect(() => checkReviewerSecretAccess(settings, mac)).not.toThrow();
   });
 
-  it("refuses to guess when credential state is partial", () => {
-    bootstrapState({ stateDir, envFile });
-    rmSync(join(stateDir, "reviewer/proxy-key"), { force: true });
-
-    expect(() => bootstrapState({ stateDir, envFile })).toThrow(/partial credential state/i);
-  });
-
   it("refuses to run on a state directory others can read", () => {
     mkdirSync(stateDir, { mode: 0o755 });
 
@@ -188,9 +174,7 @@ describe("credential bootstrap", () => {
     const result = bootstrapState({ stateDir, envFile });
     const text = JSON.stringify(result);
 
-    for (const secret of ["reviewer/proxy-key", "reviewer/eve-key"]) {
-      expect(text).not.toContain(read(join(stateDir, secret)).trim());
-    }
+    expect(text).not.toContain(read(join(stateDir, "reviewer/eve-key")).trim());
   });
 });
 
@@ -334,8 +318,17 @@ describe("starting the reviewer", () => {
   const keyFile = () => join(stateDir, "reviewer/bridge-key");
   const bootstrapped = () => {
     bootstrapState({ stateDir, envFile, host: mac });
+    configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
     return () => loadComposeSettings(envFile, {});
   };
+
+  it("refuses to start without the model endpoint and its key, naming the fix", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
+
+    const start = () => checkReviewerStartable(loadComposeSettings(envFile, {}));
+    expect(start).toThrow(/MODEL_ENDPOINT_URL.*model endpoint key.*model-endpoint --url/s);
+  });
 
   it("refuses to start without the bridge URL and the reviewer access key, naming the fix", () => {
     const settings = bootstrapped();
@@ -431,5 +424,91 @@ describe("repository access through the GitHub bridge", () => {
       /https/,
     );
     expect(read(keyFile())).toBe("");
+  });
+});
+
+describe("model endpoint outside this project", () => {
+  it("records the endpoint and network and copies the issued key as a 0400 secret", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    const result = configureModelEndpoint({
+      envFile,
+      url: `${ENDPOINT}/`,
+      keyFile: issuedKey("issued-key-1"),
+    });
+
+    expect(result).toEqual({ url: ENDPOINT, network: "model-proxy" });
+    expect(read(join(stateDir, "reviewer/model-key"))).toBe("issued-key-1\n");
+    expect(mode(join(stateDir, "reviewer/model-key"))).toBe(0o400);
+    expect(readComposeSettings(envFile)).toMatchObject({
+      MODEL_ENDPOINT_URL: ENDPOINT,
+      MODEL_NETWORK: "model-proxy",
+    });
+    expect(read(envFile)).not.toContain("issued-key-1");
+    expect(JSON.stringify(result)).not.toContain("issued-key-1");
+  });
+
+  it("replaces the key on a later run and keeps a chosen network", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    configureModelEndpoint({
+      envFile,
+      url: ENDPOINT,
+      keyFile: issuedKey("issued-key-1"),
+      network: "shared-models",
+    });
+
+    configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-2") });
+
+    expect(read(join(stateDir, "reviewer/model-key"))).toBe("issued-key-2\n");
+    expect(readComposeSettings(envFile).MODEL_NETWORK).toBe("shared-models");
+  });
+
+  it("accepts https anywhere, and plain http only for a host on a Docker network", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    const keyFile = issuedKey("issued-key-1");
+    for (const url of [
+      "https://models.example.test/v1",
+      "http://host.docker.internal:8317/v1",
+      "http://model-proxy:8317/v1",
+    ]) {
+      expect(() => configureModelEndpoint({ envFile, url, keyFile }), url).not.toThrow();
+    }
+    for (const url of [
+      "http://models.example.test/v1",
+      "http://10.0.0.5:8317/v1",
+      "http://localhost.example:8317/v1",
+    ]) {
+      expect(() => configureModelEndpoint({ envFile, url, keyFile }), url).toThrow(/clear text/);
+    }
+  });
+
+  it("refuses URLs with credentials, queries or other schemes, and unusable key files", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    const keyFile = issuedKey("issued-key-1");
+    for (const url of [
+      "https://user:pass@models.example.test/v1",
+      "https://models.example.test/v1?key=1",
+      "ftp://models.example.test/v1",
+      "not a url",
+    ]) {
+      expect(() => configureModelEndpoint({ envFile, url, keyFile }), url).toThrow();
+    }
+    expect(() =>
+      configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: join(root, "missing") }),
+    ).toThrow(/Cannot read the key file/);
+    const twoKeys = join(root, "two-keys");
+    writeFileSync(twoKeys, "key-1 key-2\n");
+    expect(() => configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: twoKeys })).toThrow(
+      /exactly one key/,
+    );
+    expect(() =>
+      configureModelEndpoint({ envFile, url: ENDPOINT, keyFile, network: "bad name" }),
+    ).toThrow(/network name/);
+  });
+
+  it("needs a bootstrapped state directory", () => {
+    expect(() =>
+      configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") }),
+    ).toThrow(/bootstrap/);
   });
 });

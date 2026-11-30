@@ -26,7 +26,7 @@ function failure(error: unknown, source: FailureSource): Omit<FailureSummary, "t
 }
 
 /** Credential/config problems that need operator action, as raised by this package's readers. */
-const CONFIG_FAILURE = /(proxy client key|operator key) is (unreadable|empty)/i;
+const CONFIG_FAILURE = /(model endpoint key|operator key) is (unreadable|empty)/i;
 const AUTH_FAILURE = /invalid api key|unauthori[sz]ed|forbidden/i;
 
 /**

@@ -37,29 +37,10 @@ export const requirementReference = z.discriminatedUnion("kind", [
 ]);
 
 /**
- * Why the review was requested. Automatic requests follow PR events. A manual request is an
- * authorized `@reviewer review` command in the PR conversation: it records the command comment,
- * the GitHub account that wrote it and how that account was authorized, never the comment text.
+ * Why the review was requested. Automatic requests follow PR events and reconciliation; they are
+ * the only kind today. The field stays a tagged object so another kind can be added compatibly.
  */
-export const reviewTrigger = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("automatic") }).strict(),
-  z
-    .object({
-      kind: z.literal("manual"),
-      commentId: positiveId,
-      commentUrl: httpsUrl,
-      requestedBy: z.object({ login: z.string().min(1).max(100), id: positiveId }).strict(),
-      authorization: z.discriminatedUnion("kind", [
-        /** The caller's repository role as GitHub reported it at admission; write or higher. */
-        z
-          .object({ kind: z.literal("repository-permission"), role: z.string().min(1).max(100) })
-          .strict(),
-        /** The caller is automation the bridge's trusted configuration allowlists. */
-        z.object({ kind: z.literal("automation-allowlist") }).strict(),
-      ]),
-    })
-    .strict(),
-]);
+export const reviewTrigger = z.object({ kind: z.literal("automatic") }).strict();
 
 export const reviewRequest = z
   .object({
@@ -67,8 +48,8 @@ export const reviewRequest = z
     /**
      * Stable identity of this request, also the Board idempotency key. Automatic requests are
      * keyed by repository, PR and head, so every delivery describing the same snapshot maps to
-     * one task. Manual requests are keyed by their command comment, so a replayed command maps
-     * to its task and each new command is a fresh request, even at an unchanged head.
+     * one task. A retry after a failed review of the head, asked for by reopening the PR, adds
+     * its retry number (`…:automatic:retry-1`).
      */
     requestId: z.string().min(1).max(200),
     trigger: reviewTrigger,
@@ -77,7 +58,7 @@ export const reviewRequest = z
       z
         .object({
           kind: z.literal("github-webhook"),
-          event: z.enum(["pull_request", "issue_comment"]),
+          event: z.literal("pull_request"),
           action: z.string().min(1).max(64),
           deliveryId: z.string().min(1).max(100),
           installationId: positiveId,
