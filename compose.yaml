@@ -51,20 +51,20 @@ services:
       # Local diagnostic evidence retention; Board and provider retention are separate.
       DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-30}
       # Board review work (set by `pnpm factory board-setup`); no channel leaves the worker off.
-      BOARD_TEAM: ${BOARD_TEAM:-}
-      BOARD_NAME: ${BOARD_NAME:-}
+      # The reviewer holds no Board credential: it reaches Board through the bridge's Board
+      # gateway (<GITHUB_BRIDGE_URL origin>/api/board) with its reviewer access key.
       BOARD_REVIEW_CHANNEL: ${BOARD_REVIEW_CHANNEL:-}
       BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
-      BOARD_TOKEN_FILE: /run/secrets/reviewer_board_token
       # Review deadline: execution budget per review task, across its attempts and retries.
       REVIEW_DEADLINE_MINUTES: ${REVIEW_DEADLINE_MINUTES:-20}
-      # Repository access: the bridge mints a short-lived read-only token per held review task
-      # (set by `pnpm factory bridge-access`); the App key never leaves the bridge.
+      # Repository access and the Board gateway, both from this one bridge URL (set by
+      # `pnpm factory bridge-access`): the bridge mints a short-lived read-only token per held
+      # review task; the App key and Board credential never leave the bridge.
       GITHUB_BRIDGE_URL: ${GITHUB_BRIDGE_URL:-}
       BRIDGE_KEY_FILE: /run/secrets/reviewer_bridge_key
       # Repository caches and per-attempt snapshot bindings (never checked out or executed).
       REVIEW_WORKSPACE_DIR: /var/lib/reviewer/repos
-    secrets: [reviewer_proxy_key, reviewer_eve_key, reviewer_board_token, reviewer_bridge_key]
+    secrets: [reviewer_proxy_key, reviewer_eve_key, reviewer_bridge_key]
     volumes:
       - reviewer-data:/app/agents/reviewer/.eve/.workflow-data
       - reviewer-evidence:/var/lib/reviewer/evidence
@@ -78,10 +78,8 @@ secrets:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/proxy-key
   reviewer_eve_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/eve-key
-  # Board credential (empty until `pnpm factory board-setup`); outbound to Vercel's API only.
-  reviewer_board_token:
-    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/board-token
-  # Reviewer access key the GitHub bridge accepts (empty until `pnpm factory bridge-access`).
+  # Reviewer access key the GitHub bridge accepts for repository access and its Board gateway
+  # (empty until `pnpm factory bridge-access`).
   reviewer_bridge_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/bridge-key
 

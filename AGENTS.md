@@ -4,14 +4,14 @@ Self-hosted AI development factory. Start with [architecture](docs/architecture.
 
 ## Where things live
 
-| Path               | Owns                                                                                                                                                  |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents/reviewer/` | Reviewer Eve agent: its own package, Dockerfile and runtime, including its Board task lifecycle. `agent/` is Eve config; `src/` holds tested helpers. |
-| `infra/`           | Operator CLI (`pnpm factory …`): credential bootstrap, provider login, startup, real acceptance checks.                                               |
-| `compose.yaml`     | Self-hosted runtime: upstream CLIProxyAPI + reviewer.                                                                                                 |
-| `apps/github/`     | GitHub bridge, its own Vercel project (not Compose): signed webhook intake admitting Board review tasks.                                              |
-| `packages/`        | Shared exchange contracts (`contracts/`: review request and review report/result); integration packages arrive with a real consumer.                  |
-| `docs/evidence/`   | Recorded run evidence, including preserved prototype proofs.                                                                                          |
+| Path               | Owns                                                                                                                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents/reviewer/` | Reviewer Eve agent: its own package, Dockerfile and runtime, including its Board task lifecycle through the bridge's Board gateway. `agent/` is Eve config; `src/` holds tested helpers. |
+| `infra/`           | Operator CLI (`pnpm factory …`): credential bootstrap, provider login, startup, real acceptance checks.                                                                                  |
+| `compose.yaml`     | Self-hosted runtime: upstream CLIProxyAPI + reviewer.                                                                                                                                    |
+| `apps/github/`     | GitHub bridge, its own Vercel project (not Compose): signed webhook intake admitting Board review tasks.                                                                                 |
+| `packages/`        | Shared exchange contracts (`contracts/`: review request and review report/result); integration packages arrive with a real consumer.                                                     |
+| `docs/evidence/`   | Recorded run evidence, including preserved prototype proofs.                                                                                                                             |
 
 ## Workflow
 
@@ -26,5 +26,6 @@ Self-hosted AI development factory. Start with [architecture](docs/architecture.
 - Never read, print, log or commit `.state/` contents or `.env` values beyond non-secret settings.
 - Never remove Docker volumes holding provider logins or Eve history (`docker volume rm`, `compose down -v`).
 - Provider credentials belong to the proxy; agents get only a scoped proxy client key. GitHub App credentials belong to the bridge's Vercel project.
+- Board credentials belong to the bridge's Vercel project; the reviewer gets only its reviewer access key.
 - Do not register or install the GitHub App, link or deploy the bridge, set its Vercel variables or write to the hosted Board without the operator's explicit request.
 - Do not add placeholder services or packages for future roles or integrations.

@@ -1,4 +1,13 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -6,6 +15,7 @@ import {
   bootstrapState,
   type ComposeSettings,
   checkReviewerSecretAccess,
+  checkReviewerStartable,
   configureBoard,
   configureBridgeAccess,
   type HostUser,
@@ -250,59 +260,118 @@ describe("running reviewer user", () => {
 });
 
 describe("reviewer Board setup", () => {
-  const board = {
-    team: "access-time",
-    channel: "review",
-    producer: "vercel:project:prj_bridge:production",
-  };
+  const PRINCIPAL = "vercel:project:prj_bridge:production";
+  const PRODUCER = `${PRINCIPAL}+github-bridge`;
   const tokenFile = () => join(stateDir, "reviewer/board-token");
 
-  it("bootstraps an empty Board credential, leaving the Board worker off", () => {
+  it("bootstraps no Board credential, leaving the Board worker off", () => {
     bootstrapState({ stateDir, envFile, host: mac });
 
-    expect(read(tokenFile())).toBe("");
-    expect(mode(tokenFile())).toBe(0o400);
+    expect(existsSync(tokenFile())).toBe(false);
     expect(readComposeSettings(envFile).BOARD_REVIEW_CHANNEL).toBeUndefined();
   });
 
-  it("stores the Board credential privately and the non-secret Board settings in .env", () => {
+  it("writes the review channel and the bridge producer actor for a bridge principal", () => {
     bootstrapState({ stateDir, envFile, host: mac });
 
-    configureBoard({ envFile, ...board, boardName: "factory", token: "board-token-1\n" });
-
-    expect(read(tokenFile())).toBe("board-token-1\n");
-    expect(mode(tokenFile())).toBe(0o400);
-    expect(readComposeSettings(envFile)).toMatchObject({
-      BOARD_TEAM: "access-time",
-      BOARD_NAME: "factory",
-      BOARD_REVIEW_CHANNEL: "review",
-      BOARD_TRUSTED_PRODUCER: "vercel:project:prj_bridge:production",
+    expect(configureBoard({ envFile, channel: "review", producer: PRINCIPAL })).toEqual({
+      trustedProducer: PRODUCER,
+      removedBoardToken: false,
     });
-    expect(read(envFile)).not.toContain("board-token-1");
+    expect(readComposeSettings(envFile)).toMatchObject({
+      BOARD_REVIEW_CHANNEL: "review",
+      BOARD_TRUSTED_PRODUCER: PRODUCER,
+    });
+    // Naming the bridge producer actor itself is the same setting.
+    configureBoard({ envFile, channel: "review", producer: PRODUCER });
+    expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBe(PRODUCER);
   });
 
-  it("replaces the credential on a later setup and keeps Board settings across bootstrap", () => {
+  it("removes an old reviewer Board token and the Board team and name it no longer needs", () => {
     bootstrapState({ stateDir, envFile, host: mac });
-    configureBoard({ envFile, ...board, token: "first" });
-    configureBoard({ envFile, ...board, token: "rotated" });
+    writeFileSync(tokenFile(), "old-vercel-token\n", { mode: 0o400 });
+    appendFileSync(envFile, "BOARD_TEAM=access-time\nBOARD_NAME=factory\n");
+
+    expect(configureBoard({ envFile, channel: "review", producer: PRINCIPAL })).toMatchObject({
+      removedBoardToken: true,
+    });
+
+    expect(existsSync(tokenFile())).toBe(false);
+    const settings = readComposeSettings(envFile);
+    expect(settings).not.toHaveProperty("BOARD_TEAM");
+    expect(settings).not.toHaveProperty("BOARD_NAME");
+  });
+
+  it("keeps the Board settings across bootstrap", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    configureBoard({ envFile, channel: "review", producer: PRINCIPAL });
 
     bootstrapState({ stateDir, envFile, host: mac });
 
-    expect(read(tokenFile())).toBe("rotated\n");
     expect(loadComposeSettings(envFile, {})).toMatchObject({
       BOARD_REVIEW_CHANNEL: "review",
-      BOARD_TRUSTED_PRODUCER: "vercel:project:prj_bridge:production",
+      BOARD_TRUSTED_PRODUCER: PRODUCER,
     });
   });
 
-  it("refuses an empty credential or a producer given as a handle", () => {
+  it("refuses a producer given as a handle or as any actor but the bridge producer", () => {
     bootstrapState({ stateDir, envFile, host: mac });
 
-    expect(() => configureBoard({ envFile, ...board, token: " \n" })).toThrow(/empty/);
-    expect(() =>
-      configureBoard({ envFile, ...board, producer: "github-bridge", token: "t" }),
-    ).toThrow(/principal/);
-    expect(read(tokenFile())).toBe("");
+    for (const producer of [
+      "github-bridge",
+      `${PRINCIPAL}+reviewer`,
+      `${PRINCIPAL}+acceptance-bridge`,
+    ]) {
+      expect(() => configureBoard({ envFile, channel: "review", producer }), producer).toThrow(
+        /principal/,
+      );
+    }
+    expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBeUndefined();
+  });
+});
+
+describe("starting the reviewer", () => {
+  const keyFile = () => join(stateDir, "reviewer/bridge-key");
+  const bootstrapped = () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    return () => loadComposeSettings(envFile, {});
+  };
+
+  it("refuses to start without the bridge URL and the reviewer access key, naming the fix", () => {
+    const settings = bootstrapped();
+
+    expect(() => checkReviewerStartable(settings())).toThrow(
+      /GITHUB_BRIDGE_URL.*reviewer access key.*bridge-access/s,
+    );
+  });
+
+  it("refuses to start with a bridge URL but an empty reviewer access key", () => {
+    const settings = bootstrapped();
+    appendFileSync(
+      envFile,
+      "GITHUB_BRIDGE_URL=https://bridge.example.test/api/github/repository-access\n",
+    );
+
+    expect(() => checkReviewerStartable(settings())).toThrow(/reviewer access key/);
+    expect(() => checkReviewerStartable(settings())).not.toThrow(/GITHUB_BRIDGE_URL/);
+  });
+
+  it("refuses to start while an old reviewer Board token is still in the state directory", () => {
+    const settings = bootstrapped();
+    configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
+    writeFileSync(join(stateDir, "reviewer/board-token"), "old-vercel-token\n", { mode: 0o400 });
+
+    const start = () => checkReviewerStartable(settings());
+    expect(start).toThrow(/Board token.*board-setup/s);
+    expect(start).not.toThrow(/old-vercel-token/);
+  });
+
+  it("starts once bridge access is set up, without printing the key", () => {
+    const settings = bootstrapped();
+    configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
+
+    expect(read(keyFile()).trim()).not.toBe("");
+    expect(() => checkReviewerStartable(settings())).not.toThrow();
   });
 });
 
@@ -323,6 +392,7 @@ describe("repository access through the GitHub bridge", () => {
 
     expect(configureBridgeAccess({ envFile, url: "https://bridge.example.test" })).toEqual({
       url: URL,
+      gatewayUrl: "https://bridge.example.test/api/board",
       generated: true,
     });
     const key = read(keyFile()).trim();
@@ -339,6 +409,20 @@ describe("repository access through the GitHub bridge", () => {
 
     bootstrapState({ stateDir, envFile, host: mac });
     expect(loadComposeSettings(envFile, {}).GITHUB_BRIDGE_URL).toBe(URL);
+  });
+
+  it("names the actor the reviewer writes as once the bridge producer is known", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    configureBoard({
+      envFile,
+      channel: "review",
+      producer: "vercel:project:prj_bridge:production",
+    });
+
+    expect(configureBridgeAccess({ envFile, url: URL })).toMatchObject({
+      gatewayUrl: "https://bridge.example.test/api/board",
+      reviewerActor: "vercel:project:prj_bridge:production+reviewer",
+    });
   });
 
   it("refuses a bridge URL that is not HTTPS", () => {

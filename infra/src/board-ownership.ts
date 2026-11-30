@@ -110,7 +110,7 @@ export async function ownershipAcceptance(ctx: OwnershipContext): Promise<Owners
     record("ownership scenarios run as the reviewer's own actor", false, {
       reviewerActor,
       you: me.principal,
-      hint: "run the reviewer with your own login (`pnpm factory board-setup --vercel-login`) for this part",
+      hint: "the reviewer writes through the bridge's Board gateway as <bridge principal>+reviewer, which your login cannot act as",
     });
     return evidence;
   }

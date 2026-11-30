@@ -18,15 +18,25 @@ pnpm factory bootstrap --proxy-auth-volume access-guild-proxy-poc_auth
 # 2. Only if the auth volume is new or the provider login expired (interactive, in your terminal):
 pnpm factory login codex
 
-# 3. Start proxy + reviewer. Use this rather than plain `docker compose up`, which skips
+# 3. Deploy the GitHub bridge to Vercel once (see "Deploy the GitHub bridge" below).
+
+# 4. Point the reviewer at the deployed bridge; it prints how to give the bridge the same key.
+pnpm factory bridge-access --url https://<bridge production domain>
+
+# 5. Turn on the reviewer's Board worker: review channel and the bridge's principal.
+pnpm factory board-setup --channel review --producer vercel:project:<bridge project id>:production
+
+# 6. Start proxy + reviewer. Use this rather than plain `docker compose up`, which skips
 #    the exported-env, secret-access and volume-ownership checks.
 pnpm factory up
 
-# 4. Prove it works end to end with real inference.
+# 7. Prove it works end to end with real inference.
 pnpm factory verify
 ```
 
-`verify` checks that missing/malformed credentials are rejected by both the reviewer and the proxy, runs a real authenticated Eve turn through the proxy to GPT Sol, checks that the turn left a traceable session reference and diagnostic evidence, checks container hardening and published ports, and scans the reviewer image and service logs for runtime secrets. Options:
+`up` refuses to start while the bridge URL or the reviewer access key is missing (run `bridge-access`), or while an old reviewer Board token from an earlier setup is still in the state directory (run `board-setup`, which deletes it).
+
+`verify` checks that missing/malformed credentials are rejected by both the reviewer and the proxy, runs a real authenticated Eve turn through the proxy to GPT Sol, checks that the turn left a traceable session reference and diagnostic evidence, checks container hardening and published ports, checks that no Board token or Board credential variable is in the reviewer container, and scans the reviewer image and service logs for runtime secrets. Options:
 
 - `--restart`: stops the reviewer and proves `sessions`/`inspect` still read its evidence, restarts proxy and reviewer, then replaces the reviewer container, and proves Eve session history and diagnostic evidence survive both before running a new turn.
 - `--provider-failure`: an unavailable model fails visibly, without fallback, and its evidence classifies it as an inference failure (not auth/config).
@@ -36,49 +46,47 @@ pnpm factory verify
 
 `verify` also checks that the running reviewer image was built for the model selected in `.env`. Other commands: `pnpm factory status` (service state, health and the model the running reviewer was built with), `pnpm factory down` (stops services; never removes volumes or credentials). Never run `docker compose down -v` or remove the proxy auth volume: it holds provider logins.
 
-### Work review tasks from Board
+### Connect the reviewer to the bridge
 
-The reviewer claims review tasks from the team's hosted Board itself (see [architecture](docs/architecture.md#board-task-execution)). Without Board settings its worker stays off and the reviewer only serves operators. To turn it on, give it the review channel, the trusted producer and a Board credential, then restart it:
-
-```sh
-pnpm factory board-setup --team <team slug> --channel review \
-  --producer vercel:project:<bridge project id>:production \
-  --token-file <private file with a Vercel token for the team>
-pnpm factory up
-```
-
-The token is checked against Board (the command prints the actor the reviewer writes as, never the token), stored as `.state/reviewer/board-token` (0400) and read by the reviewer at each request. The principal it belongs to can do everything on the team board, so prefer a dedicated account's team-scoped token; `--vercel-login` instead of `--token-file` copies your own Vercel CLI login, which is convenient for acceptance but puts your whole account in the reviewer container. `--producer` is the bridge's production principal (or `<principal>+<profile>` to accept a single profile); a handle is refused. Rerun `board-setup` to rotate the credential.
-
-The reviewer then logs `[board-worker] Board identity <actor>` and works one trusted ready task at a time: it records the attempt on the task, prepares the PR's pinned snapshot, reviews it in fresh Eve sessions against the repository's own rules and, when the PR identifies readable requirements, against those requirements in an independent Spec pass followed by a synthesis ([how](docs/architecture.md#review-analysis)), stores the report as `review-report.json` with a readable summary, and completes the task naming that report.
-
-### Give the reviewer repository access
-
-The reviewer reads repositories with a short-lived read-only token the GitHub bridge mints for a review task it holds; the App key never leaves the bridge. Point it at the deployed bridge and give both sides the same reviewer access key:
+The reviewer holds no Board or Vercel credential and no GitHub App key. It reaches both through the deployed GitHub bridge with one secret, its reviewer access key: Board through the bridge's [Board gateway](docs/architecture.md#board-gateway) (`<bridge origin>/api/board`), and repositories through a short-lived read-only token the bridge mints for a review task the reviewer holds. Point it at the deployed bridge once and give both sides the same key:
 
 ```sh
 pnpm factory bridge-access --url https://<bridge production domain>
 # then, from apps/github (the command prints the path of the key file):
 vercel env add REVIEWER_ACCESS_KEY production --sensitive < <state dir>/reviewer/bridge-key
 vercel deploy --prod
+```
+
+`bridge-access` stores the bridge URL once as `GITHUB_BRIDGE_URL` in `.env` (the repository-access route); the reviewer derives the Board gateway from the same origin. It prints both routes and the actor the reviewer writes as on Board, `<bridge principal>+reviewer`. The key is generated once in the state directory (0400) and never printed; `--rotate` replaces it (update the bridge variable too). The App also needs **Repository contents: Read-only** (see [Deploy the GitHub bridge](#deploy-the-github-bridge)).
+
+### Work review tasks from Board
+
+The reviewer claims review tasks from the team's hosted Board through the Board gateway (see [architecture](docs/architecture.md#board-task-execution)). Without a review channel its worker stays off and the reviewer only serves operators. To turn it on, give it the review channel and the bridge's principal, then start it:
+
+```sh
+pnpm factory board-setup --channel review --producer vercel:project:<bridge project id>:production
 pnpm factory up
 ```
 
-The key is generated once in the state directory (0400) and never printed; `--rotate` replaces it (update the bridge variable too). The App also needs **Repository contents: Read-only** (see [Deploy the GitHub bridge](#deploy-the-github-bridge)). When the bridge URL or reviewer access key is missing, or the bridge rejects the key (401), a review task fails as a configuration problem (`config`) and the worker stops claiming until it is fixed and the reviewer restarted. When the bridge refuses one task's repository (not an enabled repository, the App not installed on it or lacking Contents read, a task the bridge did not admit) or GitHub refuses even a fresh token, only that task fails, as `access-refused` with the bridge's reason, and the worker goes on with other work. Repository caches live in the `reviewer-repos` volume; removing it only means cloning again.
+`board-setup` writes non-secret settings only: `BOARD_REVIEW_CHANNEL` and `BOARD_TRUSTED_PRODUCER`, the bridge producer actor `<principal>+github-bridge` (passing that actor itself is accepted too; a handle or any other profile is refused). It takes no Board credential and refuses `--token-file`, `--vercel-login`, `--team` and `--board-name`: the gateway fixes the board, profile and channel narrowing. It deletes `.state/reviewer/board-token` and the `BOARD_TEAM`/`BOARD_NAME` settings an earlier setup wrote.
+
+The reviewer then logs `[board-worker] Board identity <actor>` (`<bridge principal>+reviewer`) and works one trusted ready task at a time: it records the attempt on the task, prepares the PR's pinned snapshot, reviews it in fresh Eve sessions against the repository's own rules and, when the PR identifies readable requirements, against those requirements in an independent Spec pass followed by a synthesis ([how](docs/architecture.md#review-analysis)), stores the report as `review-report.json` with a readable summary, and completes the task naming that report.
+
+When the bridge URL or reviewer access key is missing, or the bridge rejects the key (401), a review task fails as a configuration problem (`config`) and the worker stops claiming until it is fixed and the reviewer restarted. When the bridge refuses one task's repository (not an enabled repository, the App not installed on it or lacking Contents read, a task the bridge did not admit) or GitHub refuses even a fresh token, only that task fails, as `access-refused` with the bridge's reason, and the worker goes on with other work. Repository caches live in the `reviewer-repos` volume; removing it only means cloning again.
 
 Each task gets an execution budget: the review deadline (`REVIEW_DEADLINE_MINUTES` in `.env`, 20 minutes by default) and two transient retries, kept on the task so a restarted reviewer continues it. A task that cannot finish within it is failed with an INCOMPLETE evidence reply listing its attempts and Eve sessions; a question only a person can answer blocks it (`needs_input`). A provider login or configuration failure fails the task at once with its cause and stops the worker from claiming more work until you fix it (the log names the command: `pnpm factory login codex`, `bootstrap` or `bridge-access`) and restart the reviewer (`pnpm factory up`). Reopen a failed task or unblock a held one on Board to review it again with a new budget.
 
 #### Hosted Board acceptance
 
-`pnpm factory board-verify` proves the lifecycle on the hosted board with your Vercel login as producer and observer. It creates its own trusted task, so for the run point the reviewer at a profile of your own principal and a separate channel, then restore the bridge producer:
+`pnpm factory board-verify --team <team slug>` proves the lifecycle on the hosted board with your Vercel login as producer and observer:
 
 ```sh
-pnpm factory board-setup --team <team slug> --channel review-acceptance \
-  --producer <your principal>+acceptance-bridge --token-file <token file>   # or --vercel-login
-pnpm factory up
-pnpm factory board-verify [--idle 70] [--wait 600] [--evidence docs/evidence/eve-board-task-execution]
+pnpm factory board-verify --team <team slug> [--board-name NAME] [--idle 70] [--wait 600] [--evidence docs/evidence/eve-board-task-execution]
 ```
 
-(`vb whoami --scope <team>` with `npx @vercel/board@0.54.0` shows your principal.) The bridge grants repository access only to tasks it admitted, so each trusted task the run makes reviews a synthetic fixture PR instead (the defect fixture of `verify --review`): before admitting it, the run stages the fixture's git bundle in the reviewer's workspace volume through `docker compose exec`, keyed by the task's `board-verify:` request id, and the reviewer's real review analysis (Eve, the review tools, proxy and model) reads that one task from it. A staged fixture serves only the `board-verify:` request with the same repository, PR and commits, never a bridge-admitted request, and the run clears them afterwards; the run needs no bridge. Real analysis takes minutes per task, so `--wait` defaults to 600 seconds and a full run takes well over half an hour. It checks that the reviewer, with only untrusted work on Board for `--idle` seconds (longer than its one-minute discovery period), starts no model session and leaves tasks by your principal without the trusted profile, by a misleading `github-bridge` profile and in another channel unclaimed; that a trusted task is claimed under a lease of at most five minutes, recorded, reviewed in one fresh Eve session after the claim by the real analysis of the staged fixture (Standards review performed, the changed file inspected) and completed with a contract-valid report whose digest the completion names; and that a task canceled during its attempt is left canceled with nothing stored or completed by the reviewer. It then checks ownership and bounds across processes: it claims three new trusted tasks as the reviewer's own actor with the shortest lease Board grants, racing the reviewer, and records crashed attempts on them as a reviewer process would. Once those leases run out, the reviewer must take over a task with budget left and complete it as attempt 2 of the same budget, and fail the tasks whose retries or deadline are spent with INCOMPLETE evidence and no model session; the stale claim must then be refused (`claim_lost`) when it tries to complete or fail any of them. That part needs the reviewer to run as your own principal (`--vercel-login`, or a token of your account). It cancels its untrusted tasks afterwards; the settled ones stay. Evidence is scanned for secrets before it is written. Cross-principal trust against the deployed bridge is outside this run.
+The run still creates its trusted tasks as a profile of your own principal. The reviewer behind the Board gateway trusts only the bridge producer actor and claims only tasks of the bridge's principal, so this run fails until it admits its trusted tasks through the deployed bridge instead. What it checks:
+
+(`vb whoami --scope <team>` with `npx @vercel/board@0.54.0` shows your principal.) The bridge grants repository access only to tasks it admitted, so each trusted task the run makes reviews a synthetic fixture PR instead (the defect fixture of `verify --review`): before admitting it, the run stages the fixture's git bundle in the reviewer's workspace volume through `docker compose exec`, keyed by the task's `board-verify:` request id, and the reviewer's real review analysis (Eve, the review tools, proxy and model) reads that one task from it. A staged fixture serves only the `board-verify:` request with the same repository, PR and commits, never a bridge-admitted request, and the run clears them afterwards; the run needs no bridge. Real analysis takes minutes per task, so `--wait` defaults to 600 seconds and a full run takes well over half an hour. It checks that the reviewer, with only untrusted work on Board for `--idle` seconds (longer than its one-minute discovery period), starts no model session and leaves tasks by your principal without the trusted profile, by a misleading `github-bridge` profile and in another channel unclaimed; that a trusted task is claimed under a lease of at most five minutes, recorded, reviewed in one fresh Eve session after the claim by the real analysis of the staged fixture (Standards review performed, the changed file inspected) and completed with a contract-valid report whose digest the completion names; and that a task canceled during its attempt is left canceled with nothing stored or completed by the reviewer. It then checks ownership and bounds across processes: it claims three new trusted tasks as the reviewer's own actor with the shortest lease Board grants, racing the reviewer, and records crashed attempts on them as a reviewer process would. Once those leases run out, the reviewer must take over a task with budget left and complete it as attempt 2 of the same budget, and fail the tasks whose retries or deadline are spent with INCOMPLETE evidence and no model session; the stale claim must then be refused (`claim_lost`) when it tries to complete or fail any of them. It cancels its untrusted tasks afterwards; the settled ones stay. Evidence is scanned for secrets before it is written. Cross-principal trust against the deployed bridge is outside this run.
 
 ### What bootstrap creates
 
@@ -87,7 +95,6 @@ pnpm factory board-verify [--idle 70] [--wait 600] [--evidence docs/evidence/eve
 | Proxy config with client API key | `.state/proxy/config.yaml`    | mode 0400, directory 0700                                                    |
 | Reviewer proxy client key        | `.state/reviewer/proxy-key`   | same key; mounted as a Compose secret                                        |
 | Reviewer operator key            | `.state/reviewer/eve-key`     | bearer key for the reviewer API                                              |
-| Reviewer Board credential        | `.state/reviewer/board-token` | empty until `pnpm factory board-setup`; mounted as a Compose secret          |
 | Reviewer access key (bridge)     | `.state/reviewer/bridge-key`  | empty until `pnpm factory bridge-access`; mounted as a Compose secret        |
 | Compose settings                 | `.env`                        | non-secret: state dir, auth volume, model, port, retention, reviewer uid/gid |
 | Provider auth volume             | Docker volume named in `.env` | external to Compose; reused, never deleted                                   |
@@ -177,7 +184,7 @@ The bridge (`apps/github`) is its own Vercel project and never part of Compose. 
 
    Vercel sends `CRON_SECRET` to scheduled runs as `Authorization: Bearer <value>`; keep a copy in a private file outside the repository for `bridge-reconcile` and acceptance. A deployment keeps the value it was built with, so redeploy after changing it.
 
-4. **Board access**: the production deployment authenticates to Board with its own OIDC token as `vercel:project:<project id>:production` (the project id is in `apps/github/.vercel/project.json`); no Board token is stored. Board's default grant g2 already lets team projects post and label, but it also lets every other project, previews included, do so. Narrow it so only the bridge writes the review channel, for example `npx @vercel/board@0.54.0 grants create --project <bridge project> --environment production --can 'review=read,post,label'` plus closing `review` to other projects (`npx @vercel/board@0.54.0 grants explain review` shows what decides it; `vercel board` works too on a CLI release that carries it). Reviewers trust the principal, not the `github-bridge` display profile. Superseding obsolete tasks needs nothing more: `read` lists them, `label` marks them, and canceling is the owner's right. Keep `BOARD_PRODUCER_PROFILE` unchanged once tasks exist, since a profile can cancel only the tasks it made.
+4. **Board access**: the production deployment authenticates to Board with its own OIDC token as `vercel:project:<project id>:production` (the project id is in `apps/github/.vercel/project.json`); no Board token is stored. Board's default grant g2 already lets team projects post and label, but it also lets every other project, previews included, do so. Narrow it so only the bridge writes the review channel, for example `npx @vercel/board@0.54.0 grants create --project <bridge project> --environment production --can 'review=read,post,label'` plus closing `review` to other projects (`npx @vercel/board@0.54.0 grants explain review` shows what decides it; `vercel board` works too on a CLI release that carries it). Reviewers trust the bridge producer actor `<principal>+github-bridge` (`board-setup --producer <principal>` writes it), never a display name alone; the gateway's own writes as `<principal>+reviewer` are not trusted. Superseding obsolete tasks needs nothing more: `read` lists them, `label` marks them, and canceling is the owner's right. Keep `BOARD_PRODUCER_PROFILE` unchanged once tasks exist, since a profile can cancel only the tasks it made.
 5. **Deployment Protection**: GitHub cannot log in. Use Standard Protection (production domains stay public) and point the webhook at the production domain, never a generated per-deployment URL, which Standard Protection protects. Cron jobs invoke the production deployment.
 6. **Deploy**: `vercel deploy --prod` from `apps/github` (or the Git integration). The build registers the cron job `/api/github/reconcile` every five minutes (`*/5 * * * *`, UTC); check it on the project's **Schedules → Cron Jobs** tab or with `vercel crons list`. Keep cron jobs enabled there.
 7. **Enable or recover**: reconcile once now instead of waiting for the schedule, for example after enabling the bridge or an outage. It admits whatever eligible open PRs lack their review task and duplicates nothing:

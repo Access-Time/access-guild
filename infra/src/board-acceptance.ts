@@ -20,9 +20,13 @@ import { compose, type DockerContext, execInReviewer, runningReviewerContainer }
 import { listSessions, type SessionReference, showSessions } from "./evidence.ts";
 import { type BoardVerifyRepository, boardVerifyRepository } from "./review-acceptance.ts";
 import { scanForSecrets } from "./secret-scan.ts";
-import { BOARD_TOKEN_FILE, type ComposeSettings, SECRET_FILES } from "./state.ts";
+import { BRIDGE_KEY_FILE, type ComposeSettings, SECRET_FILES } from "./state.ts";
 
 export interface BoardAcceptanceOptions {
+  /** Vercel team whose board holds the review channel, observed with your Vercel login. */
+  team: string;
+  /** A named team board instead of the default one. */
+  boardName?: string;
   /** Profile for the misleading-name case; defaults to the bridge's `github-bridge`. */
   producerProfile?: string | undefined;
   /** Seconds the reviewer must stay idle with only untrusted work (covers a periodic scan). */
@@ -147,12 +151,9 @@ export async function boardAcceptance(
     );
     return pass;
   };
-  const {
-    BOARD_TEAM: team,
-    BOARD_REVIEW_CHANNEL: channel,
-    BOARD_TRUSTED_PRODUCER: trusted,
-  } = settings;
-  if (!team || !channel || !trusted) {
+  const { team, boardName } = options;
+  const { BOARD_REVIEW_CHANNEL: channel, BOARD_TRUSTED_PRODUCER: trusted } = settings;
+  if (!channel || !trusted) {
     throw new Error("The reviewer has no Board settings; run `pnpm factory board-setup` first.");
   }
   if (runningReviewerContainer(ctx) === "") {
@@ -160,7 +161,7 @@ export async function boardAcceptance(
   }
   const operator = board({
     team,
-    ...(settings.BOARD_NAME ? { name: settings.BOARD_NAME, ensure: false } : {}),
+    ...(boardName ? { name: boardName, ensure: false } : {}),
   }).as(null);
   const me = await operator.me();
   const [trustedPrincipal, trustedProfile] = trusted.split("+");
@@ -178,7 +179,7 @@ export async function boardAcceptance(
   for (const [label, file] of [
     ["proxy client key", SECRET_FILES.reviewerProxyKey],
     ["reviewer operator key", SECRET_FILES.reviewerEveKey],
-    ["Board credential", BOARD_TOKEN_FILE],
+    ["reviewer access key", BRIDGE_KEY_FILE],
   ] as const) {
     const value = readFileSync(join(settings.FACTORY_STATE_DIR, file), "utf8").trim();
     if (value) secrets[label] = value;
@@ -514,7 +515,7 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
           `${JSON.stringify(
             {
               generatedAt: new Date().toISOString(),
-              board: { team, name: settings.BOARD_NAME ?? null, channel, trustedProducer: trusted },
+              board: { team, name: boardName ?? null, channel, trustedProducer: trusted },
               reviewer: reviewerActor,
               run,
               untrusted: untrusted.map(({ name, task }) => ({

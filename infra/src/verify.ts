@@ -38,7 +38,6 @@ import {
 } from "./review-acceptance.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 import {
-  BOARD_TOKEN_FILE,
   BRIDGE_KEY_FILE,
   type ComposeSettings,
   runningReviewerUserProblem,
@@ -46,6 +45,31 @@ import {
 } from "./state.ts";
 
 const HELLO = "hello world";
+
+/** What `docker inspect` reports about the reviewer container's mounts and environment. */
+interface ReviewerContainer {
+  Mounts: { Source: string; Destination: string }[];
+  Config: { Env?: string[] | null };
+}
+
+/** Variables that would hand the reviewer a Board or Vercel credential. */
+const BOARD_CREDENTIAL_VARIABLE = /^(BOARD_TOKEN(_FILE)?|VERCEL_TOKEN|VERCEL_OIDC_TOKEN)$/;
+
+/**
+ * Board credentials the reviewer container holds: a mounted Board token (by its state file or its
+ * Compose secret name) or a Board or Vercel credential variable. The reviewer reaches Board only
+ * through the bridge's Board gateway with its reviewer access key. Names only, never values.
+ */
+export function boardCredentialsInReviewer(container: ReviewerContainer): string[] {
+  const mounts = container.Mounts.filter((mount) =>
+    /board[-_]token/.test(`${mount.Source} ${mount.Destination}`),
+  ).map((mount) => `mount ${mount.Source} -> ${mount.Destination}`);
+  const variables = (container.Config.Env ?? [])
+    .map((entry) => entry.split("=", 1)[0] ?? "")
+    .filter((name) => BOARD_CREDENTIAL_VARIABLE.test(name))
+    .map((name) => `variable ${name}`);
+  return [...mounts, ...variables];
+}
 /** The review model's whole capability set, as this acceptance expects it independently of the reviewer's code. */
 const REVIEW_TOOLS = [
   "list_changed_files",
@@ -179,7 +203,6 @@ export class Acceptance {
     const read = (file: string) =>
       readFileSync(join(settings.FACTORY_STATE_DIR, file), "utf8").trim();
     const eveKey = read(SECRET_FILES.reviewerEveKey);
-    const boardToken = read(BOARD_TOKEN_FILE);
     let bridgeKey = "";
     try {
       bridgeKey = read(BRIDGE_KEY_FILE);
@@ -189,7 +212,6 @@ export class Acceptance {
     this.secrets = {
       "reviewer operator key": eveKey,
       "proxy client key": read(SECRET_FILES.reviewerProxyKey),
-      ...(boardToken ? { "Board credential": boardToken } : {}),
       ...(bridgeKey ? { "reviewer access key": bridgeKey } : {}),
     };
     this.operator = new EveClient(this.baseUrl, `Bearer ${eveKey}`);
@@ -804,7 +826,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
 
   runtimeHardening(): void {
     const id = compose(this.ctx, ["ps", "-q", "reviewer"]).trim();
-    const [info] = JSON.parse(docker(this.ctx, ["inspect", id])) as {
+    const [info] = JSON.parse(docker(this.ctx, ["inspect", id])) as (ReviewerContainer & {
       Config: { User: string };
       HostConfig: {
         Privileged: boolean;
@@ -816,8 +838,14 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         PidsLimit: number | null;
       };
       Mounts: { Type: string; Source: string; Destination: string }[];
-    }[];
+    })[];
     if (!info) throw new Error("Reviewer container not found.");
+    const boardCredentials = boardCredentialsInReviewer(info);
+    this.record(
+      "reviewer holds no Board credential (no Board token mounted)",
+      boardCredentials.length === 0,
+      { found: boardCredentials },
+    );
     const mounts = info.Mounts.map((mount) => mount.Destination).sort();
     // The numeric ids, not the user name: `node` can be built with any uid, including 0.
     const ids = execInReviewer<{ uid: number; gid: number }>(this.ctx, PROCESS_IDS);

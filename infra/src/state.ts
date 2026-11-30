@@ -22,22 +22,21 @@ export interface ComposeSettings {
   REVIEWER_UID: string;
   REVIEWER_GID: string;
   /** Board review work, set by `pnpm factory board-setup`; absent leaves the Board worker off. */
-  BOARD_TEAM?: string;
-  BOARD_NAME?: string;
   BOARD_REVIEW_CHANNEL?: string;
+  /** The bridge producer actor, `<bridge principal>+github-bridge`. */
   BOARD_TRUSTED_PRODUCER?: string;
   /** Review deadline in minutes: a review task's execution budget; the reviewer defaults to 20. */
   REVIEW_DEADLINE_MINUTES?: string;
-  /** The bridge's repository-access URL, set by `pnpm factory bridge-access`. */
+  /**
+   * The bridge's repository-access URL, set by `pnpm factory bridge-access`. The reviewer derives
+   * the Board gateway (`<origin>/api/board`) from the same origin.
+   */
   GITHUB_BRIDGE_URL?: string;
 }
 
-const BOARD_SETTINGS = [
-  "BOARD_TEAM",
-  "BOARD_NAME",
-  "BOARD_REVIEW_CHANNEL",
-  "BOARD_TRUSTED_PRODUCER",
-] as const;
+const BOARD_SETTINGS = ["BOARD_REVIEW_CHANNEL", "BOARD_TRUSTED_PRODUCER"] as const;
+/** Settings older `board-setup` runs wrote; the Board gateway fixes them now. */
+const RETIRED_BOARD_SETTINGS = ["BOARD_TEAM", "BOARD_NAME"] as const;
 
 export const DEFAULT_RETENTION_DAYS = "30";
 /** The `node` user's ids in the reviewer base image. */
@@ -102,7 +101,6 @@ export function checkReviewerSecretAccess(settings: ComposeSettings, host: HostU
   for (const file of [
     SECRET_FILES.reviewerProxyKey,
     SECRET_FILES.reviewerEveKey,
-    BOARD_TOKEN_FILE,
     BRIDGE_KEY_FILE,
   ]) {
     const path = join(settings.FACTORY_STATE_DIR, file);
@@ -165,20 +163,24 @@ export const SECRET_FILES = {
 } as const;
 
 /**
- * The reviewer's Board credential: a token Vercel's API accepts for the team, set by
- * `pnpm factory board-setup`. Bootstrap creates it empty (Compose needs the file); empty means
- * not provisioned, and the reviewer refuses to run its Board worker with it.
+ * Where older setups stored the reviewer's Vercel token for Board. The reviewer now holds no
+ * Board credential: `board-setup` deletes this file, and `up` refuses to start while it exists.
  */
-export const BOARD_TOKEN_FILE = "reviewer/board-token";
+export const RETIRED_BOARD_TOKEN_FILE = "reviewer/board-token";
 
 /**
- * The reviewer access key the GitHub bridge accepts for repository access (`REVIEWER_ACCESS_KEY`
- * in the bridge's Vercel project). Bootstrap creates it empty; `pnpm factory bridge-access`
- * generates it.
+ * The reviewer access key the GitHub bridge accepts for repository access and its Board gateway
+ * (`REVIEWER_ACCESS_KEY` in the bridge's Vercel project). Bootstrap creates it empty;
+ * `pnpm factory bridge-access` generates it.
  */
 export const BRIDGE_KEY_FILE = "reviewer/bridge-key";
 
 const REPOSITORY_ACCESS_PATH = "/api/github/repository-access";
+/** The bridge's Board gateway, as the reviewer derives it from the bridge origin. */
+const BOARD_GATEWAY_PATH = "/api/board";
+/** The profile the bridge's own admissions write as, and the one the gateway gives the reviewer. */
+const BRIDGE_PRODUCER_PROFILE = "github-bridge";
+const REVIEWER_PROFILE = "reviewer";
 
 const SECRET_MODE = 0o400;
 const PRIVATE_DIR_MODE = 0o700;
@@ -304,9 +306,6 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
     writeSecret(join(stateDir, SECRET_FILES.reviewerProxyKey), `${clientKey}\n`);
     writeSecret(join(stateDir, SECRET_FILES.reviewerEveKey), `${newKey()}\n`);
   }
-  // Older state predates the Board credential; it starts empty until board-setup.
-  const boardToken = join(stateDir, BOARD_TOKEN_FILE);
-  if (!existsSync(boardToken)) writeSecret(boardToken, "");
   const bridgeKey = join(stateDir, BRIDGE_KEY_FILE);
   if (!existsSync(bridgeKey)) writeSecret(bridgeKey, "");
 
@@ -330,52 +329,74 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   return { created, stateDir, envFile, settings };
 }
 
-/** A principal or actor ID (`<where>:<who>`, optionally `+<profile>`), never a bare handle. */
-const PRINCIPAL_OR_ACTOR = /^[a-z]+:[^\s+]+(\+[A-Za-z][A-Za-z0-9-]{0,31})?$/;
+/** A principal ID (`<where>:<who>`), optionally naming the bridge producer profile. */
+const BRIDGE_PRINCIPAL = /^([a-z]+:[^\s+]+)(\+github-bridge)?$/;
 
 export interface BoardSetup {
   envFile: string;
-  /** Vercel team (slug or id) whose board holds the review channel. */
-  team: string;
   channel: string;
-  /** Principal or actor ID of the bridge producer the reviewer accepts work from. */
+  /** The bridge's principal, or its bridge producer actor `<principal>+github-bridge`. */
   producer: string;
-  boardName?: string;
-  /** The Board credential; written to the state directory only, never to .env or output. */
-  token: string;
 }
 
 /**
- * Points the reviewer at its review channel and trusted producer, and stores its Board
- * credential (mode 0400, replaced rather than widened). Needs a bootstrapped state directory.
+ * Points the reviewer at its review channel and the bridge producer actor it trusts. Writes
+ * non-secret settings only: the reviewer reaches Board through the bridge's Board gateway with
+ * its reviewer access key, so an old reviewer Board token and the Board team and name settings
+ * older setups wrote are removed. Needs a bootstrapped state directory.
  */
-export function configureBoard(setup: BoardSetup): void {
+export function configureBoard(setup: BoardSetup): {
+  trustedProducer: string;
+  removedBoardToken: boolean;
+} {
   const previous = readComposeSettings(setup.envFile);
   if (!previous.FACTORY_STATE_DIR) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
   }
-  if (!PRINCIPAL_OR_ACTOR.test(setup.producer)) {
+  const principal = BRIDGE_PRINCIPAL.exec(setup.producer)?.[1];
+  if (!principal) {
     throw new Error(
-      `The trusted producer must be a principal or actor ID such as vercel:project:<id>:production, not a handle (got "${setup.producer}").`,
+      `The producer must be the bridge's principal, such as vercel:project:<id>:production (or its actor <principal>+${BRIDGE_PRODUCER_PROFILE}), not a handle or another profile (got "${setup.producer}").`,
     );
   }
-  for (const [label, value] of [
-    ["team", setup.team],
-    ["channel", setup.channel],
-  ] as const) {
-    if (!/^[A-Za-z0-9_./-]+$/.test(value)) throw new Error(`Invalid Board ${label} "${value}".`);
+  if (!/^[A-Za-z0-9_./-]+$/.test(setup.channel)) {
+    throw new Error(`Invalid Board channel "${setup.channel}".`);
   }
-  const token = setup.token.trim();
-  if (!token) throw new Error("The Board credential is empty.");
-  ensurePrivateDir(join(previous.FACTORY_STATE_DIR, "reviewer"));
-  replaceSecret(join(previous.FACTORY_STATE_DIR, BOARD_TOKEN_FILE), `${token}\n`);
-  const settings = { ...previous } as ComposeSettings;
-  settings.BOARD_TEAM = setup.team;
+  const tokenPath = join(previous.FACTORY_STATE_DIR, RETIRED_BOARD_TOKEN_FILE);
+  const removedBoardToken = existsSync(tokenPath);
+  if (removedBoardToken) unlinkSync(tokenPath);
+  const trustedProducer = `${principal}+${BRIDGE_PRODUCER_PROFILE}`;
+  const settings = { ...previous } as ComposeSettings & Record<string, string>;
+  for (const key of RETIRED_BOARD_SETTINGS) delete settings[key];
   settings.BOARD_REVIEW_CHANNEL = setup.channel;
-  settings.BOARD_TRUSTED_PRODUCER = setup.producer;
-  if (setup.boardName) settings.BOARD_NAME = setup.boardName;
-  else delete settings.BOARD_NAME;
+  settings.BOARD_TRUSTED_PRODUCER = trustedProducer;
   writeComposeSettings(setup.envFile, settings);
+  return { trustedProducer, removedBoardToken };
+}
+
+/**
+ * Preflight for `pnpm factory up`: the reviewer needs the bridge URL and its reviewer access key
+ * (for repository access and the Board gateway), and the state directory must hold no old
+ * reviewer Board token. Names what is missing and the command that fixes it; never prints a key.
+ */
+export function checkReviewerStartable(settings: ComposeSettings): void {
+  const problems: string[] = [];
+  if (!settings.GITHUB_BRIDGE_URL) problems.push("GITHUB_BRIDGE_URL is not set");
+  const keyPath = join(settings.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
+  if (!existsSync(keyPath) || readFileSync(keyPath, "utf8").trim() === "") {
+    problems.push(`the reviewer access key (${keyPath}) is missing or empty`);
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `Cannot start the reviewer: ${problems.join(" and ")}. Run \`pnpm factory bridge-access --url https://<bridge production domain>\` (see README), then \`pnpm factory up\`.`,
+    );
+  }
+  const tokenPath = join(settings.FACTORY_STATE_DIR, RETIRED_BOARD_TOKEN_FILE);
+  if (existsSync(tokenPath)) {
+    throw new Error(
+      `An old reviewer Board token is still in ${tokenPath}; the reviewer reaches Board through the bridge's Board gateway now. Run \`pnpm factory board-setup\` to remove it, then \`pnpm factory up\`.`,
+    );
+  }
 }
 
 export interface BridgeAccessSetup {
@@ -387,13 +408,18 @@ export interface BridgeAccessSetup {
 }
 
 /**
- * Points the reviewer at the bridge's repository-access route and makes sure it has a reviewer
+ * Points the reviewer at the bridge (its repository-access route; the reviewer derives the Board
+ * gateway from the same origin) and makes sure it has a reviewer
  * access key (random, 0400, generated once; kept unless rotating, since the bridge holds a copy).
  * The key is never printed or written to `.env`.
  */
 export function configureBridgeAccess(setup: BridgeAccessSetup): {
   url: string;
+  /** The Board gateway the reviewer derives from the same origin. */
+  gatewayUrl: string;
   generated: boolean;
+  /** The actor the reviewer writes as, once `board-setup` named the bridge producer. */
+  reviewerActor?: string;
 } {
   const previous = readComposeSettings(setup.envFile);
   if (!previous.FACTORY_STATE_DIR) {
@@ -424,5 +450,11 @@ export function configureBridgeAccess(setup: BridgeAccessSetup): {
   const settings = { ...previous } as ComposeSettings;
   settings.GITHUB_BRIDGE_URL = url.toString();
   writeComposeSettings(setup.envFile, settings);
-  return { url: url.toString(), generated };
+  const principal = settings.BOARD_TRUSTED_PRODUCER?.split("+")[0];
+  return {
+    url: url.toString(),
+    gatewayUrl: `${url.origin}${BOARD_GATEWAY_PATH}`,
+    generated,
+    ...(principal ? { reviewerActor: `${principal}+${REVIEWER_PROFILE}` } : {}),
+  };
 }
