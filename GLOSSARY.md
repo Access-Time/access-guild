@@ -73,6 +73,10 @@ The supporting application that translates GitHub events into review tasks, cons
 The GitHub bridge route through which the reviewer reaches the task board. It holds the Board credential, fixes the reviewer's identity, and forwards only the reviewer's own work in the review channel; the reviewer holds no Board credential of its own.
 _Avoid_: Board proxy, reviewer credential
 
+**Reviewer access key**:
+The one secret the reviewer holds. It authenticates the reviewer to the GitHub bridge's repository-access route and Board gateway. The bridge's Vercel project owns it as `REVIEWER_ACCESS_KEY`, and the reviewer's state holds the same key.
+_Avoid_: Bridge key, Board token
+
 **Admission**:
 The GitHub bridge turning an authenticated, eligible PR event into a review task. It succeeds only when Board confirms the task; a delivery that could not be admitted is reported as failed and retried, never queued locally.
 _Avoid_: Enqueue

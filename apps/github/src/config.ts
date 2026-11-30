@@ -42,7 +42,7 @@ export function configFromEnvironment(env: NodeJS.ProcessEnv = process.env): Bri
     automationAllowlist,
     // Compared exactly as Vercel sends it to scheduled runs; checked where it is used.
     ...(env.CRON_SECRET ? { reconciliationSecret: env.CRON_SECRET } : {}),
-    ...(env.REVIEWER_ACCESS_KEY ? { reviewerAccessKey: env.REVIEWER_ACCESS_KEY } : {}),
+    ...reviewerAccessKey(env),
   };
 }
 
@@ -55,6 +55,11 @@ export function boardGatewayConfigFromEnvironment(
 ): BoardGatewayConfig {
   return {
     reviewChannel: required(env, "BOARD_REVIEW_CHANNEL"),
-    ...(env.REVIEWER_ACCESS_KEY ? { reviewerAccessKey: env.REVIEWER_ACCESS_KEY } : {}),
+    ...reviewerAccessKey(env),
   };
+}
+
+/** `REVIEWER_ACCESS_KEY` when set; each route checks it where it is used. */
+function reviewerAccessKey(env: NodeJS.ProcessEnv): { reviewerAccessKey?: string } {
+  return env.REVIEWER_ACCESS_KEY ? { reviewerAccessKey: env.REVIEWER_ACCESS_KEY } : {};
 }

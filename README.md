@@ -36,6 +36,8 @@ pnpm factory verify
 
 `up` refuses to start while the bridge URL or the reviewer access key is missing (run `bridge-access`), or while an old reviewer Board token from an earlier setup is still in the state directory (run `board-setup`, which deletes it).
 
+Upgrading from a setup that used a reviewer Board token: older bootstraps created an empty `reviewer/board-token` file in the state directory, so `up` refuses to start until you run `pnpm factory board-setup --producer vercel:project:<bridge project id>:production` once (add `--channel <name>` if your review channel is not `review`). It deletes that file and writes the bridge producer actor.
+
 `verify` checks that missing/malformed credentials are rejected by both the reviewer and the proxy, runs a real authenticated Eve turn through the proxy to GPT Sol, checks that the turn left a traceable session reference and diagnostic evidence, checks container hardening and published ports, checks that no Board token or Board credential variable is in the reviewer container, and scans the reviewer image and service logs for runtime secrets. Options:
 
 - `--restart`: stops the reviewer and proves `sessions`/`inspect` still read its evidence, restarts proxy and reviewer, then replaces the reviewer container, and proves Eve session history and diagnostic evidence survive both before running a new turn.

@@ -81,7 +81,8 @@ export function boardSettings(env: NodeJS.ProcessEnv = process.env): BoardSettin
 
 /**
  * The reviewer's handle on Board: the bridge's Board gateway, authenticated with the reviewer
- * access key. The reviewer holds no Board credential; the gateway sets the profile (`reviewer`)
+ * access key. Side effect: sets this process's `BOARD_URL` and `BOARD_TOKEN` and clears
+ * `BOARD_PROFILE` (a named exception in CODING_STANDARDS.md › Credentials). The reviewer holds no Board credential; the gateway sets the profile (`reviewer`)
  * and the review-channel narrowing itself. A missing or empty key fails closed, naming the key.
  *
  * `@vercel/board` reaches a board at a URL only through `BOARD_URL` and `BOARD_TOKEN` (its HTTP
@@ -89,7 +90,7 @@ export function boardSettings(env: NodeJS.ProcessEnv = process.env): BoardSettin
  * only: git children never inherit `BOARD_*` (see `git.ts`). A rotated key applies at restart.
  */
 export function reviewerBoard(settings: Pick<BoardSettings, "gatewayUrl" | "keyFile">): Board {
-  const key = readCredential(settings.keyFile, "reviewer access key");
+  const key = readCredential(settings.keyFile, "Reviewer access key");
   process.env.BOARD_URL = settings.gatewayUrl;
   process.env.BOARD_TOKEN = key;
   delete process.env.BOARD_PROFILE;

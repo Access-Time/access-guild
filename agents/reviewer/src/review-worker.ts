@@ -130,9 +130,10 @@ export interface ReviewWorkerOptions {
    */
   findWork?: boolean;
   /**
-   * After the worker lets a claimed task go unsettled (it failed the trust re-check, or its
-   * history was unreadable), it waits this long before it claims again, so a task that Board
-   * keeps answering first is not claimed and released in a tight loop.
+   * After the trust re-check releases a claimed task, the worker waits this long before it asks
+   * claim-and-wait again, so a task that Board keeps answering first is not claimed and released
+   * in a tight loop. Trusted work behind it waits while it is the oldest ready task. A transient
+   * failure is not a release: the worker asks again after a short outage pause instead.
    */
   releasedBackoffMs?: number;
   /** Renewal period; by default a third of the lease Board actually granted. */
@@ -920,7 +921,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     try {
       return await holding(workClaimed(claim));
     } catch (error) {
-      log(`task ${taskId} not worked: ${errorText(error)}`);
+      log(`task ${taskId} not worked, asking again shortly: ${errorText(error)}`);
       return { outcome: "skipped", reason: errorText(error) };
     }
   }
@@ -929,9 +930,17 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   async function findWork(): Promise<void> {
     while (!stopping.signal.aborted && !halted) {
       const outcome = await serially(claimNext);
-      // A task let go unsettled stays ready and may be answered first again: wait before asking.
-      if (outcome?.outcome === "denied" || outcome?.outcome === "skipped") {
+      // A task released by the trust re-check stays ready and claim-and-wait answers it first
+      // again while it is the oldest: wait before asking, so it is not claimed in a tight loop.
+      if (outcome?.outcome === "denied") {
+        log(
+          `waiting ${releasedBackoffMs / 1000}s before claiming again; while an untrusted task is the oldest ready one, trusted work waits behind it (cancel that task on Board to clear it)`,
+        );
         await pause(releasedBackoffMs, stopping.signal);
+      } else if (outcome?.outcome === "skipped") {
+        // A transient failure (Board or the gateway could not answer): paused as an outage is,
+        // never the release backoff, so trusted work is not held up a minute.
+        await pause(CLAIM_RETRY_MS, stopping.signal);
       }
     }
   }

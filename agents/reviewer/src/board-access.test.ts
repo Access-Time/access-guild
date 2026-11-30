@@ -145,10 +145,10 @@ describe("the reviewer's Board handle", () => {
     const gatewayUrl = "https://bridge.example.com/api/board";
 
     expect(() => reviewerBoard({ gatewayUrl, keyFile: join(keys, "absent") })).toThrow(
-      /reviewer access key is unreadable/,
+      /Reviewer access key is unreadable/,
     );
     expect(() => reviewerBoard({ gatewayUrl, keyFile: empty })).toThrow(
-      /reviewer access key is empty/,
+      /Reviewer access key is empty/,
     );
   });
 });

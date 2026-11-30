@@ -733,4 +733,27 @@ describe("the reviewer's way to Board: the bridge's Board gateway", () => {
     expect(refused).toBe(1);
     expect(calls).toHaveLength(1);
   });
+
+  it("asks again after a short outage pause, not the release backoff, when Board could not read a claimed task's history", {
+    timeout: 20_000,
+  }, async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    let refused = 0;
+    board.intercept(({ method, path }) => {
+      if (method !== "GET" || !path.includes(id)) return undefined;
+      refused += 1;
+      board.intercept(null);
+      return new Response("bridge unavailable", { status: 503 });
+    });
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis, { releasedBackoffMs: 60_000 });
+
+    await until(
+      () => taskOf(id),
+      (task) => task?.state === "completed",
+      15_000,
+    );
+    expect(refused).toBe(1);
+    expect(calls).toHaveLength(1);
+  });
 });
