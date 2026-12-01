@@ -7,7 +7,7 @@ import { generateText } from "ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDiagnostics } from "./diagnostics.ts";
 import { EvidenceStore } from "./evidence-store.ts";
-import { createProxyModel } from "./proxy-model.ts";
+import { createEndpointModel } from "./model-endpoint.ts";
 
 const SESSION = "wrun_01M83FCVRC6RR5JRVWCGHXSY03";
 const scope = {
@@ -58,7 +58,7 @@ async function completedTurn(): Promise<void> {
     operation: {
       modelId: "gpt-6.1-sol",
       operationId: "ai.streamText",
-      provider: "local-proxy.chat",
+      provider: "model-endpoint.chat",
     },
     scope,
   });
@@ -90,7 +90,7 @@ describe("reviewer diagnostics from Eve lifecycle events", () => {
       turns: 1,
       openTurns: 0,
       outcome: "completed",
-      models: ["local-proxy/gpt-6.1-sol"],
+      models: ["model-endpoint/gpt-6.1-sol"],
       failures: [],
     });
     const reply = store.events(SESSION).find((event) => event.type === "model.call.settled");
@@ -106,7 +106,7 @@ describe("reviewer diagnostics from Eve lifecycle events", () => {
     await deliver({
       type: "model.call.started",
       idempotencyKey: "call-0",
-      model: { modelId: "gpt-6.1-sol", provider: "local-proxy.chat" },
+      model: { modelId: "gpt-6.1-sol", provider: "model-endpoint.chat" },
       input: {
         instructions: "You are the reviewer.",
         messages: [{ role: "user", content: "review" }],
@@ -220,9 +220,9 @@ describe("failure diagnostics", () => {
   /** Runs a real model call through the proxy route and returns the error it raises. */
   async function modelError(baseURL: string, key: string | null): Promise<unknown> {
     const dir = mkdtempSync(join(tmpdir(), "reviewer-key-"));
-    const keyFile = join(dir, "proxy-key");
+    const keyFile = join(dir, "model-key");
     if (key !== null) writeFileSync(keyFile, `${key}\n`);
-    const model = createProxyModel({ baseURL, modelId: "gpt-unavailable", keyFile });
+    const model = createEndpointModel({ baseURL, modelId: "gpt-unavailable", keyFile });
     try {
       await generateText({ model, prompt: "hello", maxRetries: 0 });
     } catch (error) {

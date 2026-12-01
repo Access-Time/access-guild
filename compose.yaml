@@ -1,5 +1,6 @@
-# Self-hosted factory runtime: model proxy + reviewer Eve agent.
-# Run `pnpm factory bootstrap` (and provider login once), then start with `pnpm factory up`.
+# Self-hosted factory runtime: the reviewer Eve agent.
+# Run `pnpm factory bootstrap` and `pnpm factory model-endpoint`, then start with `pnpm factory up`.
+# The model endpoint (for example the separate model-proxy project) runs outside this project.
 # Plain `docker compose up` skips the factory's env-override, secret-access and volume-ownership checks.
 # The GitHub bridge is deployed separately to Vercel and is intentionally absent here.
 name: access-guild-factory
@@ -11,19 +12,6 @@ x-hardening: &hardening
     options: { max-size: "5m", max-file: "2" }
 
 services:
-  proxy:
-    <<: *hardening
-    # Upstream CLIProxyAPI; owns provider OAuth state. Runs as the image's root user.
-    image: eceasy/cli-proxy-api:v8.1.1@sha256:e2f9c436ff992ef5830227ccc9fb67d40246bb1420708fbcd18e1de675e88c98
-    restart: unless-stopped
-    # No published ports: only services on this project network can reach it.
-    volumes:
-      - ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/proxy/config.yaml:/CLIProxyAPI/config.yaml:ro
-      - proxy-auth:/root/.cli-proxy-api
-    mem_limit: 1g
-    cpus: 2
-    pids_limit: 256
-
   reviewer:
     <<: *hardening
     build:
@@ -36,7 +24,6 @@ services:
         REVIEWER_GID: ${REVIEWER_GID:-1000}
     image: access-guild/reviewer:local
     restart: unless-stopped
-    depends_on: [proxy]
     user: node
     read_only: true
     tmpfs: [/tmp]
@@ -44,63 +31,61 @@ services:
     ports:
       - "127.0.0.1:${REVIEWER_PORT:-3002}:3000"
     environment:
-      PROXY_BASE_URL: http://proxy:8317/v1
-      PROXY_KEY_FILE: /run/secrets/reviewer_proxy_key
+      # OpenAI-compatible model endpoint and its client key (set by `pnpm factory model-endpoint`).
+      MODEL_ENDPOINT_URL: ${MODEL_ENDPOINT_URL:-}
+      MODEL_KEY_FILE: /run/secrets/reviewer_model_key
       EVE_KEY_FILE: /run/secrets/reviewer_eve_key
       EVIDENCE_DIR: /var/lib/reviewer/evidence
       # Local diagnostic evidence retention; Board and provider retention are separate.
       DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-30}
       # Board review work (set by `pnpm factory board-setup`); no channel leaves the worker off.
-      BOARD_TEAM: ${BOARD_TEAM:-}
-      BOARD_NAME: ${BOARD_NAME:-}
+      # The reviewer holds no Board credential: it reaches Board through the bridge's Board
+      # gateway (<GITHUB_BRIDGE_URL origin>/api/board) with its reviewer access key.
       BOARD_REVIEW_CHANNEL: ${BOARD_REVIEW_CHANNEL:-}
       BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
-      BOARD_TOKEN_FILE: /run/secrets/reviewer_board_token
       # Review deadline: execution budget per review task, across its attempts and retries.
       REVIEW_DEADLINE_MINUTES: ${REVIEW_DEADLINE_MINUTES:-20}
-      # Processed Board event-feed cursor, so a restarted worker replays missed notifications.
-      BOARD_STATE_DIR: /var/lib/reviewer/board
-      # Repository access: the bridge mints a short-lived read-only token per held review task
-      # (set by `pnpm factory bridge-access`); the App key never leaves the bridge.
+      # Repository access and the Board gateway, both from this one bridge URL (set by
+      # `pnpm factory bridge-access`): the bridge mints a short-lived read-only token per held
+      # review task; the App key and Board credential never leave the bridge.
       GITHUB_BRIDGE_URL: ${GITHUB_BRIDGE_URL:-}
       BRIDGE_KEY_FILE: /run/secrets/reviewer_bridge_key
       # Repository caches and per-attempt snapshot bindings (never checked out or executed).
       REVIEW_WORKSPACE_DIR: /var/lib/reviewer/repos
-    secrets: [reviewer_proxy_key, reviewer_eve_key, reviewer_board_token, reviewer_bridge_key]
+    secrets: [reviewer_model_key, reviewer_eve_key, reviewer_bridge_key]
+    # default: outbound to GitHub and the bridge. model: the shared network of the model endpoint.
+    networks: [default, model]
     volumes:
       - reviewer-data:/app/agents/reviewer/.eve/.workflow-data
       - reviewer-evidence:/var/lib/reviewer/evidence
-      - reviewer-board:/var/lib/reviewer/board
       - reviewer-repos:/var/lib/reviewer/repos
     mem_limit: 2g
     cpus: 2
     pids_limit: 512
 
 secrets:
-  reviewer_proxy_key:
-    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/proxy-key
+  # Client key the model endpoint issued for the reviewer (empty until `pnpm factory model-endpoint`).
+  reviewer_model_key:
+    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/model-key
   reviewer_eve_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/eve-key
-  # Board credential (empty until `pnpm factory board-setup`); outbound to Vercel's API only.
-  reviewer_board_token:
-    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/board-token
-  # Reviewer access key the GitHub bridge accepts (empty until `pnpm factory bridge-access`).
+  # Reviewer access key the GitHub bridge accepts for repository access and its Board gateway
+  # (empty until `pnpm factory bridge-access`).
   reviewer_bridge_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/bridge-key
 
-volumes:
-  # Provider logins. External so Compose never creates or deletes it; bootstrap
-  # selects it (e.g. the existing prototype volume) and creates it only if absent.
-  proxy-auth:
+networks:
+  # The model endpoint's shared Docker network (model-proxy by default). External, so Compose
+  # never deletes it; `pnpm factory up` creates it when absent.
+  model:
     external: true
-    name: ${PROXY_AUTH_VOLUME:?run pnpm factory bootstrap}
+    name: ${MODEL_NETWORK:-model-proxy}
+
+volumes:
   # Eve session/workflow storage, kept across container replacement.
   reviewer-data:
   # Local diagnostic evidence (session references, tool/report events, failures).
   # Pruned only by the reviewer's configured retention, never by Compose.
   reviewer-evidence:
-  # The reviewer's processed Board event-feed cursor: a replay hint, never task state (Board
-  # holds that). Losing it only means following the feed from now plus ready-task discovery.
-  reviewer-board:
   # Disposable repository caches and attempt snapshot bindings: losing it only means cloning again.
   reviewer-repos:

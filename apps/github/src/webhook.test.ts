@@ -9,7 +9,7 @@ import {
   type PullRequestFixture,
   startGitHubDouble,
 } from "./test-support/github-double.ts";
-import { seedManualReviews } from "./test-support/review-tasks.ts";
+import { seedEarlierReviews } from "./test-support/review-tasks.ts";
 import {
   BridgeConfigError,
   type BridgeOptions,
@@ -520,15 +520,14 @@ describe("following the latest PR snapshot", () => {
 
   it("fails the delivery visibly when the PR has more review tasks than supersession reads", async () => {
     const handler = bridge();
-    // Earlier manual reviews of this head; at 500 tasks with the admitted one, every page is read.
-    await seedManualReviews(team.as("github-bridge"), OPENED, 499);
+    // Earlier review tasks of this head; at 500 tasks with the admitted one, every page is read.
+    await seedEarlierReviews(team.as("github-bridge"), OPENED, 499);
 
     const atLimit = await handler(delivery(pullRequestEvent(OPENED)));
 
     expect(atLimit.status).toBe(202);
-    const admitted = (await atLimit.json()) as { taskId: string };
 
-    await seedManualReviews(team.as("github-bridge"), OPENED, 1);
+    await seedEarlierReviews(team.as("github-bridge"), OPENED, 1);
     const overLimit = await handler(delivery(pullRequestEvent(OPENED)));
 
     expect(overLimit.status).toBe(503);
@@ -536,7 +535,6 @@ describe("following the latest PR snapshot", () => {
       outcome: "failed",
       reason:
         "more than 500 review tasks on Board for the PR; only the oldest 500 are read, so newer work cannot be superseded or reconciled",
-      taskId: admitted.taskId,
     });
   }, 30_000);
 
@@ -552,11 +550,126 @@ describe("following the latest PR snapshot", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       outcome: "ignored",
-      reason:
-        "automatic review of this head was canceled earlier; a manual re-review can request it again",
+      reason: "automatic review of this head was canceled earlier; a new push requests another",
     });
     expect((await taskFor(NEXT))?.labels?.["superseded-by"]).toBe(HEAD);
     expect((await taskFor(HEAD))?.task?.state).toBe("canceled");
+  });
+});
+
+describe("retrying a failed review", () => {
+  const FIRST = `github:${OPENED.repositoryId}:pr:${OPENED.number}:head:${HEAD}:automatic`;
+
+  /** The reviewer claims the PR's ready review task and fails it, as when its attempts run out. */
+  async function failReview() {
+    const reviewer = team.as("reviewer");
+    const claim = await reviewer.tasks.claim({
+      channel: CHANNEL,
+      from: ["board:client:github-bridge"],
+    });
+    await claim?.fail("review attempts exhausted");
+  }
+
+  /** The bridge's task for a request id. */
+  async function taskOf(requestId: string) {
+    const tasks = (await reviewTasks()).filter(
+      (task) => parseReviewTaskText(task.message.text).requestId === requestId,
+    );
+    expect(tasks).toHaveLength(1);
+    return tasks[0]?.message;
+  }
+
+  const reopen = () => delivery(pullRequestEvent(OPENED, { action: "reopened" }));
+
+  it("never retries a failed review on its own, and says how to retry", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    await failReview();
+
+    for (const action of ["opened", "synchronize", "ready_for_review"]) {
+      const response = await handler(delivery(pullRequestEvent(OPENED, { action })));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        outcome: "ignored",
+        reason: "automatic review of this head failed; close and reopen the pull request to retry",
+        requestId: FIRST,
+      });
+    }
+    expect(await reviewTasks()).toHaveLength(1);
+  });
+
+  it("admits a review retry of the same head when the PR is reopened after a failed review", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    await failReview();
+
+    const response = await handler(reopen());
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      requestId: `${FIRST}:retry-1`,
+    });
+    const retry = await taskOf(`${FIRST}:retry-1`);
+    expect(retry?.task?.state).toBe("ready");
+    expect(retry?.labels).toMatchObject({ head: HEAD, trigger: "automatic", retry: "1" });
+    expect((await taskOf(FIRST))?.task?.state).toBe("failed");
+  });
+
+  it("answers every later delivery for the head with its latest review", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    await failReview();
+    await handler(reopen());
+
+    for (const event of [reopen(), delivery(pullRequestEvent(OPENED))]) {
+      const response = await handler(event);
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        outcome: "admitted",
+        requestId: `${FIRST}:retry-1`,
+      });
+    }
+    expect(await reviewTasks()).toHaveLength(2);
+  });
+
+  it("numbers each further retry after another failure", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    await failReview();
+    await handler(reopen());
+    await failReview();
+
+    const response = await handler(reopen());
+
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      requestId: `${FIRST}:retry-2`,
+    });
+  });
+
+  it("does not retry a review that did not fail when the PR is reopened", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+
+    const response = await handler(reopen());
+
+    expect(await response.json()).toMatchObject({ outcome: "admitted", requestId: FIRST });
+    expect(await reviewTasks()).toHaveLength(1);
+  });
+
+  it("supersedes a failed review's retry when commits arrive, like any review of an older head", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    await failReview();
+    await handler(reopen());
+    github.addPullRequest({ ...OPENED, headSha: "c".repeat(40) });
+
+    await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    const retry = await taskOf(`${FIRST}:retry-1`);
+    expect(retry?.task?.state).toBe("canceled");
+    expect(retry?.labels?.["superseded-by"]).toBe("c".repeat(40));
   });
 });
 

@@ -7,8 +7,13 @@ import { z } from "zod";
 import { SourceUnavailable } from "./public-page.ts";
 import type { GitHubReader, RepositorySource } from "./repository-workspace.ts";
 
-/** Request ids of the review tasks `pnpm factory board-verify` makes; the bridge's start `github:`. */
-const BOARD_VERIFY_REQUEST = /^board-verify:\S{1,180}$/;
+/**
+ * The bridge's request ids: a PR head's automatic review, or its retry after a failed review.
+ * Only these are staged: `pnpm factory board-verify` has the deployed bridge admit its review
+ * tasks.
+ */
+const BRIDGE_REQUEST =
+  /^github:\d{1,20}:pr:\d{1,10}:head:[0-9a-f]{40}:automatic(?::retry-\d{1,6})?$/;
 
 /** A fixture repository's GitHub content, standing in for what a repository access grant reads. */
 export interface FixtureGitHubContent {
@@ -100,12 +105,13 @@ export function fixtureSource(
 }
 
 /**
- * Fixtures `pnpm factory board-verify` stages in the reviewer's workspace volume so its own review
- * tasks get real analysis without the bridge, which grants repository access only to tasks it
- * admitted. A staged fixture serves exactly one request: a `board-verify:` request id with the
- * same repository, PR and pinned commits. A bridge-admitted request is never served from one.
- * Only the operator stages fixtures (through `docker compose exec`); the model's tools cannot
- * write, and nothing is staged outside an acceptance run.
+ * Fixtures `pnpm factory board-verify` stages in the reviewer's workspace volume, so the review
+ * tasks the deployed bridge admits for its run get real analysis of a known snapshot without
+ * reading the acceptance repository through the bridge. A staged fixture serves exactly one
+ * request: the bridge's request id it was staged for, with the same repository, PR and pinned
+ * commits. Every other request is served through the bridge's repository access. Only the
+ * operator stages fixtures (through `docker compose exec`); the model's tools cannot write, and
+ * nothing is staged outside an acceptance run.
  */
 export function acceptanceFixtures(root: string) {
   const dir = join(root, "acceptance-fixtures");
@@ -114,8 +120,8 @@ export function acceptanceFixtures(root: string) {
 
   return {
     async stage(fixture: StagedFixture): Promise<void> {
-      if (!BOARD_VERIFY_REQUEST.test(fixture.requestId)) {
-        throw new Error("only board-verify review requests can be staged");
+      if (!BRIDGE_REQUEST.test(fixture.requestId)) {
+        throw new Error("only bridge review requests can be staged");
       }
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const base = name(fixture.requestId);
@@ -137,7 +143,7 @@ export function acceptanceFixtures(root: string) {
 
     /** The staged fixture serving `request`, or null: then the bridge serves it. */
     sourceFor(request: ReviewRequest): RepositorySource | null {
-      if (!BOARD_VERIFY_REQUEST.test(request.requestId)) return null;
+      if (!BRIDGE_REQUEST.test(request.requestId)) return null;
       const base = name(request.requestId);
       let staged: z.infer<typeof stagedRecord>;
       try {

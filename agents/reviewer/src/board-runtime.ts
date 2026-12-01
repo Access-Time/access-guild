@@ -1,19 +1,20 @@
-import { join } from "node:path";
 import { BoardError } from "@vercel/board";
 import { acceptanceFixtures } from "./acceptance-fixtures.ts";
 import { boardSettings, reviewerBoard } from "./board-access.ts";
-import { DEFAULT_SECRET_FILES, readCredential } from "./credentials.ts";
+import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { type EveSessions, eveSessions } from "./eve-session.ts";
-import { fileEventCursor } from "./event-cursor.ts";
 import { bridgeRepositorySource } from "./repository-access.ts";
 import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
-import { type ReviewAnalysis, type ReviewWorker, startReviewWorker } from "./review-worker.ts";
+import {
+  type ReviewAnalysis,
+  type ReviewWorker,
+  type ReviewWorkerOptions,
+  startReviewWorker,
+} from "./review-worker.ts";
 
 const READY_POLL_MS = 1_000;
-/** The reviewer's own Board volume: only its processed event-feed cursor lives there. */
-const DEFAULT_BOARD_STATE_DIR = "/var/lib/reviewer/board";
 const IDENTITY_RETRY_MS = 60_000;
 
 const log = (line: string) => console.log(`[board-worker] ${line}`);
@@ -35,9 +36,9 @@ async function eveReady(baseUrl: string, signal: AbortSignal): Promise<void> {
 
 /**
  * The review analysis the Board worker runs: real Eve sessions over the attempt's pinned snapshot,
- * with repository access from the GitHub bridge for the task the reviewer holds. A task that
- * `pnpm factory board-verify` made is read from the fixture that run staged for it instead (see
- * `acceptanceFixtures`). Repository access is checked when a review needs it: a missing bridge URL
+ * with repository access from the GitHub bridge for the task the reviewer holds. A task the bridge
+ * admitted for `pnpm factory board-verify` is read from the fixture that run staged for its
+ * request instead (see `acceptanceFixtures`). Repository access is checked when a review needs it: a missing bridge URL
  * or key fails that task as a configuration problem and halts the worker, with the fix in the
  * cause; a repository the bridge refuses fails only its task.
  */
@@ -66,18 +67,26 @@ export interface BoardRuntime {
 
 /**
  * Starts the reviewer's Board lifecycle inside the Eve server process: it waits for Eve to be
- * ready, confirms who the Board credential is, then runs the review worker. Returns null when no
- * review channel is configured. A partial configuration or a missing credential throws, which
- * stops startup with the cause.
+ * ready, confirms the actor the Board gateway gives it, then runs the review worker. Returns null
+ * when no review channel is configured. A partial configuration or a missing reviewer access key
+ * throws, which stops startup with the cause. A gateway that rejects the key (401) is a
+ * configuration error: nothing is claimed until the operator fixes it and restarts the reviewer.
+ * A gateway that cannot answer is retried, as a Board outage is.
  */
-export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRuntime | null {
+export function startBoardRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  /** Worker timing for a rehearsal of the runtime (short leases); production uses the defaults. */
+  timing: Pick<
+    ReviewWorkerOptions,
+    "leaseSeconds" | "claimWaitSeconds" | "releasedBackoffMs" | "retryDelayMs"
+  > = {},
+): BoardRuntime | null {
   const settings = boardSettings(env);
   if (!settings) {
     log("off: no Board review channel configured (run `pnpm factory board-setup`)");
     return null;
   }
-  // Fail closed at startup rather than at the first Board call.
-  readCredential(settings.tokenFile, "Board credential");
+  // Fails closed at startup, naming the key, rather than at the first Board call.
   const board = reviewerBoard(settings);
   const baseUrl = `http://127.0.0.1:${env.PORT ?? "3000"}`;
   const analysis = runtimeAnalysis(
@@ -93,27 +102,40 @@ export function startBoardRuntime(env: NodeJS.ProcessEnv = process.env): BoardRu
       try {
         const me = await board.me();
         log(
-          `Board identity ${me.actor}; working channel ${settings.channel} for ${settings.trustedProducer}`,
+          `Board identity ${me.actor} through the Board gateway; working channel ${settings.channel} for ${settings.trustedProducer}`,
         );
         break;
       } catch (error) {
+        if (error instanceof BoardError && error.status === 401) {
+          log(
+            "halted: config failure: Board gateway rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ. Fix it (run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY) and restart the reviewer (`pnpm factory up`); no work is claimed.",
+          );
+          return;
+        }
         const cause = error instanceof BoardError ? `${error.status} ${error.code}` : "unreachable";
         log(
-          `Board credential not accepted (${cause}); no work is claimed. Fix it with \`pnpm factory board-setup\`; retrying in ${IDENTITY_RETRY_MS / 1000}s.`,
+          `Board gateway did not answer who the reviewer is (${cause}); no work is claimed yet, retrying in ${IDENTITY_RETRY_MS / 1000}s.`,
         );
-        await new Promise((resolve) => setTimeout(resolve, IDENTITY_RETRY_MS));
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, IDENTITY_RETRY_MS);
+          stopping.signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
       }
     }
     if (stopping.signal.aborted) return;
     worker = startReviewWorker({
+      ...timing,
       board,
       channel: settings.channel,
       trustedProducer: settings.trustedProducer,
       deadlineMs: settings.deadlineMs,
-      eventCursor: fileEventCursor(
-        join(env.BOARD_STATE_DIR ?? DEFAULT_BOARD_STATE_DIR, "event-cursor.json"),
-        `${settings.team}/${settings.name ?? "default"}#${settings.channel}`,
-      ),
       analysis,
       log,
     });

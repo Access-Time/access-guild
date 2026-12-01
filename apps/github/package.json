@@ -8,8 +8,11 @@
   },
   "exports": {
     "./reconcile-schedule": "./src/reconcile-schedule.ts",
+    "./publication-recovery-schedule": "./src/publication-recovery-schedule.ts",
+    "./publication-record": "./src/publication-record.ts",
     "./rehearsal": "./src/test-support/rehearsal.ts",
-    "./deliveries": "./src/test-support/deliveries.ts"
+    "./deliveries": "./src/test-support/deliveries.ts",
+    "./board-gateway": "./src/test-support/board-gateway.ts"
   },
   "scripts": {
     "build": "node scripts/build.ts",

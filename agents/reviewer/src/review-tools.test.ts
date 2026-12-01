@@ -200,8 +200,8 @@ describe("review tools over a pinned snapshot", () => {
 
   it("refuses paths outside the snapshot, repository metadata and secrets, and never follows symlinks", async () => {
     for (const path of [
-      "../../../run/secrets/reviewer_proxy_key",
-      "/run/secrets/reviewer_proxy_key",
+      "../../../run/secrets/reviewer_model_key",
+      "/run/secrets/reviewer_model_key",
       "/etc/passwd",
       ".git/config",
       "src/../../outside",
@@ -214,7 +214,7 @@ describe("review tools over a pinned snapshot", () => {
       kind: string;
     };
     expect(link.kind).toBe("symlink");
-    expect(link.content).toBe("(symlink to /run/secrets/reviewer_proxy_key; not followed)");
+    expect(link.content).toBe("(symlink to /run/secrets/reviewer_model_key; not followed)");
     await expect(call("read_snapshot_file", { path: "src/generated.ts" })).rejects.toThrow(
       /binary/,
     );

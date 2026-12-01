@@ -1,12 +1,7 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  delivery,
-  issueCommentEvent,
-  pullRequestEvent,
-  WEBHOOK_SECRET,
-} from "@access-guild/github/deliveries";
+import { delivery, pullRequestEvent, WEBHOOK_SECRET } from "@access-guild/github/deliveries";
 import {
   BRIDGE_PRINCIPAL,
   CRON_SECRET,
@@ -72,22 +67,12 @@ beforeAll(async () => {
     contents: "read",
   });
   for (const pr of [OPENED, DRAFT, FORK, UNCHANGED]) rehearsal.github.addPullRequest(pr);
-  rehearsal.github.grantRole(repo.repositoryId, "maintainer", "write");
-  rehearsal.github.grantRole(repo.repositoryId, "reader", "read");
-  const maintainerAsks = (pr: typeof OPENED, commentId: number) =>
-    issueCommentEvent(pr, {
-      commentId,
-      body: "@reviewer review",
-      author: { login: "maintainer", id: 501 },
-    });
-  // GitHub's own deliveries: the PR opened and a maintainer asked for a re-review; the operator
-  // pushed a commit, superseding both, and the maintainer asked again for the new head.
+  // GitHub's own deliveries: the PR opened, then the operator pushed a commit, superseding the
+  // first head's task.
   await githubDelivers(pullRequestEvent(OPENED));
-  await githubDelivers(maintainerAsks(OPENED, 7001));
   const pushed = { ...OPENED, headSha: "3".repeat(40) };
   rehearsal.github.addPullRequest(pushed);
   await githubDelivers(pullRequestEvent(pushed, { action: "synchronize" }));
-  await githubDelivers(maintainerAsks(pushed, 7002));
   await githubDelivers(pullRequestEvent(UNCHANGED));
   rehearsal.github.addPullRequest(MISSED);
   await scheduleFires();
@@ -99,8 +84,6 @@ beforeAll(async () => {
       JSON.parse(readFileSync(join(rehearsal.outputDir, "config.json"), "utf8")).crons,
   };
   options = {
-    manual: true,
-    readOnlyCaller: "reader",
     url: rehearsal.webhookUrl,
     repository: "acme/web",
     pr: OPENED.number,
@@ -120,6 +103,7 @@ beforeAll(async () => {
     },
     repositoryAccess: {
       url: rehearsal.repositoryAccessUrl,
+      gatewayUrl: rehearsal.boardGatewayUrl,
       key: REVIEWER_ACCESS_KEY,
       githubApiUrl: rehearsal.github.url,
     },
@@ -143,6 +127,12 @@ describe("bridge acceptance", () => {
     expect(lines.join("\n")).not.toContain(REVIEWER_ACCESS_KEY);
     for (const token of rehearsal.github.mintedTokens)
       expect(lines.join("\n")).not.toContain(token);
+    expect(lines).toContainEqual(
+      expect.stringContaining(
+        `PASS  the reviewer claims the admitted task through the Board gateway  {"claimed":`,
+      ),
+    );
+    expect(lines.join("\n")).toContain(`"actor":"${BRIDGE_PRINCIPAL}+reviewer"`);
     expect(lines).toContainEqual(
       expect.stringContaining(
         "PASS  repository access for the claimed task is a read-only token scoped to its repository",
@@ -195,8 +185,8 @@ describe("bridge acceptance", () => {
         deadlineMs: 10_000,
         slowestMs: 10_000,
         deliveries: expect.arrayContaining([
-          expect.objectContaining({ event: "pull_request", status: 202, durationMs: 10_000 }),
-          expect.objectContaining({ event: "issue_comment", status: 202, durationMs: 0 }),
+          expect.objectContaining({ status: 202, durationMs: 10_000 }),
+          expect.objectContaining({ status: 202, durationMs: 0 }),
         ]),
       },
     });
@@ -276,12 +266,32 @@ describe("bridge acceptance", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { draftPr: _draft, forkPr: _fork, ...single } = options;
-    const passed = await bridgeAcceptance({ ...single, pr: UNCHANGED.number, manual: false }, deps);
+    const passed = await bridgeAcceptance({ ...single, pr: UNCHANGED.number }, deps);
 
     const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
     log.mockRestore();
     expect(passed).toBe(false);
     expect(failed).toEqual([expect.stringContaining("older head's task is superseded")]);
+  }, 30_000);
+
+  it("fails the repository access check when the gateway refuses the reviewer's key", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const check = options.repositoryAccess as NonNullable<
+      BridgeAcceptanceOptions["repositoryAccess"]
+    >;
+
+    const passed = await bridgeAcceptance(
+      { ...options, repositoryAccess: { ...check, key: `${REVIEWER_ACCESS_KEY}-rotated` } },
+      deps,
+    );
+
+    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
+    log.mockRestore();
+    expect(passed).toBe(false);
+    expect(failed).toEqual([
+      expect.stringContaining("the reviewer claims the admitted task through the Board gateway"),
+    ]);
+    expect(failed.join("\n")).toContain('"status":401');
   }, 30_000);
 
   it("fails when the Docker reviewer is running during admission", async () => {
@@ -291,19 +301,5 @@ describe("bridge acceptance", () => {
 
     log.mockRestore();
     expect(passed).toBe(false);
-  }, 30_000);
-
-  it("fails when a caller presented as read-only can request a review", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-
-    const passed = await bridgeAcceptance({ ...options, readOnlyCaller: "maintainer" }, deps);
-
-    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
-    log.mockRestore();
-    expect(passed).toBe(false);
-    expect(failed).toEqual([
-      expect.stringContaining("read-only caller's command is refused"),
-      expect.stringContaining("refused and unrelated comments created no task"),
-    ]);
   }, 30_000);
 });

@@ -6,12 +6,6 @@ import {
   type Outcome,
   type ReviewTaskBoard,
 } from "./admission.ts";
-import {
-  type CommentDelivery,
-  commentDelivery,
-  hasReviewCommand,
-  postedByThisApp,
-} from "./manual-review.ts";
 import { verifyWebhookSignature } from "./signature.ts";
 
 export { type BridgeConfig, BridgeConfigError, type ReviewTaskBoard } from "./admission.ts";
@@ -53,13 +47,11 @@ function answer(status: number, outcome: Outcome, details: Record<string, unknow
 
 /** What an authenticated delivery asks the bridge to consider, before GitHub is consulted. */
 interface Intake {
-  event: "pull_request" | "issue_comment";
+  event: "pull_request";
   action: string;
   number: number;
   repository: { id: number; full_name: string; html_url: string };
   installationId: number;
-  /** A manual review command whose author is still to be authorized. */
-  command?: CommentDelivery["comment"];
 }
 
 /** A delivery the bridge answers without admitting work. */
@@ -84,32 +76,6 @@ function pullRequestIntake(json: unknown): Intake | Decision {
     number: payload.number,
     repository: payload.repository,
     installationId: payload.installation.id,
-  };
-}
-
-/**
- * A PR conversation comment is a manual review request only when it is newly created, carries
- * the agreed command and was not posted through this bridge's own App; everything else is
- * ignored before any GitHub call. Edits and deletions never request a review.
- */
-function commentIntake(json: unknown, config: BridgeConfig): Intake | Decision {
-  const parsed = commentDelivery.safeParse(json);
-  if (!parsed.success) {
-    return { status: 400, outcome: "rejected", reason: "malformed issue_comment payload" };
-  }
-  const { action, issue, comment, repository, installation } = parsed.data;
-  const ignore = (reason: string): Decision => ({ status: 200, outcome: "ignored", reason });
-  if (action !== "created") return ignore(`comment ${action}: only new comments are commands`);
-  if (!issue.pull_request) return ignore("comment is not on a pull request");
-  if (!hasReviewCommand(comment.body ?? "")) return ignore("no review command");
-  if (postedByThisApp(comment, config.appId)) return ignore("comment posted by this bridge");
-  return {
-    event: "issue_comment",
-    action,
-    number: issue.number,
-    repository,
-    installationId: installation.id,
-    command: comment,
   };
 }
 
@@ -163,7 +129,7 @@ export function createWebhookHandler(
     }
 
     if (event === "ping") return finish(200, "ignored", { reason: "ping" });
-    if (event !== "pull_request" && event !== "issue_comment") {
+    if (event !== "pull_request") {
       return finish(200, "ignored", { reason: "event not handled" });
     }
     if (!/^[A-Za-z0-9-]{1,100}$/.test(deliveryId)) {
@@ -176,7 +142,7 @@ export function createWebhookHandler(
     } catch {
       return finish(400, "rejected", { reason: `malformed ${event} payload` });
     }
-    const intake = event === "pull_request" ? pullRequestIntake(json) : commentIntake(json, config);
+    const intake = pullRequestIntake(json);
     if ("status" in intake) return finish(intake.status, intake.outcome, { reason: intake.reason });
 
     const admission = await admitPullRequest(
@@ -184,7 +150,6 @@ export function createWebhookHandler(
         number: intake.number,
         repository: intake.repository,
         installationId: intake.installationId,
-        ...(intake.command ? { command: intake.command } : {}),
         source: {
           kind: "github-webhook",
           event: intake.event,

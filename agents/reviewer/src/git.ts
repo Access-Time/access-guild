@@ -60,8 +60,11 @@ const HARDENED: Record<string, string> = {
   "advice.detachedHead": "false",
 };
 
-/** Environment variables that would make git print requests (and their headers) or read other configuration. */
-const STRIPPED = /^(GIT_|SSH_ASKPASS$|XDG_CONFIG_HOME$)/;
+/**
+ * Environment variables that would make git print requests (and their headers) or read other
+ * configuration, and the reviewer's Board connection (`BOARD_TOKEN` holds the reviewer access key).
+ */
+const STRIPPED = /^(GIT_|BOARD_|SSH_ASKPASS$|XDG_CONFIG_HOME$)/;
 
 function environment(config: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};

@@ -105,41 +105,43 @@ export class ReviewSessionUnavailable extends Error {
   }
 }
 
-/** The last event-feed position the worker processed; a hint for replay, never task authority. */
-export interface EventCursorStore {
-  load(): Promise<string | null>;
-  /** `null` forgets it: the board could not replay from there. */
-  save(cursor: string | null): Promise<void>;
-}
-
 export interface ReviewWorkerOptions {
   /** The reviewer's Board handle, acting as its profile. */
   board: Board;
   /** The review channel; tasks anywhere else are never worked. */
   channel: string;
   /**
-   * The only producer whose review tasks are accepted: a principal ID (the bridge project's
-   * production principal) matching a task's owner, or an actor ID (`<principal>+<profile>`)
-   * matching who made it. Never a handle or display name.
+   * The only producer whose review tasks are accepted: the bridge producer actor
+   * (`<bridge principal>+github-bridge`), matching who made a task. Never a principal alone: the
+   * reviewer's own writes, through the Board gateway, share the bridge's principal.
    */
   trustedProducer: string;
   analysis: ReviewAnalysis;
   /** Lease asked for, in seconds; Board grants up to its cap (five minutes on Vercel's board). */
   leaseSeconds?: number;
-  /** Ready-task discovery period, besides startup and the event listener. */
-  scanIntervalMs?: number;
+  /**
+   * How long one claim-and-wait holds for a ready task before the worker asks again; 25 seconds
+   * by default, within the Board gateway's cap.
+   */
+  claimWaitSeconds?: number;
+  /**
+   * False: the worker never looks for work and only works tasks given to `consider`. True by
+   * default: while idle it asks claim-and-wait for the next trusted review task.
+   */
+  findWork?: boolean;
+  /**
+   * After the trust re-check releases a claimed task, the worker waits this long before it asks
+   * claim-and-wait again, so a task that Board keeps answering first is not claimed and released
+   * in a tight loop. Trusted work behind it waits while it is the oldest ready task. A transient
+   * failure is not a release: the worker asks again after a short outage pause instead.
+   */
+  releasedBackoffMs?: number;
   /** Renewal period; by default a third of the lease Board actually granted. */
   renewIntervalMs?: number;
   /** A task's execution budget across all its attempts, from the first one's start. */
   deadlineMs?: number;
   /** Fresh attempts after the first, within the same budget. */
   transientRetries?: number;
-  /**
-   * Where the processed event-feed cursor survives restarts, so missed notifications are
-   * replayed. Without one the feed follows from now; startup and periodic discovery still find
-   * every ready task.
-   */
-  eventCursor?: EventCursorStore;
   /** Pause before a retry, inside the budget. */
   retryDelayMs?: number;
   log?: (line: string) => void;
@@ -155,21 +157,22 @@ export type Consideration =
   | { outcome: "claim-lost"; attemptId: string; reason: string };
 
 export interface ReviewWorker {
-  /** Works one task referenced directly, after verifying it like discovered work. */
+  /** Works one task referenced directly, after verifying it like claimed work. */
   consider(taskId: string): Promise<Consideration>;
-  /** Looks for ready trusted tasks now and works them one at a time. */
-  discover(): Promise<void>;
-  /** Stops listening and discovery; a held claim is released for another worker. */
+  /** Resolves once the task in hand, if any, is finished with; a wait for work does not count. */
+  idle(): Promise<void>;
+  /** Stops looking for work; a held claim is released for another worker. */
   stop(): Promise<void>;
 }
 
 const DEFAULT_LEASE_SECONDS = 300;
-const DEFAULT_SCAN_INTERVAL_MS = 60_000;
+const DEFAULT_CLAIM_WAIT_SECONDS = 25;
+const DEFAULT_RELEASED_BACKOFF_MS = 60_000;
 const DEFAULT_DEADLINE_MS = 20 * 60_000;
 const DEFAULT_TRANSIENT_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 10_000;
-const LISTENER_RETRY_MS = 5_000;
-const DISCOVERY_PAGE = 50;
+/** Pause after claim-and-wait itself failed (Board or the network), before asking again. */
+const CLAIM_RETRY_MS = 5_000;
 /** Tries at the record ending a settled task's budget. */
 const SETTLED_WRITES = 3;
 
@@ -234,7 +237,7 @@ function reportSummary(report: ReviewReport): string {
 function untrusted(task: MessageView, channel: string, trustedProducer: string): string | null {
   if (!task.task) return "not a task";
   if (task.channel !== channel) return `channel ${task.channel} is not the review channel`;
-  if (task.task.owner !== trustedProducer && task.task.by !== trustedProducer) {
+  if (task.task.by !== trustedProducer) {
     return `producer ${task.task.by} is not the trusted producer`;
   }
   if (task.from !== null) return "root was imported by sync, not written on Board";
@@ -256,10 +259,11 @@ const pause = (ms: number, signal: AbortSignal) =>
   });
 
 /**
- * The reviewer's deterministic Board lifecycle, inside the Eve application: it discovers ready
- * review tasks (at start, periodically and when the outbound event feed reports one), verifies
- * channel and producer before claiming, works one task at a time under a renewed lease, runs
- * analysis only after the claim, then accepts a validated report on the task and completes it.
+ * The reviewer's deterministic Board lifecycle, inside the Eve application: while idle it asks
+ * Board's claim-and-wait for the oldest ready review task of the trusted producer (asking again at
+ * once when none came), re-checks the claimed task's trust and releases it when that fails, works
+ * one task at a time under a renewed lease, runs analysis only after the claim, then accepts a
+ * validated report on the task and completes it.
  * Execution is bounded: one execution budget per task across its attempts, a fixed number of transient
  * retries, and immediate stops for auth/config failures and questions for a person. A lost
  * claim aborts analysis and nothing is accepted. Idle waiting makes no model calls.
@@ -270,7 +274,8 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   const deadlineMs = options.deadlineMs ?? DEFAULT_DEADLINE_MS;
   const maxAttempts = 1 + (options.transientRetries ?? DEFAULT_TRANSIENT_RETRIES);
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
-  const scanIntervalMs = options.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS;
+  const claimWaitSeconds = options.claimWaitSeconds ?? DEFAULT_CLAIM_WAIT_SECONDS;
+  const releasedBackoffMs = options.releasedBackoffMs ?? DEFAULT_RELEASED_BACKOFF_MS;
   const log = options.log ?? ((line: string) => console.log(`[board-worker] ${line}`));
   const stopping = new AbortController();
   /** Set when an auth/config failure means no further work can succeed until the operator acts. */
@@ -282,7 +287,8 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
    * a queue of work. Ready tasks on Board stay the only record of what is left to do.
    */
   let lastTurn: Promise<unknown> = Promise.resolve();
-  const pending = new Set<string>();
+  /** The task in hand being worked, if any: never a wait for work. */
+  let inHand: Promise<unknown> = Promise.resolve();
   const denied = new Set<string>();
   /** Tasks whose history Board could not answer, until when they are left alone. */
   const unreadable = new Map<string, number>();
@@ -313,14 +319,6 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     if (root.task?.state !== "ready" && !lapsed) {
       return { outcome: "skipped", reason: `task is ${root.task?.state}` };
     }
-    let request: ReviewRequest | null = null;
-    let invalid = "";
-    try {
-      request = parseReviewTaskText(root.text);
-    } catch (error) {
-      invalid = error instanceof Error ? error.message.slice(0, 300) : "unreadable";
-    }
-
     let claim: ClaimedTask;
     try {
       claim = await board.tasks.claim(taskId, { lease: leaseSeconds });
@@ -332,13 +330,30 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       throw error;
     }
     // The claim answers the task as it is now: verify again what was verified before claiming.
-    const changed = untrusted(claim.task, channel, trustedProducer);
-    if (changed || claim.task.text !== root.text) {
+    if (claim.task.text !== root.text) {
       await claim.release().catch(() => {});
-      return { outcome: "denied", reason: changed ?? "task text changed while claiming" };
+      return { outcome: "denied", reason: "task text changed while claiming" };
     }
-    if (!request) {
-      const reason = `review request is invalid: ${invalid}`;
+    return workClaimed(claim);
+  }
+
+  /**
+   * Works a task this worker just claimed. The trust check runs again on the task as the claim
+   * answered it, whoever chose the task: one that fails it is released and logged, never worked.
+   */
+  async function workClaimed(claim: ClaimedTask): Promise<Consideration> {
+    const taskId = claim.task.id;
+    const why = untrusted(claim.task, channel, trustedProducer);
+    if (why) {
+      await claim.release().catch(() => {});
+      log(`task ${taskId} released: ${why}`);
+      return { outcome: "denied", reason: why };
+    }
+    let request: ReviewRequest;
+    try {
+      request = parseReviewTaskText(claim.task.text);
+    } catch (error) {
+      const reason = `review request is invalid: ${error instanceof Error ? error.message.slice(0, 300) : "unreadable"}`;
       await claim.fail(reason).catch(() => {});
       log(`task ${taskId} failed: ${reason}`);
       return { outcome: "failed", reason };
@@ -420,7 +435,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       history = await readAttemptHistory(board, channel, taskId, actor);
     } catch (error) {
       // Nothing is decided on a history Board could not answer: the task waits for a later look.
-      unreadable.set(taskId, Date.now() + scanIntervalMs);
+      unreadable.set(taskId, Date.now() + releasedBackoffMs);
       await claim.release().catch(() => {});
       throw error;
     }
@@ -851,114 +866,101 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     }
   }
 
+  /** Marks `work` as the task in hand until it ends. */
+  function holding<T>(work: Promise<T>): Promise<T> {
+    inHand = work.catch(() => {});
+    return work;
+  }
+
   function consider(taskId: string): Promise<Consideration> {
-    return serially(() => work(taskId)).catch((error: unknown) => {
+    return serially(() => holding(work(taskId))).catch((error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error);
       log(`task ${taskId} not worked: ${reason}`);
       return { outcome: "skipped", reason } as const;
     });
   }
 
-  async function discover(): Promise<void> {
-    if (stopping.signal.aborted || halted) return;
-    // Every page: denied tasks stay ready, and must not hide trusted work behind them.
-    const found: MessageView[] = [];
-    try {
-      for (let after: string | undefined; ; ) {
-        const page = await board.tasks.list({
-          channel,
-          state: "ready",
-          limit: DISCOVERY_PAGE,
-          ...(after ? { after } : {}),
-        });
-        found.push(...page.tasks.map((summary) => summary.message));
-        if (page.tasks.length < DISCOVERY_PAGE || !page.cursor || page.cursor === after) break;
-        after = page.cursor;
-      }
-    } catch (error) {
-      log(`ready-task discovery failed: ${error instanceof Error ? error.message : error}`);
-      return;
-    }
-    for (const task of found) {
-      if (pending.has(task.id) || denied.has(task.id)) continue;
-      pending.add(task.id);
-      void consider(task.id).finally(() => pending.delete(task.id));
-    }
-    await lastTurn;
-  }
-
-  /** Keeps the processed feed position; a store that fails only costs replay, never work. */
-  async function saveCursor(cursor: string | null): Promise<void> {
-    try {
-      await options.eventCursor?.save(cursor);
-    } catch (error) {
-      log(`event cursor not saved: ${errorText(error)}`);
-    }
-  }
-
   /**
-   * Follows the review channel's task feed from the last processed event, so notifications
-   * missed while the process was down are replayed. Each event only prompts verification and a
-   * claim attempt. When the board cannot replay from the saved cursor (unknown, or past the
-   * feed's retention), it follows from now and rediscovers ready tasks, which stay authoritative.
+   * Asks claim-and-wait for the oldest ready review task of the trusted producer in the review
+   * channel, and works it. Answers null when none came within the wait, the worker is stopping,
+   * or Board could not answer; the caller then asks again.
    */
-  async function listen(): Promise<void> {
-    let after: string | null = null;
+  async function claimNext(): Promise<Consideration | null> {
+    if (stopping.signal.aborted || halted) return null;
+    let claim: ClaimedTask | null;
     try {
-      after = (await options.eventCursor?.load()) ?? null;
+      claim = await board.tasks.claim(
+        {
+          channel,
+          label: { kind: "review" },
+          wait: claimWaitSeconds,
+          lease: leaseSeconds,
+        },
+        { signal: stopping.signal },
+      );
     } catch (error) {
-      log(`event cursor unreadable, following the feed from now: ${errorText(error)}`);
+      if (stopping.signal.aborted) return null;
+      if (error instanceof BoardError && error.status === 401) {
+        halted =
+          "config failure: Board gateway rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ";
+        log(
+          `halted: ${halted}. Fix it (run \`pnpm factory bridge-access\` and store that key as the bridge's REVIEWER_ACCESS_KEY) and restart the reviewer (\`pnpm factory up\`); queued tasks stay ready.`,
+        );
+        return null;
+      }
+      log(`claim-and-wait failed, asking again shortly: ${errorText(error)}`);
+      await pause(CLAIM_RETRY_MS, stopping.signal);
+      return null;
     }
-    if (after) log(`event feed resuming after cursor ${after}`);
-    while (!stopping.signal.aborted) {
-      try {
-        for await (const event of board.events(
-          { channel, label: { "board.task": "ready" }, ...(after ? { after } : {}) },
-          { signal: stopping.signal },
-        )) {
-          const id = event.message?.re ?? event.message?.id;
-          if (!halted && id && !pending.has(id) && event.message?.task?.state === "ready") {
-            pending.add(id);
-            void consider(id).finally(() => pending.delete(id));
-          }
-          // Handed over (or not ours): durable ready tasks cover a crash before it settles.
-          after = event.cursor;
-          await saveCursor(after);
-        }
-      } catch (error) {
-        if (stopping.signal.aborted) return;
-        if (after && error instanceof BoardError && [400, 404, 410].includes(error.status)) {
-          log(
-            `event replay from cursor ${after} unavailable (${error.code}); following the feed from now and rediscovering ready tasks`,
-          );
-          after = null;
-          await saveCursor(null);
-          void discover();
-          continue;
-        }
-        log(`event feed interrupted: ${error instanceof Error ? error.message : error}`);
-        await new Promise((resolve) => setTimeout(resolve, LISTENER_RETRY_MS));
+    if (!claim) return null;
+    if (stopping.signal.aborted) {
+      await claim.release().catch(() => {});
+      return null;
+    }
+    const taskId = claim.task.id;
+    try {
+      return await holding(workClaimed(claim));
+    } catch (error) {
+      log(`task ${taskId} not worked, asking again shortly: ${errorText(error)}`);
+      return { outcome: "skipped", reason: errorText(error) };
+    }
+  }
+
+  /** While idle, finds work through claim-and-wait, one task at a time, until stopped or halted. */
+  async function findWork(): Promise<void> {
+    while (!stopping.signal.aborted && !halted) {
+      const outcome = await serially(claimNext);
+      // A task released by the trust re-check stays ready and claim-and-wait answers it first
+      // again while it is the oldest: wait before asking, so it is not claimed in a tight loop.
+      if (outcome?.outcome === "denied") {
+        log(
+          `waiting ${releasedBackoffMs / 1000}s before claiming again; while an untrusted task is the oldest ready one, trusted work waits behind it (cancel that task on Board to clear it)`,
+        );
+        await pause(releasedBackoffMs, stopping.signal);
+      } else if (outcome?.outcome === "skipped") {
+        // A transient failure (Board or the gateway could not answer): paused as an outage is,
+        // never the release backoff, so trusted work is not held up a minute.
+        await pause(CLAIM_RETRY_MS, stopping.signal);
       }
     }
   }
 
-  void discover();
-  void listen();
-  const scan = setInterval(() => void discover(), scanIntervalMs);
-  scan.unref();
+  const finding = options.findWork === false ? Promise.resolve() : findWork();
 
   return {
     consider,
-    discover,
+    async idle() {
+      await inHand;
+    },
     async stop() {
       stopping.abort();
-      clearInterval(scan);
       const held = active;
       if (held) {
         held.abort.abort(new AttemptStopped("stopping", "worker stopping"));
         await held.claim.release().catch(() => {});
       }
       await lastTurn;
+      await finding;
     },
   };
 }

@@ -2,7 +2,6 @@ import {
   formatReviewTaskText,
   REVIEW_REQUEST_SCHEMA,
   type ReviewRequest,
-  type ReviewTrigger,
 } from "@access-guild/contracts";
 import { type Board, BoardError, type MessageView, type NewTaskOptions } from "@vercel/board";
 import {
@@ -12,10 +11,11 @@ import {
   GitHubUnavailable,
   type PullRequestState,
 } from "./github-app.ts";
-import { type CommentDelivery, MANUAL_TOKEN_PERMISSIONS, manualTrigger } from "./manual-review.ts";
 import { requirementReferences } from "./requirements.ts";
 import {
+  type PullRequestTasks,
   ReviewTasksTruncated,
+  reviewTasksOf,
   type SupersessionBoard,
   supersedeObsoleteTasks,
 } from "./supersession.ts";
@@ -30,20 +30,22 @@ export interface BridgeConfig {
   reviewChannel: string;
   githubApiUrl: string;
   /**
-   * GitHub logins of automation that may request a manual re-review without a repository role,
-   * compared case-insensitively. Trusted configuration only; empty by default.
+   * Bearer secret every scheduled run (reconciliation and publication recovery) must present
+   * (`CRON_SECRET`, which Vercel sends to its scheduled invocations). Without it both scheduled
+   * routes refuse every run.
    */
-  automationAllowlist?: readonly string[];
-  /**
-   * Bearer secret a reconciliation run must present (`CRON_SECRET`, which Vercel sends to its
-   * scheduled invocations). Without it reconciliation refuses every run.
-   */
-  reconciliationSecret?: string;
+  scheduledRunSecret?: string;
   /**
    * Bearer secret the reviewer presents to get repository access for a review task it holds
    * (`REVIEWER_ACCESS_KEY`). Without it the repository-access route refuses every request.
    */
   reviewerAccessKey?: string | undefined;
+  /**
+   * The Board actor of the authorized reviewer (`BOARD_REVIEWER_ACTOR`, e.g.
+   * `vercel:user:<id>+reviewer`): only a review task this actor completed, naming a report it
+   * stored, is published. Without it publication refuses every result.
+   */
+  reviewerActor?: string | undefined;
 }
 
 export class BridgeConfigError extends Error {}
@@ -79,26 +81,40 @@ export function withinDeadline<T>(work: Promise<T>, signal: AbortSignal): Promis
   });
 }
 
-/** Board idempotency key for an automatic review of one PR snapshot. */
-export function automaticRequestId(repositoryId: number, pr: number, headSha: string): string {
-  return `github:${repositoryId}:pr:${pr}:head:${headSha}:automatic`;
+/**
+ * Board idempotency key for an automatic review of one PR snapshot. The head's first review has
+ * no number; each review retry after a failed review adds its number (`:retry-1`, `:retry-2`).
+ */
+export function automaticRequestId(
+  repositoryId: number,
+  pr: number,
+  headSha: string,
+  retry = 0,
+): string {
+  const key = `github:${repositoryId}:pr:${pr}:head:${headSha}:automatic`;
+  return retry === 0 ? key : `${key}:retry-${retry}`;
+}
+
+/** Board label holding a review retry's number for its head. */
+const RETRY_LABEL = "retry";
+
+/** A review task's retry number for its head; the head's first review is 0. */
+function retryOf(task: MessageView): number {
+  const retry = Number(task.labels?.[RETRY_LABEL] ?? "0");
+  return Number.isSafeInteger(retry) && retry >= 0 ? retry : 0;
 }
 
 /**
- * Board idempotency key for a manual re-review: one per command comment, so a replayed command
- * finds its task, even after the head moved, and every new command is a fresh request.
+ * The PR action that asks for a retry: closing and reopening the PR makes a new review task for
+ * its head when the head's last review failed. Nothing else retries a failed review.
  */
-function manualRequestId(repositoryId: number, pr: number, commentId: number): string {
-  return `github:${repositoryId}:pr:${pr}:manual:${commentId}`;
-}
+const RETRY_ACTION = "reopened";
 
 /** A PR the bridge is asked to consider, by a delivery or by reconciliation. */
 export interface AdmissionIntake {
   number: number;
   repository: { id: number; full_name: string; html_url: string };
   installationId: number;
-  /** A manual review command whose author is still to be authorized. */
-  command?: CommentDelivery["comment"];
   /** Where the request comes from, recorded on the task. */
   source: ReviewRequest["source"];
 }
@@ -114,8 +130,7 @@ export interface AdmissionContext {
 }
 
 /**
- * Admission of one PR: applies repository policy and installation access, authorizes a manual
- * command, reads current PR state, admits a review task for the current head to Board under its
+ * Admission of one PR: applies repository policy and installation access, reads current PR state, admits a review task for the current head to Board under its
  * semantic key and supersedes the PR's tasks for older heads. Webhook deliveries and
  * reconciliation both admit through it. It reports `admitted` only after Board confirmed the
  * task and the supersession.
@@ -177,32 +192,10 @@ export async function admitPullRequest(
     });
   };
 
-  const { command } = intake;
   let token: string;
-  let trigger: ReviewTrigger = { kind: "automatic" };
   let pr: PullRequestState;
   try {
-    token = await github.installationToken(
-      intake.installationId,
-      repository.id,
-      command ? MANUAL_TOKEN_PERMISSIONS : undefined,
-    );
-    if (command) {
-      const manual = await manualTrigger(
-        github,
-        token,
-        repository.full_name,
-        command,
-        config.automationAllowlist ?? [],
-      );
-      if (!manual) {
-        return result(403, "rejected", {
-          reason: "caller may not request a review: needs write access or the automation allowlist",
-          caller: command.user.login,
-        });
-      }
-      trigger = manual;
-    }
+    token = await github.installationToken(intake.installationId, repository.id);
     pr = await github.pullRequest(token, repository.full_name, intake.number);
   } catch (error) {
     return githubFailure(error);
@@ -212,15 +205,43 @@ export async function admitPullRequest(
   }
   if (pr.state !== "open") return result(200, "ignored", { reason: "pull request not open" });
 
+  const of = async () => ({
+    channel: config.reviewChannel,
+    repository: repository.full_name,
+    pr: pr.number,
+    producerActor: (await board.me()).actor,
+  });
+  let listed: { of: PullRequestTasks; tasks: MessageView[] };
+  try {
+    listed = await withinDeadline(
+      (async () => {
+        const pullRequestTasks = await of();
+        return { of: pullRequestTasks, tasks: await reviewTasksOf(board, pullRequestTasks) };
+      })(),
+      deadline,
+    );
+  } catch (error) {
+    if (error instanceof ReviewTasksTruncated) {
+      return result(503, "failed", { reason: error.message });
+    }
+    return boardFailure(error, "Board did not list the PR's review tasks");
+  }
+
   let admitted: { task: MessageView; requestId: string } | undefined;
   if (!pr.draft) {
+    // The head's latest review answers every delivery, except a reopen after it failed.
+    const latest = listed.tasks
+      .filter((task) => task.labels?.trigger === "automatic" && task.labels?.head === pr.head.sha)
+      .sort((a, b) => retryOf(b) - retryOf(a))[0];
+    const retryNow =
+      latest?.task?.state === "failed" &&
+      intake.source.kind === "github-webhook" &&
+      intake.source.action === RETRY_ACTION;
+    const retry = latest === undefined ? 0 : retryOf(latest) + (retryNow ? 1 : 0);
     const request: ReviewRequest = {
       schema: REVIEW_REQUEST_SCHEMA,
-      requestId:
-        trigger.kind === "manual"
-          ? manualRequestId(repository.id, pr.number, trigger.commentId)
-          : automaticRequestId(repository.id, pr.number, pr.head.sha),
-      trigger,
+      requestId: automaticRequestId(repository.id, pr.number, pr.head.sha, retry),
+      trigger: { kind: "automatic" },
       source: intake.source,
       repository: { id: repository.id, fullName: repository.full_name, url: repository.html_url },
       pullRequest: {
@@ -244,6 +265,7 @@ export async function admitPullRequest(
       pr: String(request.pullRequest.number),
       head: request.pullRequest.head.sha,
       trigger: request.trigger.kind,
+      ...(retry === 0 ? {} : { [RETRY_LABEL]: String(retry) }),
     };
     let text: string;
     try {
@@ -270,25 +292,20 @@ export async function admitPullRequest(
     }
   }
 
-  // A new head makes the PR's tasks for other heads obsolete, whatever this admission's source
-  // or trigger: a manual review is pinned to its head like an automatic one.
+  // A new head makes the PR's tasks for other heads obsolete, whatever this admission's source.
   let supersession: { head: string | null; superseded: string[] };
   try {
     supersession = await withinDeadline(
       (async () =>
         supersedeObsoleteTasks(
           board,
-          {
-            channel: config.reviewChannel,
-            repository: repository.full_name,
-            pr: pr.number,
-            producerActor: admitted?.task.task?.by ?? (await board.me()).actor,
-          },
+          listed.of,
           async () => {
             const now = await github.pullRequest(token, repository.full_name, pr.number);
             return now.state === "open" ? now.head.sha : null;
           },
           admitted?.task,
+          listed.tasks,
         ))(),
       deadline,
     );
@@ -321,10 +338,15 @@ export async function admitPullRequest(
   if (task.task?.state === "canceled") {
     // A replay finds the original task as it is; Board never reopens a canceled task.
     return result(200, "ignored", {
-      reason:
-        trigger.kind === "manual"
-          ? "this command's review was canceled earlier; a new command can request another"
-          : "automatic review of this head was canceled earlier; a manual re-review can request it again",
+      reason: "automatic review of this head was canceled earlier; a new push requests another",
+      taskId: task.id,
+      requestId,
+    });
+  }
+  if (task.task?.state === "failed") {
+    // Board never reopens a failed task either; only a reopen of the PR retries it.
+    return result(200, "ignored", {
+      reason: "automatic review of this head failed; close and reopen the pull request to retry",
       taskId: task.id,
       requestId,
     });

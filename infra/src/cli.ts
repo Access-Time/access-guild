@@ -1,11 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
-import { boardAcceptance } from "./board-acceptance.ts";
+import { boardAcceptance, dockerReviewer } from "./board-acceptance.ts";
 import { bridgeAcceptance, reconcileOnDemand } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
@@ -14,7 +13,6 @@ import {
   type DockerContext,
   docker,
   runningReviewerModel,
-  volumeExists,
 } from "./docker.ts";
 import { EveClient } from "./eve-client.ts";
 import {
@@ -24,16 +22,22 @@ import {
   listSessions,
   showSessions,
 } from "./evidence.ts";
+import { journeyAcceptance } from "./journey-acceptance.ts";
+import { publicationAcceptance } from "./publication-acceptance.ts";
+import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptance.ts";
 import {
-  BOARD_TOKEN_FILE,
   BRIDGE_KEY_FILE,
   bootstrapState,
   type ComposeSettings,
   checkReviewerSecretAccess,
+  checkReviewerStartable,
   configureBoard,
   configureBridgeAccess,
+  configureModelEndpoint,
   currentHost,
+  DEFAULT_MODEL_NETWORK,
   loadComposeSettings,
+  MODEL_KEY_FILE,
   readComposeSettings,
   SECRET_FILES,
 } from "./state.ts";
@@ -41,12 +45,17 @@ import { verify } from "./verify.ts";
 
 const USAGE = `Usage: pnpm factory <command> [options]
 
-  bootstrap [--proxy-auth-volume NAME] [--model ID] [--port N] [--state-dir DIR]
-            [--retention-days N]
+  bootstrap [--model ID] [--port N] [--state-dir DIR] [--retention-days N]
                  Provision local credentials and Compose settings (idempotent).
                  Local diagnostic retention defaults to 30 days.
-  login codex    Interactive provider device login inside the proxy (operator TTY).
-  up             Build and start proxy + reviewer, wait until ready.
+  model-endpoint --url URL --key-file PATH [--network NAME]
+                 Points the reviewer at an OpenAI-compatible model endpoint that runs outside
+                 this project (for example the model-proxy project: http://model-proxy:8317/v1)
+                 and copies the client key it issued into the state directory. The reviewer
+                 joins the endpoint's Docker network (default model-proxy). Plain http:// is
+                 accepted only for a host on a Docker network. The key is never printed.
+  up             Build and start the reviewer, wait until ready. Needs
+                 \`pnpm factory model-endpoint\` and \`pnpm factory bridge-access\` first.
   status         Show service state and reviewer health.
   down           Stop services. Never removes volumes or credentials.
   sessions [--attempt REF]
@@ -61,7 +70,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
   verify [--restart] [--provider-failure] [--retention] [--review [--review-set all|general|spec]]
          [--evidence DIR]
                  Real acceptance: rejected credentials, authenticated Eve turn
-                 through the proxy, diagnostic evidence, hardening and secret checks.
+                 through the model endpoint, diagnostic evidence, hardening and secret checks.
                  --review: real-model general review of synthetic fixture PRs (known
                  defects found, unreadable code INCOMPLETE, fresh attempts), the resolved
                  and offered tool inventory, and denied capabilities; then Spec review
@@ -72,7 +81,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
   bridge-verify --url URL --repo OWNER/NAME --pr N --webhook-secret-file PATH
                 --producer PRINCIPAL [--channel NAME] [--board-name NAME] [--team SLUG]
                 [--wait SECONDS] [--draft-pr N] [--fork-pr N] [--disallowed-repo OWNER/NAME]
-                [--expect-supersession] [--manual [--read-only-caller LOGIN]] [--repository-access]
+                [--expect-supersession] [--repository-access]
                 [--missed-pr N --cron-secret-file PATH [--reconcile-url URL]
                  [--schedule-wait SECONDS]] [--evidence DIR]
                  Hosted acceptance of the deployed GitHub bridge: finds the task GitHub's own
@@ -80,40 +89,79 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  that older heads' tasks are superseded (--expect-supersession: after you pushed
                  a commit to the PR), sends unsigned, tampered and replayed deliveries (each
                  signed one that admits or finds a task must answer within GitHub's 10 s
-                 deadline), and claims then releases the task. --manual also checks the task a write-access
-                 \`@reviewer review\` comment on the PR admitted, its replay, an unrelated
-                 comment and a read-only caller's refused command. --missed-pr checks recovery
+                 deadline), and claims then releases the task. --missed-pr checks recovery
                  of a PR opened while the App's webhook was inactive: the five-minute schedule
                  registered on the deployment admitted it, unauthenticated runs are refused, and
-                 an on-demand run duplicates nothing. --repository-access checks, while the
-                 task is claimed, that the bridge grants the reviewer's key (from the state
-                 directory) a read-only token scoped to the task's repository that reads the
+                 an on-demand run duplicates nothing. --repository-access claims the task as
+                 the reviewer through the bridge's Board gateway with the reviewer's key (from
+                 the state directory) and checks, while it is claimed, that the bridge grants
+                 that key a read-only token scoped to the task's repository that reads the
                  pinned head, cannot write or see --disallowed-repo, and is refused after release.
                  Uses your Vercel login for Board; never prints the webhook or cron secret,
                  the reviewer access key or a granted token.
   bridge-reconcile --url URL --cron-secret-file PATH
                  Runs the deployed bridge's reconciliation now over every enabled repository's
                  open PRs (when enabling or recovering the bridge) and prints each outcome.
-  board-setup --team SLUG --producer PRINCIPAL [--channel review] [--board-name NAME]
-              (--token-file PATH | --vercel-login)
-                 Points the reviewer's Board worker at the review channel and the trusted
-                 bridge producer, and stores its Board credential in the state directory
-                 (checked against Board first; never printed). --vercel-login copies your
-                 Vercel CLI login: your whole account in the reviewer, so prefer a dedicated
-                 team-scoped token. Run \`pnpm factory up\` afterwards.
+  board-setup --producer PRINCIPAL [--channel review]
+                 Points the reviewer's Board worker at the review channel and the bridge
+                 producer actor it trusts (<PRINCIPAL>+github-bridge, PRINCIPAL being the
+                 bridge's production principal). Non-secret settings only: the reviewer
+                 reaches Board through the bridge's Board gateway with its reviewer access
+                 key, so an old reviewer Board token in the state directory is deleted.
+                 Run \`pnpm factory up\` afterwards.
   bridge-access --url https://<bridge production domain> [--rotate]
-                 Points the reviewer at the bridge's repository-access route and generates
-                 its reviewer access key in the state directory once (--rotate replaces it).
+                 Points the reviewer at the deployed bridge: its repository-access route and
+                 its Board gateway (/api/board-gateway), both from this one URL. Generates the
+                 reviewer access key in the state directory once (--rotate replaces it).
                  The key is never printed: store the same file as the bridge project's
                  sensitive REVIEWER_ACCESS_KEY (see README), then \`pnpm factory up\`.
-  board-verify [--producer-profile NAME] [--idle SECONDS] [--wait SECONDS] [--evidence DIR]
-                 Hosted acceptance of the reviewer's Board lifecycle with your Vercel login:
-                 zero idle inference, untrusted, mislabelled, wrong-channel and directly
-                 referenced tasks left unclaimed, and a trusted task claimed, reviewed in a
-                 fresh Eve session and completed with an accepted report. Each trusted task
-                 reviews a synthetic fixture PR the run stages in the reviewer (no bridge
-                 needed), with real analysis; --wait defaults to 600. Needs BOARD_TRUSTED_PRODUCER
-                 to be your own \`<principal>+<profile>\` actor for the run (see README).`;
+  board-verify --team SLUG [--board-name NAME] --repo OWNER/NAME
+               [--idle SECONDS] [--wait SECONDS] [--evidence DIR]
+  board-verify --fixture-repository DIR
+                 Hosted acceptance of the reviewer's Board lifecycle through the deployed
+                 bridge. The run stops the reviewer and asks you to open the acceptance PR
+                 between board-verify's fixture branches (--fixture-repository writes them for
+                 you to push once). The trusted task is the one the bridge admits for that PR.
+                 The run holds it through the gateway with the reviewer access key, stages the
+                 fixture, and starts the reviewer again. Checks zero idle inference, work by
+                 other principals and held work left alone, the completed task and its accepted
+                 report from real analysis of the staged fixture, and the Board gateway's
+                 refusals (task creation, top-level post, edit, label change, another channel).
+                 Your Vercel login observes and cancels. --wait defaults to 600.
+  publication-verify --url https://<bridge production domain> --repo OWNER/NAME --pr N
+                --producer PRINCIPAL --reviewer-actor ACTOR [--channel NAME] [--board-name NAME]
+                [--team SLUG] [--wait SECONDS] [--denied-wait SECONDS]
+                [--github-token-file PATH] [--evidence DIR]
+                [--recovery --cron-secret-file PATH [--schedule-wait SECONDS]]
+                 Hosted acceptance of review publication with your Vercel login, the deployed
+                 bridge and the running reviewer: the publication watcher registered through the
+                 bridge's Board route, the PR's current-head task completed by the reviewer and
+                 published as one COMMENT review on the reviewed commit (marker, verdict,
+                 confidence, spec coverage, inline comments only on the report's locations), a
+                 published publication record on the still-completed task, and a forged
+                 completion (made as you) and a forged wake-up publishing nothing. --github-token-file is a read-only
+                 token for a private repository; it is never printed. --recovery proves scheduled
+                 publication recovery instead: with the watcher paused on the bridge
+                 (BOARD_PUBLICATION_WATCHER=paused, redeployed), the recovery cron is registered,
+                 the route refuses runs without CRON_SECRET, a scheduled run (within
+                 --schedule-wait, default 660) publishes the missed completion, and an operator
+                 run then finds it already published.
+  journey-verify --url https://<bridge production domain> --repo OWNER/NAME
+                --webhook-secret-file PATH --producer PRINCIPAL --reviewer-actor ACTOR
+                --general-pr N [--spec-pr N] [--incomplete-pr N] [--team SLUG]
+                [--board-name NAME] [--channel NAME] [--disallowed-repo OWNER/NAME]
+                [--fork-pr N] [--repository-access]
+                [--intake-wait SECONDS] [--wait SECONDS] [--denied-wait SECONDS]
+                [--github-token-file PATH] [--evidence DIR]
+                 The complete deployed review journey on a controlled repository's seeded PRs,
+                 composing bridge-verify (with the reviewer stopped) and publication-verify (after
+                 starting it): signed intake, real Eve review, accepted completion, COMMENT review
+                 and Board publication record. It then checks each review's content (general
+                 review without a spec, blocking Standards and Spec findings, INCOMPLETE never
+                 PASS), the trace from task to GitHub review, and lists unmet prerequisites
+                 (reviewer settings, seeded PRs, companion runs without passing evidence,
+                 unsupported checks) as blockers. Exits
+                 0 only when every check passed and nothing is blocked.`;
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENV_FILE = resolve(ROOT, ".env");
@@ -131,7 +179,7 @@ function settings(): ComposeSettings {
 function modelReport(current: ComposeSettings): string {
   const running = runningReviewerModel(ctx);
   if (running === undefined) {
-    return `reviewer not running (selected local-proxy/${current.REVIEWER_MODEL})`;
+    return `reviewer not running (selected model-endpoint/${current.REVIEWER_MODEL})`;
   }
   if (running === null) {
     return "running reviewer image predates the model label; run `pnpm factory up` to rebuild";
@@ -139,8 +187,8 @@ function modelReport(current: ComposeSettings): string {
   const mismatch =
     running === current.REVIEWER_MODEL
       ? ""
-      : `; .env selects local-proxy/${current.REVIEWER_MODEL}, run \`pnpm factory up\` to rebuild`;
-  return `model local-proxy/${running}${mismatch}`;
+      : `; .env selects model-endpoint/${current.REVIEWER_MODEL}, run \`pnpm factory up\` to rebuild`;
+  return `model model-endpoint/${running}${mismatch}`;
 }
 
 /** Whether the factory's reviewer container is running; no Docker means it is not. */
@@ -161,40 +209,6 @@ function reviewerRunning(): boolean {
   } catch {
     return false;
   }
-}
-
-/** A fetch that sends `token` as a Bearer credential to Vercel's API. */
-function bearerFetch(token: string): typeof fetch {
-  return (input, init = {}) => {
-    const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : {}));
-    headers.set("authorization", `Bearer ${token}`);
-    return fetch(input, { ...init, headers });
-  };
-}
-
-/** The token of your Vercel CLI login, read from its auth file and never printed. */
-function vercelLoginToken(): string {
-  const file =
-    process.platform === "darwin"
-      ? join(homedir(), "Library/Application Support/com.vercel.cli/auth.json")
-      : join(
-          process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"),
-          "com.vercel.cli/auth.json",
-        );
-  let token: unknown;
-  try {
-    token = (JSON.parse(readFileSync(file, "utf8")) as { token?: unknown }).token;
-  } catch {
-    throw new Error(
-      `No Vercel CLI login found at ${file}; run \`vercel login\` or pass --token-file.`,
-    );
-  }
-  if (typeof token !== "string" || !token) {
-    throw new Error(
-      "The Vercel CLI login holds no token; run `vercel login` or pass --token-file.",
-    );
-  }
-  return token;
 }
 
 /** Reads an operator-held secret file without ever printing it. */
@@ -232,13 +246,59 @@ async function deployedCrons(): Promise<{ path: string; schedule: string }[] | n
   return crons;
 }
 
+/**
+ * The model endpoint's shared Docker network must exist before Compose attaches the reviewer.
+ * Creating an empty network is harmless; the endpoint's own project joins it when it starts.
+ */
+function ensureModelNetwork(current: ComposeSettings): void {
+  const network = current.MODEL_NETWORK ?? DEFAULT_MODEL_NETWORK;
+  const found = spawnSync("docker", ["network", "inspect", network], { stdio: "ignore" });
+  if (found.status === 0) return;
+  docker(ctx, ["network", "create", network]);
+  console.log(
+    `Created Docker network ${network}; start the model endpoint on it before reviewing.`,
+  );
+}
+
+/** Builds and starts the reviewer and waits until ready; answers the running model. */
+async function up(): Promise<string> {
+  const current = settings();
+  checkReviewerStartable(current);
+  checkReviewerSecretAccess(current, currentHost());
+  checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
+  ensureModelNetwork(current);
+  await composeInteractive(ctx, ["up", "-d", "--build", "--wait", "--remove-orphans"]);
+  await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, undefined).waitReady();
+  const running = runningReviewerModel(ctx);
+  if (running !== current.REVIEWER_MODEL) {
+    throw new Error(
+      `Reviewer runs ${running ? `model-endpoint/${running}` : "no labelled reviewer image"} but .env selects model-endpoint/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
+    );
+  }
+  console.log(
+    `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model model-endpoint/${running}).`,
+  );
+  return running;
+}
+
+/** The reviewer's non-secret Board and bridge settings from `.env`. */
+function reviewerSettings(): Record<string, string | undefined> {
+  const env = readComposeSettings(ENV_FILE);
+  return {
+    BOARD_REVIEW_CHANNEL: env.BOARD_REVIEW_CHANNEL,
+    BOARD_TRUSTED_PRODUCER: env.BOARD_TRUSTED_PRODUCER,
+    GITHUB_BRIDGE_URL: env.GITHUB_BRIDGE_URL,
+  };
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
-      "proxy-auth-volume": { type: "string" },
       model: { type: "string" },
+      "key-file": { type: "string" },
+      network: { type: "string" },
       port: { type: "string" },
       "state-dir": { type: "string" },
       restart: { type: "boolean", default: false },
@@ -264,18 +324,24 @@ async function main(argv: string[]): Promise<number> {
       "fork-pr": { type: "string" },
       "disallowed-repo": { type: "string" },
       "expect-supersession": { type: "boolean", default: false },
-      manual: { type: "boolean", default: false },
-      "read-only-caller": { type: "string" },
       "missed-pr": { type: "string" },
       "cron-secret-file": { type: "string" },
       "reconcile-url": { type: "string" },
       "schedule-wait": { type: "string" },
       "token-file": { type: "string" },
       "vercel-login": { type: "boolean", default: false },
-      "producer-profile": { type: "string" },
+      "fixture-repository": { type: "string" },
       idle: { type: "string" },
       rotate: { type: "boolean", default: false },
       "repository-access": { type: "boolean", default: false },
+      "reviewer-actor": { type: "string" },
+      "denied-wait": { type: "string" },
+      "github-token-file": { type: "string" },
+      recovery: { type: "boolean", default: false },
+      "general-pr": { type: "string" },
+      "spec-pr": { type: "string" },
+      "incomplete-pr": { type: "string" },
+      "intake-wait": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -293,77 +359,49 @@ async function main(argv: string[]): Promise<number> {
           values["state-dir"] ?? previous.FACTORY_STATE_DIR ?? resolve(ROOT, ".state"),
         ),
         envFile: ENV_FILE,
-        ...(values["proxy-auth-volume"] ? { proxyAuthVolume: values["proxy-auth-volume"] } : {}),
         ...(values.model ? { reviewerModel: values.model } : {}),
         ...(values.port ? { reviewerPort: values.port } : {}),
         ...(values["retention-days"] ? { retentionDays: values["retention-days"] } : {}),
       });
       checkReviewerSecretAccess(result.settings, currentHost());
       checkReviewerVolumeOwnership(ctx, result.settings.REVIEWER_UID, result.settings.REVIEWER_GID);
-      const volume = result.settings.PROXY_AUTH_VOLUME;
-      const reused = volumeExists(volume);
-      if (!reused) docker(ctx, ["volume", "create", volume]);
       console.log(
         `${result.created ? "Created" : "Kept existing"} credentials in ${result.stateDir} (values not shown).`,
-      );
-      console.log(
-        `Proxy auth volume: ${volume} (${reused ? "existing, reused" : "created, empty"}).`,
       );
       console.log(
         `Settings written to ${result.envFile} (local diagnostic retention ${result.settings.DIAGNOSTIC_RETENTION_DAYS} days).`,
       );
       console.log(
-        reused
+        result.settings.MODEL_ENDPOINT_URL
           ? "Next: `pnpm factory up`, then `pnpm factory verify`."
-          : "Next: `pnpm factory login codex` in your terminal, then `pnpm factory up`.",
+          : "Next: `pnpm factory model-endpoint --url <endpoint URL> --key-file <client key file>`.",
       );
       return 0;
     }
-    case "login": {
-      if (argument !== "codex") throw new Error("Only `login codex` (device login) is supported.");
-      if (!process.stdin.isTTY)
-        throw new Error("Run login directly in your terminal; it needs a TTY.");
-      settings();
-      await composeInteractive(ctx, ["up", "-d", "proxy"]);
-      console.log("Open the printed URL and enter the code. Credentials stay in the proxy volume.");
-      await composeInteractive(ctx, [
-        "exec",
-        "proxy",
-        "/CLIProxyAPI/CLIProxyAPI",
-        "-no-browser",
-        "--codex-device-login",
-      ]);
-      console.log(
-        "Login finished. Login alone does not prove inference: run `pnpm factory verify`.",
-      );
-      return 0;
-    }
-    case "up": {
+    case "model-endpoint": {
+      const url = values.url;
+      const keyFile = values["key-file"];
+      if (!url || !keyFile) {
+        throw new Error("model-endpoint needs --url and --key-file; see `pnpm factory --help`.");
+      }
+      const result = configureModelEndpoint({
+        envFile: ENV_FILE,
+        url,
+        keyFile: resolve(keyFile),
+        ...(values.network ? { network: values.network } : {}),
+      });
       const current = settings();
-      if (
-        ![BOARD_TOKEN_FILE, BRIDGE_KEY_FILE].every((file) =>
-          existsSync(join(current.FACTORY_STATE_DIR, file)),
-        )
-      ) {
-        throw new Error(
-          "The state directory predates the reviewer's Board credential or bridge access key: run `pnpm factory bootstrap` (keeps existing credentials), then `pnpm factory up`.",
-        );
-      }
       checkReviewerSecretAccess(current, currentHost());
-      checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
-      await composeInteractive(ctx, ["up", "-d", "--build", "--wait"]);
-      await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, undefined).waitReady();
-      const running = runningReviewerModel(ctx);
-      if (running !== current.REVIEWER_MODEL) {
-        throw new Error(
-          `Reviewer runs ${running ? `local-proxy/${running}` : "no labelled reviewer image"} but .env selects local-proxy/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
-        );
-      }
+      console.log(`Model endpoint: ${result.url} on Docker network ${result.network}.`);
       console.log(
-        `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model local-proxy/${running}).`,
+        `Client key copied to ${join(current.FACTORY_STATE_DIR, MODEL_KEY_FILE)} (value not shown).`,
       );
+      console.log("Next: `pnpm factory up`, then `pnpm factory verify`.");
       return 0;
     }
+    case "up":
+      await up();
+      return 0;
     case "status": {
       const current = settings();
       console.log(compose(ctx, ["ps", "--all"]));
@@ -477,8 +515,6 @@ async function main(argv: string[]): Promise<number> {
           ...(values["fork-pr"] ? { forkPr: number(values["fork-pr"], "fork-pr") } : {}),
           ...(values["disallowed-repo"] ? { disallowedRepository: values["disallowed-repo"] } : {}),
           expectSupersession: values["expect-supersession"],
-          manual: values.manual,
-          ...(values["read-only-caller"] ? { readOnlyCaller: values["read-only-caller"] } : {}),
           ...(missedPr
             ? {
                 recovery: {
@@ -496,6 +532,7 @@ async function main(argv: string[]): Promise<number> {
             ? {
                 repositoryAccess: {
                   url: new URL("/api/github/repository-access", need("url")).toString(),
+                  gatewayUrl: new URL("/api/board-gateway", need("url")).toString(),
                   // The reviewer's own key, as the reviewer sends it; read here, never printed.
                   key: secretFile(
                     join(settings().FACTORY_STATE_DIR, BRIDGE_KEY_FILE),
@@ -532,41 +569,37 @@ async function main(argv: string[]): Promise<number> {
       return passed ? 0 : 1;
     }
     case "board-setup": {
-      if (!values.team || !values.producer) {
-        throw new Error("board-setup needs --team and --producer; see `pnpm factory --help`.");
+      if (values["token-file"] || values["vercel-login"]) {
+        throw new Error(
+          "board-setup no longer takes a Board credential (--token-file, --vercel-login): the reviewer reaches Board through the bridge's Board gateway with its reviewer access key (`pnpm factory bridge-access`).",
+        );
       }
-      if (!!values["token-file"] === values["vercel-login"]) {
-        throw new Error("board-setup needs exactly one of --token-file and --vercel-login.");
+      if (values.team || values["board-name"]) {
+        throw new Error(
+          "board-setup no longer takes --team or --board-name: the bridge's Board gateway fixes the board the reviewer works on.",
+        );
       }
-      const token = values["token-file"]
-        ? secretFile(values["token-file"], "Board credential")
-        : vercelLoginToken();
-      const reviewer = board({
-        team: values.team,
-        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
-        fetch: bearerFetch(token),
-      }).as("reviewer");
-      const me = await reviewer.me();
-      configureBoard({
+      if (!values.producer) {
+        throw new Error("board-setup needs --producer; see `pnpm factory --help`.");
+      }
+      const channel = values.channel ?? "review";
+      const { trustedProducer, removedBoardToken } = configureBoard({
         envFile: ENV_FILE,
-        team: values.team,
-        channel: values.channel ?? "review",
+        channel,
         producer: values.producer,
-        token,
-        ...(values["board-name"] ? { boardName: values["board-name"] } : {}),
       });
+      if (removedBoardToken) {
+        console.log("Deleted the old reviewer Board token from the state directory.");
+      }
       console.log(
-        `Board credential accepted: the reviewer writes as ${me.actor} (value not shown).`,
-      );
-      console.log(
-        `Review channel ${values.channel ?? "review"}; trusted producer ${values.producer}. Next: \`pnpm factory up\`.`,
+        `Review channel ${channel}; the reviewer trusts tasks by ${trustedProducer} only. Next: \`pnpm factory up\`.`,
       );
       return 0;
     }
     case "bridge-access": {
       if (!values.url) throw new Error("bridge-access needs --url; see `pnpm factory --help`.");
       const current = settings();
-      const { url, generated } = configureBridgeAccess({
+      const { url, gatewayUrl, generated, reviewerActor } = configureBridgeAccess({
         envFile: ENV_FILE,
         url: values.url,
         rotate: values.rotate,
@@ -574,23 +607,230 @@ async function main(argv: string[]): Promise<number> {
       const keyPath = join(current.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
       console.log(`Reviewer repository access: ${url}`);
       console.log(
+        `Reviewer Board gateway: ${gatewayUrl}; the reviewer writes on Board as ${reviewerActor ?? "<bridge principal>+reviewer"}.`,
+      );
+      console.log(
         generated
           ? `Generated a new reviewer access key in ${keyPath} (value not shown). Store it as the bridge project's sensitive production variable, then redeploy the bridge:\n  vercel env add REVIEWER_ACCESS_KEY production --sensitive < ${keyPath}   (from apps/github)`
           : `Kept the existing reviewer access key in ${keyPath}; the bridge's REVIEWER_ACCESS_KEY stays valid.`,
       );
-      console.log("Next: `pnpm factory up`.");
+      console.log(
+        current.BOARD_TRUSTED_PRODUCER
+          ? "Next: `pnpm factory up`."
+          : "Next: `pnpm factory board-setup --producer <bridge principal>`, then `pnpm factory up`.",
+      );
       return 0;
     }
     case "board-verify": {
+      if (values["fixture-repository"]) {
+        const target = resolve(values["fixture-repository"]);
+        const fixture = boardVerifyRepository();
+        try {
+          fixture.writeTo(target);
+        } finally {
+          fixture.dispose();
+        }
+        console.log(
+          `Wrote board-verify's fixture to ${target}. Push its branches to the enabled acceptance repository and run board-verify, which asks you to open the PR:\n  git -C ${target} push <repository URL> ${BOARD_VERIFY_BRANCHES.base} ${BOARD_VERIFY_BRANCHES.head}`,
+        );
+        return 0;
+      }
+      const need = (name: "repo" | "team") => {
+        const value = values[name];
+        if (!value) throw new Error(`board-verify needs --${name}; see \`pnpm factory --help\`.`);
+        return value;
+      };
       const current = settings();
-      return (await boardAcceptance(ctx, current, {
-        producerProfile: values["producer-profile"],
-        idleSeconds: values.idle ? Number(values.idle) : 90,
-        waitSeconds: values.wait ? Number(values.wait) : 600,
-        ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
-      }))
+      const channel = current.BOARD_REVIEW_CHANNEL;
+      const trustedProducer = current.BOARD_TRUSTED_PRODUCER;
+      const bridgeUrl = current.GITHUB_BRIDGE_URL;
+      if (!channel || !trustedProducer || !bridgeUrl) {
+        throw new Error(
+          "The reviewer is not set up for Board; run `pnpm factory bridge-access` and `pnpm factory board-setup` first.",
+        );
+      }
+      const stateFile = (file: string) => join(current.FACTORY_STATE_DIR, file);
+      const reviewerKey = secretFile(
+        stateFile(BRIDGE_KEY_FILE),
+        "reviewer access key (run `pnpm factory bridge-access`)",
+      );
+      const secrets: Record<string, string> = { "reviewer access key": reviewerKey };
+      for (const [label, file] of [
+        ["model endpoint key", MODEL_KEY_FILE],
+        ["reviewer operator key", SECRET_FILES.reviewerEveKey],
+      ] as const) {
+        const value = readFileSync(stateFile(file), "utf8").trim();
+        if (value) secrets[label] = value;
+      }
+      const operator = board({
+        team: need("team"),
+        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
+      }).as(null);
+      return (await boardAcceptance(
+        {
+          bridgeUrl,
+          reviewerKey,
+          channel,
+          trustedProducer,
+          repository: need("repo"),
+          idleSeconds: values.idle ? Number(values.idle) : 90,
+          waitSeconds: values.wait ? Number(values.wait) : 600,
+          ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+        },
+        { operator, reviewer: dockerReviewer(ctx), secrets },
+      ))
         ? 0
         : 1;
+    }
+    case "publication-verify": {
+      const need = (name: "url" | "repo" | "pr" | "producer" | "reviewer-actor") => {
+        const value = values[name];
+        if (!value) {
+          throw new Error(`publication-verify needs --${name}; see \`pnpm factory --help\`.`);
+        }
+        return value;
+      };
+      const number = (value: string, flag: string): number => {
+        if (!/^[1-9]\d*$/.test(value)) throw new Error(`--${flag} must be a positive number.`);
+        return Number(value);
+      };
+      if (values.recovery && !values["cron-secret-file"]) {
+        throw new Error("--recovery needs --cron-secret-file with your copy of CRON_SECRET.");
+      }
+      const team = board({
+        ...(values.team ? { team: values.team } : {}),
+        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
+      });
+      return (await publicationAcceptance(
+        {
+          url: need("url"),
+          repository: need("repo"),
+          pr: number(need("pr"), "pr"),
+          channel: values.channel ?? "review",
+          producer: need("producer"),
+          reviewerActor: need("reviewer-actor"),
+          waitSeconds: values.wait ? number(values.wait, "wait") : 900,
+          deniedWaitSeconds: values["denied-wait"]
+            ? number(values["denied-wait"], "denied-wait")
+            : 60,
+          ...(values["github-token-file"]
+            ? { githubToken: secretFile(values["github-token-file"], "GitHub read token") }
+            : {}),
+          ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+          ...(values.recovery
+            ? {
+                recovery: {
+                  cronSecret: secretFile(values["cron-secret-file"] ?? "", "cron secret"),
+                  scheduleWaitSeconds: values["schedule-wait"]
+                    ? number(values["schedule-wait"], "schedule-wait")
+                    : 660,
+                },
+              }
+            : {}),
+        },
+        { board: team, deployedCrons },
+      ))
+        ? 0
+        : 1;
+    }
+    case "journey-verify": {
+      const need = (
+        name: "url" | "repo" | "webhook-secret-file" | "producer" | "reviewer-actor" | "general-pr",
+      ) => {
+        const value = values[name];
+        if (!value) throw new Error(`journey-verify needs --${name}; see \`pnpm factory --help\`.`);
+        return value;
+      };
+      const number = (value: string, flag: string): number => {
+        if (!/^[1-9]\d*$/.test(value)) throw new Error(`--${flag} must be a positive number.`);
+        return Number(value);
+      };
+      const optional = (flag: "spec-pr" | "incomplete-pr" | "fork-pr") => {
+        const value = values[flag];
+        return value ? number(value, flag) : undefined;
+      };
+      const team = board({
+        ...(values.team ? { team: values.team } : {}),
+        ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
+      });
+      const [specPr, incompletePr, forkPr] = [
+        optional("spec-pr"),
+        optional("incomplete-pr"),
+        optional("fork-pr"),
+      ];
+      const outcome = await journeyAcceptance(
+        {
+          kind: "deployed",
+          url: need("url"),
+          repository: need("repo"),
+          webhookSecret: secretFile(need("webhook-secret-file"), "webhook secret"),
+          producer: need("producer"),
+          reviewerActor: need("reviewer-actor"),
+          channel: values.channel ?? "review",
+          ...(values.team ? { team: values.team } : {}),
+          ...(values["board-name"] ? { boardName: values["board-name"] } : {}),
+          generalPr: number(need("general-pr"), "general-pr"),
+          ...(specPr ? { specPr } : {}),
+          ...(incompletePr ? { incompletePr } : {}),
+          ...(forkPr ? { forkPr } : {}),
+          ...(values["disallowed-repo"] ? { disallowedRepository: values["disallowed-repo"] } : {}),
+          ...(values["repository-access"]
+            ? {
+                repositoryAccess: {
+                  url: new URL("/api/github/repository-access", need("url")).toString(),
+                  gatewayUrl: new URL("/api/board-gateway", need("url")).toString(),
+                  // The reviewer's own key, as the reviewer sends it; read here, never printed.
+                  key: secretFile(
+                    join(settings().FACTORY_STATE_DIR, BRIDGE_KEY_FILE),
+                    "reviewer access key (run `pnpm factory bridge-access`)",
+                  ),
+                },
+              }
+            : {}),
+          intakeWaitSeconds: values["intake-wait"]
+            ? number(values["intake-wait"], "intake-wait")
+            : 120,
+          waitSeconds: values.wait ? number(values.wait, "wait") : 1800,
+          deniedWaitSeconds: values["denied-wait"]
+            ? number(values["denied-wait"], "denied-wait")
+            : 60,
+          ...(values["github-token-file"]
+            ? { githubToken: secretFile(values["github-token-file"], "GitHub read token") }
+            : {}),
+          ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
+        },
+        {
+          board: team,
+          reviewerRunning,
+          startReviewer: up,
+          reviewerSettings,
+          composeServices: () => {
+            try {
+              return compose(ctx, ["config", "--services"]).split("\n").filter(Boolean);
+            } catch {
+              return null;
+            }
+          },
+          sessionsForAttempt: (attempt) => {
+            try {
+              return listSessions(ctx)
+                .filter((session) => session.attempt === attempt)
+                .map((session) => session.sessionId);
+            } catch {
+              return null;
+            }
+          },
+          readEvidence: (path) => {
+            try {
+              return JSON.parse(readFileSync(resolve(ROOT, path), "utf8"));
+            } catch {
+              return null;
+            }
+          },
+          deployedCrons,
+        },
+      );
+      return outcome === "PASS" ? 0 : 1;
     }
     default:
       console.error(USAGE);

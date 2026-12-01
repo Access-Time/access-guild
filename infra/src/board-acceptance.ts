@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   formatReviewTaskText,
-  REVIEW_REQUEST_SCHEMA,
+  parseReviewTaskText,
   type ReviewRequest,
 } from "@access-guild/contracts";
 import {
@@ -12,24 +12,98 @@ import {
   type ReviewReport,
   type ReviewResult,
 } from "@access-guild/contracts/review-report";
-import { type Board, board, type MessageView } from "@vercel/board";
-import { type OwnershipEvidence, ownershipAcceptance } from "./board-ownership.ts";
-import { wholeThread } from "./board-records.ts";
-import { type RecoveryEvidence, recoveryAcceptance } from "./board-recovery.ts";
+import { type Board, BoardError, type MessageView } from "@vercel/board";
+import {
+  type GatewayClaim,
+  type ReviewerGateway,
+  reviewerGateway,
+} from "./board-gateway-client.ts";
+import { wholeThread } from "./board-thread.ts";
 import { compose, type DockerContext, execInReviewer, runningReviewerContainer } from "./docker.ts";
-import { listSessions, type SessionReference, showSessions } from "./evidence.ts";
-import { type BoardVerifyRepository, boardVerifyRepository } from "./review-acceptance.ts";
+import {
+  listSessions,
+  type SessionEvidence,
+  type SessionReference,
+  showSessions,
+} from "./evidence.ts";
+import {
+  BOARD_VERIFY_BRANCHES,
+  type BoardVerifyRepository,
+  boardVerifyRepository,
+} from "./review-acceptance.ts";
 import { scanForSecrets } from "./secret-scan.ts";
-import { BOARD_TOKEN_FILE, type ComposeSettings, SECRET_FILES } from "./state.ts";
 
 export interface BoardAcceptanceOptions {
-  /** Profile for the misleading-name case; defaults to the bridge's `github-bridge`. */
-  producerProfile?: string | undefined;
-  /** Seconds the reviewer must stay idle with only untrusted work (covers a periodic scan). */
+  /** The deployed bridge's origin (`GITHUB_BRIDGE_URL`): its Board gateway. */
+  bridgeUrl: string;
+  /** The reviewer access key: the reviewer's own, to act as the reviewer through the gateway. */
+  reviewerKey: string;
+  channel: string;
+  /** The bridge producer actor the reviewer trusts (`BOARD_TRUSTED_PRODUCER`). */
+  trustedProducer: string;
+  /** Enabled acceptance repository, where the operator opens the PR between the fixture's branches. */
+  repository: string;
+  /** Seconds the reviewer must stay idle with only untrusted work on Board. */
   idleSeconds: number;
-  /** Seconds to wait for the trusted task's completion. */
+  /** Seconds to wait for the acceptance PR's task, and for its completion. */
   waitSeconds: number;
-  evidenceDir?: string;
+  evidenceDir?: string | undefined;
+}
+
+/** The reviewer as an acceptance run observes and controls it: the container, or a rehearsal. */
+export interface BoardVerifyReviewer {
+  running(): boolean;
+  /** Everything the reviewer logged, across restarts. */
+  logs(): string;
+  sessions(): SessionReference[];
+  sessionEvidence(sessionId: string): SessionEvidence[];
+  /** Stages fixtures in the reviewer's workspace, keyed by the bridge's request id. */
+  stage(fixtures: StagedFixture[]): void | Promise<void>;
+  clearFixtures(): void | Promise<void>;
+  /** A graceful stop, as `docker compose stop` does. */
+  stop(): void | Promise<void>;
+  /** Starts the stopped or killed reviewer again on the same workspace and evidence. */
+  start(): void | Promise<void>;
+}
+
+/** How long a run waits for things; the hosted defaults suit Vercel's board and a real model. */
+export interface BoardVerifyTiming {
+  /** Between reads of Board while waiting for the reviewer. */
+  pollMs: number;
+  /** Between renewals of the claim the run holds while the reviewer must leave the task alone. */
+  holdMs: number;
+  /** Leases the run asks for, shortest first (Board may refuse the shorter ones). */
+  shortLeases: number[];
+  /** Clock skew allowed between Board and this host. */
+  skewMs: number;
+  /** How long a started reviewer may take to reach Board. */
+  startMs: number;
+  /** How long a stopped reviewer's last claim-and-wait may still hold at the gateway. */
+  claimWaitMs: number;
+}
+
+const HOSTED_TIMING: BoardVerifyTiming = {
+  pollMs: 3_000,
+  holdMs: 10_000,
+  shortLeases: [30, 60],
+  skewMs: 15_000,
+  startMs: 180_000,
+  claimWaitMs: 30_000,
+};
+
+export interface BoardAcceptanceDependencies {
+  /** Your Vercel login on the team board: observes, and cancels as a person would. */
+  operator: Board;
+  /**
+   * Asks the operator to open the acceptance PR now, while the reviewer is stopped. The hosted run
+   * prints the instruction; a rehearsal opens the PR itself.
+   */
+  openPullRequest?: (instruction: string) => void | Promise<void>;
+  reviewer: BoardVerifyReviewer;
+  /** Values that must never appear in what the run reads or writes, by label. */
+  secrets: Record<string, string>;
+  fetch?: typeof fetch;
+  timing?: Partial<BoardVerifyTiming>;
 }
 
 interface Check {
@@ -38,22 +112,8 @@ interface Check {
   detail?: unknown;
 }
 
-/** Hosted Board leases are capped at five minutes; allow clock skew between Board and host. */
-const LEASE_CAP_MS = 5 * 60_000 + 15_000;
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const hex = (bytes: number) => randomBytes(bytes).toString("hex");
-
-const FIXTURES_MODULE = "/app/agents/reviewer/src/acceptance-review.ts";
-
-/** Whether the reviewer logged stopping an attempt of `task` because its claim was lost. */
-const stoppedByClaimLoss = (logs: string, task: string) =>
-  logs
-    .split("\n")
-    .some((line) => line.includes(`task ${task} `) && line.includes("stopped (claim lost"));
-
-/** A `board-verify` fixture as the reviewer stages it (`acceptance-fixtures.ts`). */
-interface StagedFixture {
+/** A fixture as the reviewer stages it (`agents/reviewer/src/acceptance-fixtures.ts`). */
+export interface StagedFixture {
   requestId: string;
   bundle: string;
   repository: { id: number; fullName: string };
@@ -61,80 +121,80 @@ interface StagedFixture {
 }
 
 /**
- * Review requests for `board-verify`'s tasks: each a PR of the run's fixture repository with its
- * own number, and the fixture the reviewer must have staged to review it. The bridge grants
- * repository access only to tasks it admitted, so the run stages each trusted task's fixture in
- * the reviewer, which reads that one `board-verify:` request from it with its real analysis.
+ * The fixture serving the bridge's `request`, keyed by its request id, or null when the PR is
+ * not at the fixture's commits (the reviewer would never serve it from the fixture).
  */
-export function boardVerifyRequests(run: string, repo: BoardVerifyRepository) {
-  const url = `https://github.com/${repo.repository.fullName}`;
-  return (label: string, number: number): { request: ReviewRequest; staged: StagedFixture } => {
-    const requestId = `board-verify:${run}:${label}`;
-    const request: ReviewRequest = {
-      schema: REVIEW_REQUEST_SCHEMA,
-      requestId,
-      trigger: { kind: "automatic" },
-      source: {
-        kind: "github-webhook",
-        event: "pull_request",
-        action: "opened",
-        deliveryId: `board-verify-${run}-${label}`,
-        installationId: 1,
-        receivedAt: new Date().toISOString(),
-      },
-      repository: { ...repo.repository, url },
-      pullRequest: {
-        number,
-        url: `${url}/pull/${number}`,
-        head: { sha: repo.headSha, ref: `acceptance/${label}`, repositoryFullName: null },
-        base: { sha: repo.baseSha, ref: "main" },
-        fromFork: false,
-        checkoutRef: `refs/pull/${number}/head`,
-      },
-      requirements: [],
-    };
-    return {
-      request,
-      staged: {
-        requestId,
-        bundle: repo.bundle(number),
-        repository: repo.repository,
-        pullRequest: { number, baseRef: "main", baseSha: repo.baseSha, headSha: repo.headSha },
-      },
-    };
+export function stagedFixtureFor(
+  request: ReviewRequest,
+  repo: BoardVerifyRepository,
+): StagedFixture | null {
+  const { repository, pullRequest } = request;
+  if (pullRequest.base.sha !== repo.baseSha || pullRequest.head.sha !== repo.headSha) return null;
+  return {
+    requestId: request.requestId,
+    bundle: repo.bundle(pullRequest.number, pullRequest.base.ref),
+    repository: { id: repository.id, fullName: repository.fullName },
+    pullRequest: {
+      number: pullRequest.number,
+      baseRef: pullRequest.base.ref,
+      baseSha: pullRequest.base.sha,
+      headSha: pullRequest.head.sha,
+    },
   };
 }
 
-async function admit(producer: Board, channel: string, request: ReviewRequest) {
-  const { task } = await producer.tasks.create(channel, {
-    text: formatReviewTaskText(request),
-    labels: {
-      kind: "review",
-      repository: request.repository.fullName,
-      pr: String(request.pullRequest.number),
-      head: request.pullRequest.head.sha,
-      trigger: request.trigger.kind,
-      acceptance: "board-verify",
-    },
-    id: request.requestId,
-    noSync: true,
-  });
-  return task;
+/** Hosted Board leases are capped at five minutes; allow clock skew between Board and host. */
+const LEASE_CAP_MS = 5 * 60_000 + 15_000;
+
+/** Claims a task as the reviewer's own actor with the shortest lease the board grants. */
+async function claimShort(
+  gateway: ReviewerGateway,
+  id: string,
+  leases: number[],
+): Promise<GatewayClaim> {
+  let last: unknown;
+  for (const lease of leases) {
+    try {
+      return await gateway.claim(id, { lease });
+    } catch (error) {
+      last = error;
+      if (!(error instanceof BoardError && error.status === 400)) throw error;
+    }
+  }
+  throw last;
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const hex = (bytes: number) => randomBytes(bytes).toString("hex");
+
+/** Whether the reviewer logged stopping an attempt of `task` because its claim was lost. */
+const stoppedByClaimLoss = (logs: string, task: string) =>
+  logs
+    .split("\n")
+    .some((line) => line.includes(`task ${task} `) && line.includes("stopped (claim lost"));
+
+const identities = (logs: string) => [
+  ...logs.matchAll(/\[board-worker\] Board identity (\S+) through the Board gateway;/g),
+];
+
 /**
- * Hosted acceptance of the reviewer's Board lifecycle, with your Vercel login as producer and
- * observer. The deployed bridge's principal cannot be borrowed, so the trusted producer for the
- * run is a profile of your own principal (`BOARD_TRUSTED_PRODUCER=<principal>+<profile>`): the
- * run proves the reviewer's claim, report and completion semantics on Vercel's board, and that
- * it refuses tasks by other actors, outside the channel and referenced directly through the event
- * feed. Cross-principal trust (bridge project versus anyone else) needs the deployed bridge.
+ * Hosted acceptance of the reviewer's Board lifecycle through the deployed bridge. The trusted task
+ * is the one the bridge admits when the operator opens the acceptance PR, so it carries the bridge
+ * producer actor the reviewer trusts. The run stops the reviewer before the PR is opened, then
+ * holds the task as the reviewer's own actor through the Board gateway while it stages the fixture
+ * and offers the restarted reviewer only untrusted work. Released, the task is reviewed from the
+ * fixture staged under the bridge's request id. The run acts as the reviewer only through the
+ * gateway, with the reviewer access key, also to prove the gateway's refusals. Your Vercel login
+ * observes, and cancels tasks as a person would.
  */
 export async function boardAcceptance(
-  ctx: DockerContext,
-  settings: ComposeSettings,
   options: BoardAcceptanceOptions,
+  deps: BoardAcceptanceDependencies,
 ): Promise<boolean> {
+  const timing = { ...HOSTED_TIMING, ...deps.timing };
+  const doFetch = deps.fetch ?? fetch;
+  const { operator, reviewer, secrets } = deps;
+  const { channel } = options;
   const checks: Check[] = [];
   const record = (name: string, pass: boolean, detail?: unknown) => {
     checks.push({
@@ -147,103 +207,175 @@ export async function boardAcceptance(
     );
     return pass;
   };
-  const {
-    BOARD_TEAM: team,
-    BOARD_REVIEW_CHANNEL: channel,
-    BOARD_TRUSTED_PRODUCER: trusted,
-  } = settings;
-  if (!team || !channel || !trusted) {
-    throw new Error("The reviewer has no Board settings; run `pnpm factory board-setup` first.");
-  }
-  if (runningReviewerContainer(ctx) === "") {
+  const origin = new URL(options.bridgeUrl).origin;
+  const gateway: ReviewerGateway = reviewerGateway(
+    `${origin}/api/board-gateway`,
+    options.reviewerKey,
+    doFetch,
+  );
+  if (!reviewer.running()) {
     throw new Error("The reviewer is not running; run `pnpm factory up` first.");
   }
-  const operator = board({
-    team,
-    ...(settings.BOARD_NAME ? { name: settings.BOARD_NAME, ensure: false } : {}),
-  }).as(null);
-  const me = await operator.me();
-  const [trustedPrincipal, trustedProfile] = trusted.split("+");
-  if (trustedPrincipal !== me.principal || !trustedProfile) {
-    throw new Error(
-      `board-verify produces the trusted task itself, so BOARD_TRUSTED_PRODUCER must be a profile of your principal for the run, such as ${me.principal}+acceptance-bridge (now ${trusted}). Rerun board-setup with that --producer, then restore the bridge principal afterwards.`,
-    );
-  }
-  const producer = operator.as(trustedProfile);
-  const misleading = options.producerProfile ?? "github-bridge";
-  if (misleading.toLowerCase() === trustedProfile.toLowerCase()) {
-    throw new Error("--producer-profile must differ from the trusted producer's profile.");
-  }
-  const secrets: Record<string, string> = {};
-  for (const [label, file] of [
-    ["proxy client key", SECRET_FILES.reviewerProxyKey],
-    ["reviewer operator key", SECRET_FILES.reviewerEveKey],
-    ["Board credential", BOARD_TOKEN_FILE],
-  ] as const) {
-    const value = readFileSync(join(settings.FACTORY_STATE_DIR, file), "utf8").trim();
-    if (value) secrets[label] = value;
-  }
-  const reviewerLogs = () => compose(ctx, ["logs", "--no-color", "reviewer"]);
-  const identity = [...reviewerLogs().matchAll(/\[board-worker\] Board identity (\S+);/g)].at(
-    -1,
-  )?.[1];
-  if (
-    !record("reviewer Board worker running with an accepted credential", !!identity, { identity })
-  ) {
-    return false;
-  }
-  const reviewerActor = identity as string;
-
   const run = `${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}-${hex(3)}`;
-  const number = Number.parseInt(hex(3), 16) + 1;
   const repo = boardVerifyRepository();
-  const requests = boardVerifyRequests(run, repo);
-  const fixtures = (change: { stage: StagedFixture[] } | { clear: true }) =>
-    execInReviewer<unknown>(
-      ctx,
-      `import { boardVerifyFixtures } from "${FIXTURES_MODULE}";
-console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)})));`,
-    );
-  /** Work the reviewer must refuse: nothing is staged, it is never reviewed. */
-  const untrustedRequest = (label: string, n: number) => requests(label, n).request;
-  /** A trusted task's request, its fixture staged in the reviewer first. */
-  const trustedRequest = (label: string, n: number) => {
-    const { request, staged } = requests(label, n);
-    fixtures({ stage: [staged] });
-    return request;
-  };
-  const sessionsBefore = new Set(listSessions(ctx).map((session) => session.sessionId));
   const untrusted: { name: string; task: MessageView }[] = [];
-  const cleanup: MessageView[] = [];
-  let ownership: OwnershipEvidence | null = null;
-  let recovery: RecoveryEvidence | null = null;
+  const refusals: { name: string; status: number | null; code: string | null }[] = [];
+  let acceptance: MessageView | undefined;
+  let elsewhere: MessageView | undefined;
+  let reviewerActor = "";
+  let pr: number | null = null;
+  const startReviewer = async () => {
+    const started = identities(reviewer.logs()).length;
+    await reviewer.start();
+    for (const deadline = Date.now() + timing.startMs; Date.now() < deadline; ) {
+      if (identities(reviewer.logs()).length > started) return;
+      await sleep(Math.min(2_000, timing.pollMs));
+    }
+    throw new Error(`the started reviewer did not reach Board within ${timing.startMs / 1000}s`);
+  };
   try {
-    // Work the reviewer must refuse, all valid review requests with the bridge's labels.
-    untrusted.push({
-      name: "another actor (your principal without the trusted profile)",
-      task: await admit(operator, channel, untrustedRequest("principal", number)),
-    });
-    untrusted.push({
-      name: `misleading profile name ${misleading}`,
-      task: await admit(operator.as(misleading), channel, untrustedRequest("profile", number + 1)),
-    });
-    untrusted.push({
-      name: "trusted producer outside the review channel",
-      task: await admit(producer, `${channel}-elsewhere`, untrustedRequest("channel", number + 2)),
-    });
-    cleanup.push(...untrusted.map(({ task }) => task));
+    const identity = identities(reviewer.logs()).at(-1)?.[1];
+    let me: { actor: string } | undefined;
+    try {
+      me = await gateway.me();
+    } catch {}
+    const [bridgePrincipal] = options.trustedProducer.split("+");
+    if (
+      !record(
+        "reviewer works Board through the bridge's gateway as <bridge principal>+reviewer",
+        !!identity && identity === me?.actor && identity === `${bridgePrincipal}+reviewer`,
+        { identity, gateway: me?.actor ?? null, trustedProducer: options.trustedProducer },
+      )
+    ) {
+      return await finish();
+    }
+    reviewerActor = identity as string;
+
+    const pending = (
+      await operator.tasks.list({ channel, state: "all", label: { kind: "review" } })
+    ).tasks.filter((summary) => ["ready", "claimed"].includes(summary.message.task?.state ?? ""));
+    if (
+      !record("no other review work is waiting for the reviewer", pending.length === 0, {
+        waiting: pending.map((summary) => summary.message.id),
+        hint:
+          pending.length === 0
+            ? undefined
+            : "Let the reviewer finish them first: they would add model sessions to the run.",
+      })
+    ) {
+      return await finish();
+    }
+
+    // The reviewer stops, so the task the bridge admits for the acceptance PR waits for the run.
+    // Its last claim-and-wait ends within the gateway's cap.
+    await reviewer.stop();
+    await sleep(timing.claimWaitMs);
+    const askedAt = Date.now();
+    await (deps.openPullRequest ?? console.log)(
+      `Open the acceptance PR now, from ${BOARD_VERIFY_BRANCHES.head} into ${BOARD_VERIFY_BRANCHES.base} in ${options.repository} (close an earlier one first):\n  gh pr create --repo ${options.repository} --base ${BOARD_VERIFY_BRANCHES.base} --head ${BOARD_VERIFY_BRANCHES.head} --title "board-verify ${run}" --body "Acceptance fixture."\nWaiting up to ${options.waitSeconds}s for the bridge to admit its review task…`,
+    );
+    for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
+      acceptance = (
+        await operator.tasks.list({
+          channel,
+          state: "all",
+          label: { kind: "review", repository: options.repository },
+        })
+      ).tasks
+        .map((summary) => summary.message)
+        .find(
+          (message) =>
+            message.labels?.trigger === "automatic" &&
+            message.task?.owner === bridgePrincipal &&
+            message.task?.state === "ready" &&
+            Date.parse(message.createdAt) >= askedAt - timing.skewMs,
+        );
+      if (acceptance) break;
+      await sleep(timing.pollMs);
+    }
+    let request: ReviewRequest | undefined;
+    try {
+      request = acceptance ? parseReviewTaskText(acceptance.text) : undefined;
+    } catch {}
+    pr = request?.pullRequest.number ?? null;
+    const fixture = request ? stagedFixtureFor(request, repo) : null;
+    if (
+      !record("the bridge admitted the acceptance PR at the fixture's commits", !!fixture, {
+        repository: options.repository,
+        task: acceptance?.id ?? null,
+        pr,
+        head: request?.pullRequest.head.sha ?? null,
+        fixtureHead: repo.headSha,
+        hint: fixture
+          ? undefined
+          : "Push the fixture (`pnpm factory board-verify --fixture-repository DIR`) and open the PR from its branches after installing the App.",
+      }) ||
+      !acceptance ||
+      !request ||
+      !fixture
+    ) {
+      return await finish();
+    }
+    const created = acceptance;
+    const trusted = request;
+    record(
+      "the bridge admitted the trusted task as the bridge producer",
+      created.by.actor === options.trustedProducer,
+      { task: created.id, by: created.by.actor, requestId: trusted.requestId },
+    );
+
+    // The run holds the task as the reviewer's own actor, stages its fixture in the started
+    // reviewer, and offers it only untrusted work meanwhile.
+    const hold = await claimShort(gateway, created.id, timing.shortLeases);
+    await startReviewer();
+    await reviewer.stage([fixture]);
+    const sessionsBefore = new Set(reviewer.sessions().map((session) => session.sessionId));
+    // Work the reviewer must leave alone: valid review requests with the bridge's labels, made by
+    // another principal (your login), one of them under the bridge producer's profile name.
+    const untrustedTask = async (name: string, as: Board) => {
+      const fake = { ...trusted, requestId: `board-verify:${run}:${untrusted.length}` };
+      const { task } = await as.tasks.create(channel, {
+        text: formatReviewTaskText(fake),
+        labels: {
+          kind: "review",
+          repository: trusted.repository.fullName,
+          pr: String(trusted.pullRequest.number),
+          head: trusted.pullRequest.head.sha,
+          trigger: "automatic",
+          acceptance: "board-verify",
+        },
+        noSync: true,
+      });
+      untrusted.push({ name, task });
+    };
+    await untrustedTask("another principal (your login)", operator);
+    await untrustedTask(
+      "your login under the bridge producer's profile name",
+      operator.as("github-bridge"),
+    );
     console.log(`Waiting ${options.idleSeconds}s with only untrusted work on Board…`);
-    await sleep(options.idleSeconds * 1000);
+    for (const until = Date.now() + options.idleSeconds * 1000; Date.now() < until; ) {
+      await sleep(Math.max(0, Math.min(timing.holdMs, until - Date.now())));
+      await hold.renew(timing.shortLeases[0]);
+    }
     for (const { name, task } of untrusted) {
       const { message, replies } = await wholeThread(operator, task.id);
       const touched = replies.some((reply) => reply.by.actor === reviewerActor);
       record(
-        `reviewer leaves ${name} unclaimed and unanswered`,
+        `reviewer leaves work by ${name} unclaimed and unanswered`,
         message.task?.state === "ready" && message.task.epoch === 0 && !touched,
         { task: task.id, state: message.task?.state, epoch: message.task?.epoch, touched },
       );
     }
-    const idleSessions = listSessions(ctx).filter((s) => !sessionsBefore.has(s.sessionId));
+    const held = await wholeThread(operator, created.id);
+    record(
+      "reviewer leaves the trusted task alone while another process holds it",
+      held.message.task?.state === "claimed" &&
+        held.message.task.epoch === hold.epoch &&
+        held.replies.length === 0,
+      { task: created.id, state: held.message.task?.state, epoch: held.message.task?.epoch },
+    );
+    const idleSessions = reviewer.sessions().filter((s) => !sessionsBefore.has(s.sessionId));
     record(
       "no model sessions while idle or offered only untrusted work",
       idleSessions.length === 0,
@@ -252,23 +384,16 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
         idleSeconds: options.idleSeconds,
       },
     );
-    const logs = reviewerLogs();
-    record(
-      "untrusted tasks in the review channel were examined and denied by the reviewer",
-      untrusted.slice(0, 2).every(({ task }) => logs.includes(`task ${task.id} denied:`)),
-      { denied: untrusted.slice(0, 2).map(({ task }) => task.id) },
-    );
 
-    // A trusted task: claimed, reviewed in a fresh session and completed with an accepted report.
-    const request = trustedRequest("trusted", number + 3);
-    const created = await admit(producer, channel, request);
+    // The trusted task: claimed, reviewed in a fresh session and completed with an accepted report.
+    await hold.release();
     const admittedAt = Date.now();
-    console.log(`Trusted task ${created.id} admitted; waiting up to ${options.waitSeconds}s…`);
+    console.log(`Trusted task ${created.id} released; waiting up to ${options.waitSeconds}s…`);
     let task: MessageView | undefined;
     for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
       task = (await wholeThread(operator, created.id)).message;
       if (task.task && !["ready", "claimed"].includes(task.task.state)) break;
-      await sleep(3000);
+      await sleep(timing.pollMs);
     }
     if (
       !record("trusted task completed", task?.task?.state === "completed", {
@@ -277,8 +402,7 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
         reason: task?.task?.reason,
       })
     ) {
-      cleanup.push(created);
-      return finish();
+      return await finish();
     }
     const { replies } = await wholeThread(operator, created.id);
     let result: ReviewResult | undefined;
@@ -286,7 +410,7 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
       result = parseReviewResult(task?.task?.result ?? "");
     } catch {}
     record("completion result names an accepted report", !!result, { result: task?.task?.result });
-    if (!result) return finish();
+    if (!result) return await finish();
     const attempt = replies.find(
       (reply) => reply.by.actor === reviewerActor && reply.text.includes("```review-attempt"),
     );
@@ -297,7 +421,7 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
         !!reportReply &&
         replies.indexOf(attempt) < replies.indexOf(reportReply) &&
         attempt.text.includes(result.attemptId) &&
-        attempt.text.includes(request.pullRequest.head.sha),
+        attempt.text.includes(trusted.pullRequest.head.sha),
       { attempt: attempt?.id, report: reportReply?.id, attemptId: result.attemptId },
     );
     const leaseUntil = attempt?.text.match(/"leaseUntil": "([^"]+)"/)?.[1];
@@ -332,8 +456,8 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
         digest === result.report.sha256 &&
         report.binding.taskId === created.id &&
         report.binding.attemptId === result.attemptId &&
-        report.binding.requestId === request.requestId &&
-        report.binding.pullRequest.headSha === request.pullRequest.head.sha,
+        report.binding.requestId === trusted.requestId &&
+        report.binding.pullRequest.headSha === trusted.pullRequest.head.sha,
       {
         digestMatches: digest === result.report.sha256,
         verdict: report?.verdict,
@@ -341,18 +465,19 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
       },
     );
     record(
-      "report is the real review analysis of the staged fixture's pinned snapshot",
+      "report is the real review analysis of the fixture staged under the bridge's request id",
       report?.coverage.standards === "performed" &&
         (report.inspection?.files.includes("src/refunds.ts") ?? false) &&
         report.sessions.length > 0,
       {
+        requestId: trusted.requestId,
         coverage: report?.coverage,
         inspected: report?.inspection?.files,
         gaps: report?.inspection?.gaps,
         findings: report?.findings.map((finding) => `${finding.severity}: ${finding.title}`),
       },
     );
-    const sessions = listSessions(ctx);
+    const sessions = reviewer.sessions();
     const attemptSessions = sessions.filter((s) => s.attempt === result?.attemptId);
     const fresh = attemptSessions.every(
       (s) => !sessionsBefore.has(s.sessionId) && Date.parse(s.startedAt) >= admittedAt - 5_000,
@@ -378,7 +503,7 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
     record("no other model sessions during the run", unrelated.length === 0, {
       unrelated: unrelated.map((s) => s.sessionId),
     });
-    const logsAfter = reviewerLogs();
+    const logsAfter = reviewer.logs();
     record(
       "reviewer logs the claim, a lease renewal before storing the report and the completion, without claim loss",
       logsAfter.includes(`task ${created.id} claimed`) &&
@@ -401,97 +526,94 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
       leaked,
     });
 
-    // Claim loss while reasoning: the producer cancels a trusted task (as supersession does) as
-    // soon as its attempt starts. The stale owner must store no report and cannot complete it.
-    const lossTask = await admit(producer, channel, trustedRequest("claim-loss", number + 4));
-    let canceledDuringAttempt = false;
-    for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
-      const { message, replies: so } = await wholeThread(operator, lossTask.id);
-      if (message.task?.state === "completed") break;
-      if (so.some((reply) => reply.by.actor === reviewerActor)) {
-        await operator.tasks.cancel(lossTask.id, "board-verify: superseded while reviewing");
-        canceledDuringAttempt = true;
-        break;
-      }
-      await sleep(250);
-    }
-    let lossLogged = false;
-    for (const deadline = Date.now() + 120_000; canceledDuringAttempt && Date.now() < deadline; ) {
-      lossLogged = stoppedByClaimLoss(reviewerLogs(), lossTask.id);
-      if (lossLogged) break;
-      await sleep(2000);
-    }
-    const loss = await wholeThread(operator, lossTask.id);
-    const lossLogs = reviewerLogs();
-    record(
-      "claim lost during the attempt: the stale owner stored no report and did not complete the task",
-      canceledDuringAttempt &&
-        lossLogged &&
-        loss.message.task?.state === "canceled" &&
-        loss.message.task.result === null &&
-        !loss.replies.some((reply) => reply.attachments.length > 0) &&
-        !lossLogs.includes(`task ${lossTask.id} completed`),
-      {
-        task: lossTask.id,
-        canceledDuringAttempt,
-        hint: canceledDuringAttempt ? undefined : "the review finished before the cancel; rerun",
-        state: loss.message.task?.state,
-        reviewerLog: lossLogs
-          .split("\n")
-          .filter((line) => line.includes(lossTask.id))
-          .map((line) => line.replace(/^.*\[board-worker\] /, "")),
-      },
+    // The gateway's narrowing on the board itself: with the reviewer's own key, nothing beyond
+    // its task work in the review channel is possible.
+    const refused = async (
+      name: string,
+      method: string,
+      path: string,
+      body?: unknown,
+      /** Board's own narrowing answers 403, or 404 for what the caller may not see. */
+      statuses = [403],
+    ) => {
+      const response = await gateway.request(method, path, body);
+      const json = (await response.json().catch(() => ({}))) as { error?: { code?: string } };
+      const entry = { name, status: response.status, code: json.error?.code ?? null };
+      refusals.push(entry);
+      record(`the gateway refuses the reviewer ${name}`, statuses.includes(response.status), entry);
+    };
+    const tasksBefore = (await operator.tasks.list({ channel, state: "all" })).tasks.length;
+    await refused("creating a task", "POST", "/tasks", {
+      channel,
+      text: formatReviewTaskText({ ...trusted, requestId: `board-verify:${run}:forged` }),
+      labels: { kind: "review" },
+    });
+    await refused("starting a thread", "POST", "/messages", {
+      channel,
+      text: "board-verify: a top-level post through the gateway",
+    });
+    const task$ = `/messages/${encodeURIComponent(created.id)}`;
+    await refused("editing the bridge's task", "POST", `${task$}/edit`, {
+      text: "board-verify: edited through the gateway",
+    });
+    await refused("changing the task's labels", "POST", `${task$}/labels`, {
+      set: { kind: "triage" },
+    });
+    // A thread outside the review channel, which a person started.
+    elsewhere = await operator.post(`${channel}-elsewhere`, {
+      text: `board-verify ${run}: a thread outside the review channel; the reviewer may not see it.`,
+      noSync: true,
+    });
+    const elsewhere$ = `/messages/${encodeURIComponent(elsewhere.id)}`;
+    await refused("reading a thread in another channel", "GET", elsewhere$, undefined, [403, 404]);
+    await refused(
+      "replying in another channel",
+      "POST",
+      "/messages",
+      { re: elsewhere.id, text: "board-verify: a reply outside the review channel" },
+      [403, 404],
     );
-    // Ownership and bounds across processes: competing claims, expiry, takeover, stale owners.
-    let ordinal = 4;
-    ownership = await ownershipAcceptance({
-      operator,
-      producer,
-      channel,
-      reviewerActor,
-      request: (label) => {
-        ordinal += 1;
-        return trustedRequest(label, number + ordinal);
-      },
-      waitSeconds: options.waitSeconds,
-      record,
-      reviewerLogs,
-      sessions: () => listSessions(ctx),
+    const after = await wholeThread(operator, created.id);
+    const tasksAfter = (await operator.tasks.list({ channel, state: "all" })).tasks.length;
+    record(
+      "the refused requests changed nothing on Board",
+      after.message.text === created.text &&
+        after.message.labels?.kind === "review" &&
+        after.replies.length === replies.length &&
+        tasksAfter === tasksBefore &&
+        (await wholeThread(operator, elsewhere.id)).replies.length === 0,
+      { task: created.id, tasksBefore, tasksAfter },
+    );
+
+    return await finish({
+      task: created.id,
+      request: trusted,
+      result,
+      report,
+      replies,
+      attemptSessions,
     });
-    // Recovery of interrupted work: crashes at each step of an attempt, and a real kill/restart.
-    recovery = await recoveryAcceptance({
-      operator,
-      producer,
-      channel,
-      reviewerActor,
-      request: (label) => {
-        ordinal += 1;
-        return trustedRequest(label, number + ordinal);
-      },
-      waitSeconds: options.waitSeconds,
-      completedEarlier: [created.id],
-      record,
-      reviewerLogs,
-      sessions: () => listSessions(ctx),
-      sessionEvidence: (sessionId) => showSessions(ctx, sessionId),
-      killReviewer: () => compose(ctx, ["kill", "reviewer"]),
-      startReviewer: async () => {
-        const started = reviewerLogs().split("Board identity").length;
-        compose(ctx, ["start", "reviewer"]);
-        for (const deadline = Date.now() + 180_000; Date.now() < deadline; ) {
-          if (reviewerLogs().split("Board identity").length > started) return;
-          await sleep(2_000);
-        }
-        throw new Error("the restarted reviewer did not reach Board within 180s");
-      },
-    });
-    return finish({ task: created.id, request, result, report, replies, attemptSessions });
+  } catch (error) {
+    record("board-verify ran to the end", false, { error: (error as Error).message });
+    return await finish();
   } finally {
-    for (const task of cleanup) {
-      await operator.tasks.cancel(task.id, "board-verify acceptance task").catch(() => {});
+    for (const task of [
+      ...untrusted.map(({ task }) => task),
+      ...(acceptance ? [acceptance] : []),
+    ]) {
+      const state = (await operator.thread(task.id).catch(() => null))?.message.task?.state;
+      if (state === "ready" || state === "claimed" || state === "blocked") {
+        await operator.tasks.cancel(task.id, "board-verify acceptance task").catch(() => {});
+      }
+    }
+    if (elsewhere) await operator.delete(elsewhere.id).catch(() => {});
+    if (!reviewer.running()) {
+      await startReviewer().catch(() =>
+        console.log("The reviewer did not start again; run `pnpm factory up`."),
+      );
     }
     try {
-      fixtures({ clear: true });
+      await reviewer.clearFixtures();
     } catch {
       console.log("Staged fixtures were not cleared; the next board-verify run clears them.");
     }
@@ -506,7 +628,7 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
     replies: MessageView[];
     attemptSessions: SessionReference[];
   }): Promise<boolean> {
-    const passed = checks.every((check) => check.status === "PASS");
+    const passed = checks.length > 0 && checks.every((check) => check.status === "PASS");
     if (options.evidenceDir) {
       const files: [string, string][] = [
         [
@@ -514,14 +636,13 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
           `${JSON.stringify(
             {
               generatedAt: new Date().toISOString(),
-              board: { team, name: settings.BOARD_NAME ?? null, channel, trustedProducer: trusted },
+              bridge: new URL(options.bridgeUrl).origin,
+              board: { channel, trustedProducer: options.trustedProducer },
+              acceptancePr: { repository: options.repository, pr },
               reviewer: reviewerActor,
               run,
-              untrusted: untrusted.map(({ name, task }) => ({
-                name,
-                task: task.id,
-                channel: task.channel,
-              })),
+              untrusted: untrusted.map(({ name, task }) => ({ name, task: task.id })),
+              refusals,
               trusted: evidence
                 ? {
                     task: evidence.task,
@@ -536,8 +657,6 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
                     })),
                   }
                 : null,
-              ownership,
-              recovery,
               checks,
             },
             null,
@@ -550,7 +669,7 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
       for (const session of evidence?.attemptSessions ?? []) {
         files.push([
           `diagnostics-${session.sessionId}.json`,
-          `${JSON.stringify(showSessions(ctx, session.sessionId), null, 2)}\n`,
+          `${JSON.stringify(reviewer.sessionEvidence(session.sessionId), null, 2)}\n`,
         ]);
       }
       const leaked = await scanForSecrets(
@@ -571,4 +690,26 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
     console.log(passed ? "Overall: PASS" : "Overall: FAIL");
     return passed;
   }
+}
+
+const FIXTURES_MODULE = "/app/agents/reviewer/src/acceptance-review.ts";
+
+/** The reviewer container, as `board-verify` observes and controls it through Docker Compose. */
+export function dockerReviewer(ctx: DockerContext): BoardVerifyReviewer {
+  const fixtures = (change: { stage: StagedFixture[] } | { clear: true }) =>
+    execInReviewer<unknown>(
+      ctx,
+      `import { boardVerifyFixtures } from "${FIXTURES_MODULE}";
+console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)})));`,
+    );
+  return {
+    running: () => runningReviewerContainer(ctx) !== "",
+    logs: () => compose(ctx, ["logs", "--no-color", "reviewer"]),
+    sessions: () => listSessions(ctx),
+    sessionEvidence: (sessionId) => showSessions(ctx, sessionId),
+    stage: (staged) => void fixtures({ stage: staged }),
+    clearFixtures: () => void fixtures({ clear: true }),
+    stop: () => void compose(ctx, ["stop", "reviewer"]),
+    start: () => void compose(ctx, ["start", "reviewer"]),
+  };
 }

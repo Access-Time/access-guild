@@ -10,6 +10,7 @@ import {
 } from "./review-worker.ts";
 import {
   admitReviewTask,
+  type Fault,
   type LocalBoard,
   REVIEWER_PRINCIPAL,
   startLocalBoard,
@@ -40,7 +41,7 @@ function start(
   const worker = startReviewWorker({
     board: board.reviewer,
     channel: "review",
-    trustedProducer: board.principals.bridge,
+    trustedProducer: board.trustedProducer,
     analysis,
     log: process.env.DEBUG_WORKER ? (line) => console.log(line) : () => {},
     retryDelayMs: 0,
@@ -131,7 +132,7 @@ describe("execution that cannot finish", () => {
       recordSession(`ses_${calls.length}_${"s".repeat(40)}`);
       throw new Error(`provider answered 502: ${"upstream detail ".repeat(40)}`);
     });
-    start(analysis, { transientRetries: 29, scanIntervalMs: 100 });
+    start(analysis, { transientRetries: 29 });
     await settled(id, "failed");
 
     // Far more than a Board message holds, yet the record still parses whole.
@@ -227,7 +228,7 @@ describe("the deadline while accepting a report", () => {
     const { analysis, calls } = recordingAnalysis(board.bridge);
     const outcome = await start(analysis, {
       deadlineMs: 400,
-      scanIntervalMs: 3_600_000,
+      findWork: false,
     }).consider(id);
 
     expect(outcome.outcome).toBe("failed");
@@ -278,13 +279,13 @@ describe("bounds survive recovery", () => {
       vi.setSystemTime(Date.now() + 6 * 60_000);
       return undefined;
     });
-    const worker = start(spent.analysis, { transientRetries: 1, scanIntervalMs: 3_600_000 });
+    const worker = start(spent.analysis, { transientRetries: 1, findWork: false });
     expect((await worker.consider(id)).outcome).toBe("claim-lost");
     expect((await taskOf(id))?.state).not.toBe("failed");
 
     // The task was never failed, so its budget is still spent, not reset by the evidence: the
-    // next claim fails it without reviewing again.
-    await worker.discover();
+    // next claim, through claim-and-wait, fails it without reviewing again.
+    start(spent.analysis, { transientRetries: 1 });
     const task = await settled(id, "failed");
     expect(task?.epoch).toBe(2);
     expect(spent.calls).toHaveLength(2);
@@ -305,7 +306,7 @@ describe("bounds survive recovery", () => {
       );
       throw new Error("provider answered 502");
     });
-    const outcome = await start(analysis, { scanIntervalMs: 3_600_000 }).consider(id);
+    const outcome = await start(analysis, { findWork: false }).consider(id);
 
     expect(outcome.outcome).toBe("claim-lost");
     const ended = (await reviewerReplies(id)).filter((reply) =>
@@ -406,19 +407,22 @@ describe("failures only the operator can fix", () => {
     const first = await admitReviewTask(board.bridge);
     const { analysis, calls } = recordingAnalysis(board.bridge, async ({ recordSession }) => {
       recordSession("ses_auth");
-      throw new ReviewAnalysisError("auth", "model provider rejected the proxy's login (401)");
+      throw new ReviewAnalysisError(
+        "auth",
+        "model provider rejected the model endpoint's login (401)",
+      );
     });
     const reviewer = start(analysis);
 
     const task = await settled(first.id, "failed");
     expect(calls).toHaveLength(1);
-    expect(task?.reason).toMatch(/^auth: model provider rejected the proxy's login/);
+    expect(task?.reason).toMatch(/^auth: model provider rejected the model endpoint's login/);
     const evidence = await incompleteEvidence(first.id);
     expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "auth" });
     expect(evidence.attempts[0].sessions).toEqual(["ses_auth"]);
 
     const second = await admitReviewTask(board.bridge);
-    await reviewer.discover();
+    await reviewer.idle();
     expect(await reviewer.consider(second.id)).toMatchObject({ outcome: "skipped" });
     expect((await taskOf(second.id))?.state).toBe("ready");
     expect(calls).toHaveLength(1);
@@ -457,7 +461,7 @@ describe("failures only the operator can fix", () => {
     expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "access-refused" });
 
     const second = await admitReviewTask(board.bridge);
-    await reviewer.discover();
+    await reviewer.idle();
     await settled(second.id, "completed");
     expect(calls).toHaveLength(2);
   });
@@ -490,7 +494,7 @@ describe("questions for a person", () => {
       if (calls.length === 1) throw new ReviewAnalysisError("needs-input", "Which base branch?");
       return failingReview;
     });
-    start(analysis, { scanIntervalMs: 100 });
+    start(analysis);
     await settled(id, "blocked");
 
     await board.bridge.reply(id, { text: "Review against main.", noSync: true });
@@ -536,13 +540,16 @@ describe("a settlement whose review-settled record never landed", () => {
       .filter((body) => body !== undefined)
       .map((body) => JSON.parse(body as string));
   }
-  /** The next fail Board refuses: the process stalls past its lease right before it. */
-  function nextFailRefused(id: string) {
+  /**
+   * The next fail Board refuses: the process stalls past its lease right before it. `then`, when
+   * given, replaces this fault at that moment, before the next claim can take the lapsed task.
+   */
+  function nextFailRefused(id: string, then: Fault | null = null) {
     let refused: () => void = () => {};
     const done = new Promise<void>((resolve) => (refused = resolve));
     board.intercept(async ({ method, path, forward }) => {
       if (method !== "POST" || path !== `/tasks/${id}/fail`) return undefined;
-      board.intercept(null);
+      board.intercept(then);
       vi.setSystemTime(Date.now() + 6 * 60_000);
       const response = await forward();
       refused();
@@ -571,7 +578,7 @@ describe("a settlement whose review-settled record never landed", () => {
       return failingReview;
     });
     const outage = repliesDownAfter(id, "block");
-    start(analysis, { scanIntervalMs: 100, deadlineMs: 400, log: outage.log });
+    start(analysis, { deadlineMs: 400, log: outage.log });
     await settled(id, "blocked");
     await outage.restored;
     expect(await settledRecords(id)).toHaveLength(0);
@@ -599,7 +606,7 @@ describe("a settlement whose review-settled record never landed", () => {
       return failingReview;
     });
     const outage = repliesDownAfter(id, "fail");
-    start(analysis, { scanIntervalMs: 100, transientRetries: 0, log: outage.log });
+    start(analysis, { transientRetries: 0, log: outage.log });
     await settled(id, "failed");
     await outage.restored;
     expect(await settledRecords(id)).toHaveLength(0);
@@ -626,7 +633,7 @@ describe("a settlement whose review-settled record never landed", () => {
     });
     // Budget A: failed, its review-settled lost; a person reopens the task.
     const outage = repliesDownAfter(id, "fail");
-    start(analysis, { scanIntervalMs: 100, transientRetries: 0, log: outage.log });
+    start(analysis, { transientRetries: 0, log: outage.log });
     await settled(id, "failed");
     await outage.restored;
     // Budget B: spent, but Board refuses its fail.
@@ -659,42 +666,33 @@ describe("a settlement whose review-settled record never landed", () => {
     const { analysis, calls } = recordingAnalysis(board.bridge, async () => {
       throw new Error("provider answered 502");
     });
-    const failRefused = nextFailRefused(id);
-    const worker = start(analysis, { scanIntervalMs: 3_600_000, transientRetries: 0 });
-    await incompleteRecords(id, 1);
-    // Do not replace the fault until the pending fail request has reached Board.
-    await failRefused;
-    // The feed refuses the read from the evidence's position, and only that one, so live events
-    // still flow: nothing is reset or settled, and each claim is let go again.
-    const evidence = (await reviewerReplies(id))
-      .map((reply) => reply.text.match(/```review-incomplete\n([\s\S]*?)\n```$/)?.[1])
-      .find((body) => body !== undefined);
-    const { feedCursor } = JSON.parse(evidence as string);
-    board.intercept(({ method, path, query }) =>
-      method === "GET" && path === "/events" && query.get("after") === feedCursor
+    // From the refused fail on, the feed refuses every read on from a position: recovery's read
+    // from the evidence. Nothing is reset or settled, and each claim is let go again.
+    const failRefused = nextFailRefused(id, ({ method, path, query }) =>
+      method === "GET" && path === "/events" && query.has("after")
         ? Response.json(
             { error: { code: "invalid_request", message: "bad read" } },
             { status: 400 },
           )
         : undefined,
     );
-    await worker.discover();
+    const worker = start(analysis, { transientRetries: 0, releasedBackoffMs: 1_000 });
+    await incompleteRecords(id, 1);
+    await failRefused;
     const refused = await until(
       () => taskOf(id),
       (task) => (task?.epoch ?? 0) >= 2 && task?.state === "ready",
     );
     expect(calls).toHaveLength(1);
-    // Left alone until the next discovery: a direct reference does not claim it again at once.
+    // Left alone for a while: a direct reference does not claim it again at once.
     expect(await worker.consider(id)).toMatchObject({
       outcome: "skipped",
       reason: expect.stringMatching(/unreadable/),
     });
     expect((await taskOf(id))?.epoch).toBe(refused?.epoch);
 
-    // Once the feed answers, at the next discovery, the spent budget stands.
+    // Once the feed answers, the next claim finds the spent budget standing.
     board.intercept(null);
-    vi.setSystemTime(Date.now() + 2 * 3_600_000);
-    await worker.discover();
     await settled(id, "failed");
     expect(calls).toHaveLength(1);
   });
@@ -708,12 +706,8 @@ describe("a settlement whose review-settled record never landed", () => {
       if (calls.length === 1) throw new Error("provider answered 502");
       return failingReview;
     });
-    const failRefused = nextFailRefused(id);
-    start(analysis, { scanIntervalMs: 100, transientRetries: 0 });
-    await incompleteRecords(id, 1);
-    // Do not replace the fault until the pending fail request has reached Board.
-    await failRefused;
-    board.intercept(({ method, path }) =>
+    // From the refused fail on, the feed answers that the evidence's position is past retention.
+    const failRefused = nextFailRefused(id, ({ method, path }) =>
       method === "GET" && path === "/events"
         ? Response.json(
             { error: { code: "cursor_expired", message: "this cursor is past retention" } },
@@ -721,6 +715,9 @@ describe("a settlement whose review-settled record never landed", () => {
           )
         : undefined,
     );
+    start(analysis, { transientRetries: 0 });
+    await incompleteRecords(id, 1);
+    await failRefused;
 
     await settled(id, "completed");
     expect(calls).toHaveLength(2);

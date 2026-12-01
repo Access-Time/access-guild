@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateText } from "ai";
 import { afterEach, describe, expect, it } from "vitest";
-import { createProxyModel } from "./proxy-model.ts";
+import { createEndpointModel } from "./model-endpoint.ts";
 
 interface Seen {
   authorization: string | undefined;
@@ -61,7 +61,7 @@ async function startProxy(
 }
 
 function keyFile(value: string): string {
-  const path = join(mkdtempSync(join(tmpdir(), "reviewer-proxy-")), "proxy-key");
+  const path = join(mkdtempSync(join(tmpdir(), "reviewer-model-")), "model-key");
   writeFileSync(path, `${value}\n`);
   return path;
 }
@@ -69,7 +69,7 @@ function keyFile(value: string): string {
 describe("reviewer model route through the compatible proxy", () => {
   it("sends the configured model to the proxy with the scoped client key", async () => {
     const proxy = await startProxy("gpt-6.1-sol", "client-key-1");
-    const model = createProxyModel({
+    const model = createEndpointModel({
       baseURL: proxy.url,
       modelId: "gpt-6.1-sol",
       keyFile: keyFile("client-key-1"),
@@ -79,12 +79,12 @@ describe("reviewer model route through the compatible proxy", () => {
 
     expect(result.text).toBe("Hello world");
     expect(proxy.seen).toEqual([{ authorization: "Bearer client-key-1", model: "gpt-6.1-sol" }]);
-    expect(`${model.provider}/${model.modelId}`).toBe("local-proxy.chat/gpt-6.1-sol");
+    expect(`${model.provider}/${model.modelId}`).toBe("model-endpoint.chat/gpt-6.1-sol");
   });
 
   it("surfaces an unavailable model without trying another model", async () => {
     const proxy = await startProxy("gpt-6.1-sol", "client-key-1");
-    const model = createProxyModel({
+    const model = createEndpointModel({
       baseURL: proxy.url,
       modelId: "gpt-unavailable",
       keyFile: keyFile("client-key-1"),
@@ -98,7 +98,7 @@ describe("reviewer model route through the compatible proxy", () => {
 
   it("surfaces a rejected client key as an authorization failure", async () => {
     const proxy = await startProxy("gpt-6.1-sol", "client-key-1");
-    const model = createProxyModel({
+    const model = createEndpointModel({
       baseURL: proxy.url,
       modelId: "gpt-6.1-sol",
       keyFile: keyFile("stale-key"),
@@ -111,14 +111,14 @@ describe("reviewer model route through the compatible proxy", () => {
 
   it("refuses to call the proxy when the client key is not provisioned", async () => {
     const proxy = await startProxy("gpt-6.1-sol", "client-key-1");
-    const model = createProxyModel({
+    const model = createEndpointModel({
       baseURL: proxy.url,
       modelId: "gpt-6.1-sol",
-      keyFile: "/nonexistent/proxy-key",
+      keyFile: "/nonexistent/model-key",
     });
 
     await expect(generateText({ model, prompt: "hello", maxRetries: 0 })).rejects.toThrow(
-      /proxy client key/i,
+      /model endpoint key/i,
     );
     expect(proxy.seen).toEqual([]);
   });

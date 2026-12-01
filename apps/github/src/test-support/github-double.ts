@@ -21,20 +21,37 @@ export interface PullRequestFixture {
   baseSha: string;
   baseRef?: string;
   body?: string | null;
+  /** The PR's changed files as GitHub lists them, with their unified-diff `patch`. */
+  files?: PullRequestFile[];
 }
 
-/** GitHub's repository roles; `none` is an existing account without access. */
-export type RepositoryRole = "admin" | "maintain" | "write" | "triage" | "read" | "none";
+export interface PullRequestFile {
+  filename: string;
+  status?: "added" | "modified" | "removed" | "renamed";
+  /** Absent for binary files and diffs GitHub does not show. */
+  patch?: string;
+}
 
-/** GitHub's legacy base permission for a role: maintain reads as write, triage as read. */
-const BASE_PERMISSION: Record<RepositoryRole, string> = {
-  admin: "admin",
-  maintain: "write",
-  write: "write",
-  triage: "read",
-  read: "read",
-  none: "none",
-};
+/** A pull request review as the double keeps it: what GitHub would show on the PR. */
+export interface StoredReview {
+  id: number;
+  user: { login: string; type: "Bot" | "User" };
+  body: string;
+  event: string;
+  state: string;
+  commitId: string;
+  comments: {
+    path: string;
+    line: number;
+    side: string;
+    start_line?: number;
+    start_side?: string;
+    body: string;
+  }[];
+}
+
+/** The App's slug; reviews it creates are by `<slug>[bot]`. */
+export const APP_SLUG = "access-guild-review";
 
 export interface RecordedCall {
   method: string;
@@ -61,8 +78,6 @@ export interface GitHubDouble {
   /** Removes an installation, as uninstalling the App or revoking it does. */
   uninstall(installationId: number): void;
   addPullRequest(pr: PullRequestFixture): void;
-  /** Gives an account a role on a repository, as adding a collaborator or team does. */
-  grantRole(repositoryId: number, login: string, role: RepositoryRole): void;
   /** Every request answers this status until cleared, as during a GitHub outage. */
   outage: number | null;
   /** Every request answers GitHub's rate-limit 403 until cleared. */
@@ -80,7 +95,36 @@ export interface GitHubDouble {
   afterPullRequestRead: ((reads: number) => void | Promise<void>) | null;
   /** Tokens the double minted, so tests can prove none leaked. */
   mintedTokens: string[];
+  /** The reviews on a PR, oldest first. */
+  reviews(repository: string, number: number): StoredReview[];
+  /** A review someone else wrote, as a person posting on the PR would. */
+  addReview(repository: string, number: number, review: Omit<StoredReview, "id">): void;
+  /** Changes a PR, as a push or a close does. */
+  updatePullRequest(repository: string, number: number, change: Partial<PullRequestFixture>): void;
+  /**
+   * Runs once a review was created, before answering. Throwing here drops the answer, as a
+   * connection lost after GitHub accepted the review does.
+   */
+  afterReviewCreated: ((review: StoredReview) => void) | null;
   close(): Promise<void>;
+}
+
+/** The head-side lines each hunk of a file's patch shows, one set per hunk. */
+function commentableLines(files: PullRequestFile[], path: string): Set<number>[] {
+  const patch = files.find((file) => file.filename === path)?.patch;
+  if (!patch) return [];
+  const hunks: Set<number>[] = [];
+  let line = 0;
+  for (const text of patch.split("\n")) {
+    const header = text.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (header) {
+      line = Number(header[1]);
+      hunks.push(new Set());
+    } else if (hunks.length > 0 && !text.startsWith("-") && !text.startsWith("\\")) {
+      hunks.at(-1)?.add(line++);
+    }
+  }
+  return hunks;
 }
 
 export async function startGitHubDouble(): Promise<GitHubDouble> {
@@ -90,7 +134,6 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
   const installationPermissions = new Map<number, Record<string, "read" | "write">>();
   const pulls = new Map<string, PullRequestFixture>();
   const repositoryIds = new Map<string, number>();
-  const roles = new Map<string, RepositoryRole>();
   const tokens = new Map<
     string,
     { installationId: number; repositoryIds: Set<number>; permissions: Record<string, string> }
@@ -98,6 +141,13 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
   const calls: RecordedCall[] = [];
   const mintedTokens: string[] = [];
   let pullRequestReads = 0;
+  const reviews = new Map<string, StoredReview[]>();
+  let nextReviewId = 9000;
+  const reviewsOf = (repository: string, number: number) => {
+    const key = `${repository}#${number}`.toLowerCase();
+    if (!reviews.has(key)) reviews.set(key, []);
+    return reviews.get(key) as StoredReview[];
+  };
 
   const double: GitHubDouble = {
     url: "",
@@ -109,6 +159,16 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     rateLimited: false,
     fault: null,
     afterPullRequestRead: null,
+    afterReviewCreated: null,
+    reviews: (repository, number) => [...reviewsOf(repository, number)],
+    addReview(repository, number, review) {
+      reviewsOf(repository, number).push({ ...review, id: nextReviewId++ });
+    },
+    updatePullRequest(repository, number, change) {
+      const key = `${repository}#${number}`.toLowerCase();
+      const pr = pulls.get(key);
+      if (pr) pulls.set(key, { ...pr, ...change });
+    },
     install(installationId, repositoryIds, permissions) {
       installations.set(installationId, new Set(repositoryIds));
       installationPermissions.set(
@@ -122,9 +182,6 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     addPullRequest(pr) {
       pulls.set(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase(), pr);
       repositoryIds.set(`${pr.owner}/${pr.repo}`.toLowerCase(), pr.repositoryId);
-    },
-    grantRole(repositoryId, login, role) {
-      roles.set(`${repositoryId}:${login.toLowerCase()}`, role);
     },
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
@@ -254,6 +311,110 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       });
     }
 
+    if (req.method === "GET" && path === "/app") {
+      if (!appJwtValid(req.headers.authorization)) {
+        return send(res, 401, { message: "A JSON web token could not be decoded" });
+      }
+      return send(res, 200, { id: Number(appId), slug: APP_SLUG });
+    }
+
+    const pullPartRoute = path.match(
+      /^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/(files|reviews)(?:\/(\d+)(\/comments)?)?$/,
+    );
+    if (pullPartRoute) {
+      const [, owner = "", repo = "", number = "", part = "", reviewId, comments] = pullPartRoute;
+      const pr = pulls.get(`${owner}/${repo}#${number}`.toLowerCase());
+      const grant = tokens.get(req.headers.authorization?.replace(/^(token|Bearer) /, "") ?? "");
+      if (!grant) return send(res, 401, { message: "Bad credentials" });
+      if (!pr || !grant.repositoryIds.has(pr.repositoryId)) {
+        return send(res, 404, { message: "Not Found" });
+      }
+      if (!grant.permissions.pull_requests) {
+        return send(res, 403, { message: "Resource not accessible by integration" });
+      }
+      const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
+      const page = Number(url.searchParams.get("page") ?? 1);
+      const pageOf = <T>(items: T[]) => items.slice((page - 1) * perPage, page * perPage);
+      const stored = reviewsOf(`${owner}/${repo}`, pr.number);
+      const view = (review: StoredReview) => ({
+        id: review.id,
+        user: review.user,
+        body: review.body,
+        state: review.state,
+        commit_id: review.commitId,
+        html_url: `https://github.com/${owner}/${repo}/pull/${pr.number}#pullrequestreview-${review.id}`,
+      });
+      if (req.method === "GET" && part === "files") {
+        return send(
+          res,
+          200,
+          pageOf(pr.files ?? []).map((file) => ({ status: "modified", ...file })),
+        );
+      }
+      if (req.method === "GET" && part === "reviews" && reviewId && comments) {
+        const review = stored.find((entry) => entry.id === Number(reviewId));
+        if (!review) return send(res, 404, { message: "Not Found" });
+        return send(
+          res,
+          200,
+          review.comments.map((comment) => ({
+            path: comment.path,
+            line: comment.line,
+            start_line: comment.start_line ?? null,
+            body: comment.body,
+          })),
+        );
+      }
+      if (req.method === "GET" && part === "reviews" && reviewId) {
+        const review = stored.find((entry) => entry.id === Number(reviewId));
+        return review ? send(res, 200, view(review)) : send(res, 404, { message: "Not Found" });
+      }
+      if (req.method === "GET" && part === "reviews") {
+        return send(res, 200, pageOf(stored).map(view));
+      }
+      if (req.method === "POST" && part === "reviews" && !reviewId) {
+        if (grant.permissions.pull_requests !== "write") {
+          return send(res, 403, { message: "Resource not accessible by integration" });
+        }
+        const comments = (body?.comments ?? []) as StoredReview["comments"];
+        // GitHub places a comment only on lines of the diff, a range within one hunk.
+        for (const comment of comments) {
+          const hunks = commentableLines(pr.files ?? [], comment.path);
+          const start = comment.start_line ?? comment.line;
+          const hunk = hunks.find((lines) => lines.has(comment.line));
+          const fits =
+            comment.side === "RIGHT" &&
+            hunk !== undefined &&
+            Array.from({ length: comment.line - start + 1 }, (_, n) => start + n).every((line) =>
+              hunk.has(line),
+            );
+          if (!fits) {
+            return send(res, 422, {
+              message: "Unprocessable Entity",
+              errors: ["Pull request review thread line must be part of the diff"],
+            });
+          }
+        }
+        const review: StoredReview = {
+          id: nextReviewId++,
+          user: { login: `${APP_SLUG}[bot]`, type: "Bot" },
+          body: String(body?.body ?? ""),
+          event: String(body?.event ?? "PENDING"),
+          state: body?.event === "COMMENT" ? "COMMENTED" : String(body?.event ?? "PENDING"),
+          commitId: String(body?.commit_id ?? pr.headSha),
+          comments,
+        };
+        stored.push(review);
+        try {
+          double.afterReviewCreated?.(review);
+        } catch {
+          res.destroy();
+          return;
+        }
+        return send(res, 200, view(review));
+      }
+    }
+
     const pullRoute = path.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/);
     if (req.method === "GET" && pullRoute) {
       const [, owner = "", repo = "", number = ""] = pullRoute;
@@ -350,26 +511,6 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       }
     }
 
-    const permissionRoute = path.match(
-      /^\/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)\/permission$/,
-    );
-    if (req.method === "GET" && permissionRoute) {
-      const [, owner = "", repo = "", login = ""] = permissionRoute;
-      const repositoryId = repositoryIds.get(`${owner}/${repo}`.toLowerCase());
-      const grant = tokens.get(req.headers.authorization?.replace(/^(token|Bearer) /, "") ?? "");
-      if (!grant) return send(res, 401, { message: "Bad credentials" });
-      if (repositoryId === undefined || !grant.repositoryIds.has(repositoryId)) {
-        return send(res, 404, { message: "Not Found" });
-      }
-      const role = roles.get(`${repositoryId}:${decodeURIComponent(login).toLowerCase()}`);
-      // GitHub answers 404 for an account it does not know.
-      if (!role) return send(res, 404, { message: "Not Found" });
-      return send(res, 200, {
-        permission: BASE_PERMISSION[role],
-        role_name: role,
-        user: { login: decodeURIComponent(login), id: 1, type: "User" },
-      });
-    }
     send(res, 404, { message: "Not Found" });
   }
 

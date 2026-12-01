@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -13,7 +13,13 @@ import { join } from "node:path";
 /** Settings Compose reads from the generated `.env`. None of them are secrets. */
 export interface ComposeSettings {
   FACTORY_STATE_DIR: string;
-  PROXY_AUTH_VOLUME: string;
+  /**
+   * The OpenAI-compatible model endpoint the reviewer calls, set by `pnpm factory model-endpoint`.
+   * It runs outside this project (for example the model-proxy project).
+   */
+  MODEL_ENDPOINT_URL?: string;
+  /** The model endpoint's shared Docker network the reviewer joins; Compose defaults to model-proxy. */
+  MODEL_NETWORK?: string;
   REVIEWER_MODEL: string;
   REVIEWER_PORT: string;
   /** Local diagnostic evidence retention in days. Board and provider retention are separate. */
@@ -22,22 +28,24 @@ export interface ComposeSettings {
   REVIEWER_UID: string;
   REVIEWER_GID: string;
   /** Board review work, set by `pnpm factory board-setup`; absent leaves the Board worker off. */
-  BOARD_TEAM?: string;
-  BOARD_NAME?: string;
   BOARD_REVIEW_CHANNEL?: string;
+  /** The bridge producer actor, `<bridge principal>+github-bridge`. */
   BOARD_TRUSTED_PRODUCER?: string;
   /** Review deadline in minutes: a review task's execution budget; the reviewer defaults to 20. */
   REVIEW_DEADLINE_MINUTES?: string;
-  /** The bridge's repository-access URL, set by `pnpm factory bridge-access`. */
+  /**
+   * The bridge's repository-access URL, set by `pnpm factory bridge-access`. The reviewer derives
+   * the Board gateway (`<origin>/api/board-gateway`) from the same origin.
+   */
   GITHUB_BRIDGE_URL?: string;
 }
 
-const BOARD_SETTINGS = [
-  "BOARD_TEAM",
-  "BOARD_NAME",
-  "BOARD_REVIEW_CHANNEL",
-  "BOARD_TRUSTED_PRODUCER",
-] as const;
+const BOARD_SETTINGS = ["BOARD_REVIEW_CHANNEL", "BOARD_TRUSTED_PRODUCER"] as const;
+/**
+ * Settings older setups wrote and nothing reads now: the Board team and name (the Board gateway
+ * fixes them) and the proxy login volume (the model endpoint runs outside this project).
+ */
+const RETIRED_SETTINGS = ["BOARD_TEAM", "BOARD_NAME", "PROXY_AUTH_VOLUME"] as const;
 
 export const DEFAULT_RETENTION_DAYS = "30";
 /** The `node` user's ids in the reviewer base image. */
@@ -99,12 +107,7 @@ function reviewerIds(host: HostUser): { uid: string; gid: string } {
  */
 export function checkReviewerSecretAccess(settings: ComposeSettings, host: HostUser): void {
   if (host.platform !== "linux") return;
-  for (const file of [
-    SECRET_FILES.reviewerProxyKey,
-    SECRET_FILES.reviewerEveKey,
-    BOARD_TOKEN_FILE,
-    BRIDGE_KEY_FILE,
-  ]) {
+  for (const file of [MODEL_KEY_FILE, SECRET_FILES.reviewerEveKey, BRIDGE_KEY_FILE]) {
     const path = join(settings.FACTORY_STATE_DIR, file);
     const owner = statSync(path).uid;
     if (String(owner) !== settings.REVIEWER_UID) {
@@ -139,7 +142,6 @@ export function runningReviewerUserProblem(
 export interface BootstrapOptions {
   stateDir: string;
   envFile: string;
-  proxyAuthVolume?: string;
   reviewerModel?: string;
   reviewerPort?: string;
   retentionDays?: string;
@@ -154,31 +156,39 @@ export interface BootstrapResult {
   settings: ComposeSettings;
 }
 
-export const DEFAULT_PROXY_AUTH_VOLUME = "access-guild-factory_proxy-auth";
-export const PROXY_AUTH_DIR = "/root/.cli-proxy-api";
-
 /** Credential files relative to the state directory; Compose mounts these paths. */
 export const SECRET_FILES = {
-  proxyConfig: "proxy/config.yaml",
-  reviewerProxyKey: "reviewer/proxy-key",
   reviewerEveKey: "reviewer/eve-key",
 } as const;
 
 /**
- * The reviewer's Board credential: a token Vercel's API accepts for the team, set by
- * `pnpm factory board-setup`. Bootstrap creates it empty (Compose needs the file); empty means
- * not provisioned, and the reviewer refuses to run its Board worker with it.
+ * The client key the model endpoint issued for the reviewer. Bootstrap creates it empty;
+ * `pnpm factory model-endpoint` copies it from the file the endpoint's operator gave.
  */
-export const BOARD_TOKEN_FILE = "reviewer/board-token";
+export const MODEL_KEY_FILE = "reviewer/model-key";
+
+/** The shared Docker network of the model-proxy project, which Compose uses when none is set. */
+export const DEFAULT_MODEL_NETWORK = "model-proxy";
 
 /**
- * The reviewer access key the GitHub bridge accepts for repository access (`REVIEWER_ACCESS_KEY`
- * in the bridge's Vercel project). Bootstrap creates it empty; `pnpm factory bridge-access`
- * generates it.
+ * Where older setups stored the reviewer's Vercel token for Board. The reviewer now holds no
+ * Board credential: `board-setup` deletes this file, and `up` refuses to start while it exists.
+ */
+export const RETIRED_BOARD_TOKEN_FILE = "reviewer/board-token";
+
+/**
+ * The reviewer access key the GitHub bridge accepts for repository access and its Board gateway
+ * (`REVIEWER_ACCESS_KEY` in the bridge's Vercel project). Bootstrap creates it empty;
+ * `pnpm factory bridge-access` generates it.
  */
 export const BRIDGE_KEY_FILE = "reviewer/bridge-key";
 
 const REPOSITORY_ACCESS_PATH = "/api/github/repository-access";
+/** The bridge's Board gateway, as the reviewer derives it from the bridge origin. */
+const BOARD_GATEWAY_PATH = "/api/board-gateway";
+/** The profile the bridge's own admissions write as, and the one the gateway gives the reviewer. */
+const BRIDGE_PRODUCER_PROFILE = "github-bridge";
+const REVIEWER_PROFILE = "reviewer";
 
 const SECRET_MODE = 0o400;
 const PRIVATE_DIR_MODE = 0o700;
@@ -208,20 +218,6 @@ function newKey(): string {
   return randomBytes(32).toString("base64url");
 }
 
-function proxyConfig(clientKey: string): string {
-  // JSON is valid YAML; fields follow the pinned CLIProxyAPI v8 schema.
-  const settings = {
-    "config-version": 8,
-    server: { host: "0.0.0.0", port: 8317, "server-id": randomUUID() },
-    oauth: { "auth-dir": PROXY_AUTH_DIR },
-    access: { "api-keys": [clientKey] },
-    management: { "allow-remote": false, "secret-key": "", "disable-control-panel": true },
-    routing: { retry: { "request-retry": 0, "max-retry-interval": 1 } },
-    observability: { logs: { debug: false, "logging-to-file": false, "request-log": false } },
-  };
-  return `${JSON.stringify(settings, null, 2)}\n`;
-}
-
 export function readComposeSettings(envFile: string): Partial<ComposeSettings> {
   if (!existsSync(envFile)) return {};
   const settings: Record<string, string> = {};
@@ -243,7 +239,7 @@ export function loadComposeSettings(
   env: NodeJS.ProcessEnv = process.env,
 ): ComposeSettings {
   const values = readComposeSettings(envFile);
-  if (!values.FACTORY_STATE_DIR || !values.PROXY_AUTH_VOLUME) {
+  if (!values.FACTORY_STATE_DIR) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
   }
   const settings = {
@@ -270,6 +266,7 @@ function writeComposeSettings(envFile: string, settings: ComposeSettings): void 
   const lines = [
     "# Generated by `pnpm factory bootstrap`. Non-secret Compose settings only.",
     ...Object.entries(settings)
+      .filter(([key]) => !(RETIRED_SETTINGS as readonly string[]).includes(key))
       .filter(([, value]) => value !== undefined && value !== "")
       .map(([key, value]) => `${key}=${value}`),
   ];
@@ -277,16 +274,14 @@ function writeComposeSettings(envFile: string, settings: ComposeSettings): void 
 }
 
 /**
- * Provisions local runtime credentials once, then leaves them untouched. Provider
- * OAuth tokens are not created here: they live in the proxy auth volume and are
- * added by the separate interactive provider login.
+ * Provisions local runtime credentials once, then leaves them untouched. Provider logins are
+ * not here at all: they belong to the model endpoint, which runs outside this project.
  */
 export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   const { stateDir, envFile } = options;
   const ids = reviewerIds(options.host ?? currentHost());
   if (options.retentionDays !== undefined) checkRetentionDays(options.retentionDays);
   ensurePrivateDir(stateDir);
-  ensurePrivateDir(join(stateDir, "proxy"));
   ensurePrivateDir(join(stateDir, "reviewer"));
 
   const paths = Object.values(SECRET_FILES).map((file) => join(stateDir, file));
@@ -298,23 +293,15 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   }
 
   const created = present.length === 0;
-  if (created) {
-    const clientKey = newKey();
-    writeSecret(join(stateDir, SECRET_FILES.proxyConfig), proxyConfig(clientKey));
-    writeSecret(join(stateDir, SECRET_FILES.reviewerProxyKey), `${clientKey}\n`);
-    writeSecret(join(stateDir, SECRET_FILES.reviewerEveKey), `${newKey()}\n`);
+  if (created) writeSecret(join(stateDir, SECRET_FILES.reviewerEveKey), `${newKey()}\n`);
+  for (const file of [MODEL_KEY_FILE, BRIDGE_KEY_FILE]) {
+    const path = join(stateDir, file);
+    if (!existsSync(path)) writeSecret(path, "");
   }
-  // Older state predates the Board credential; it starts empty until board-setup.
-  const boardToken = join(stateDir, BOARD_TOKEN_FILE);
-  if (!existsSync(boardToken)) writeSecret(boardToken, "");
-  const bridgeKey = join(stateDir, BRIDGE_KEY_FILE);
-  if (!existsSync(bridgeKey)) writeSecret(bridgeKey, "");
 
   const previous = readComposeSettings(envFile);
   const settings: ComposeSettings = {
     FACTORY_STATE_DIR: stateDir,
-    PROXY_AUTH_VOLUME:
-      options.proxyAuthVolume ?? previous.PROXY_AUTH_VOLUME ?? DEFAULT_PROXY_AUTH_VOLUME,
     REVIEWER_MODEL: options.reviewerModel ?? previous.REVIEWER_MODEL ?? "gpt-6.1-sol",
     REVIEWER_PORT: options.reviewerPort ?? previous.REVIEWER_PORT ?? "3002",
     DIAGNOSTIC_RETENTION_DAYS:
@@ -322,7 +309,12 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
     REVIEWER_UID: ids.uid,
     REVIEWER_GID: ids.gid,
   };
-  for (const key of [...BOARD_SETTINGS, "GITHUB_BRIDGE_URL"] as const) {
+  for (const key of [
+    ...BOARD_SETTINGS,
+    "GITHUB_BRIDGE_URL",
+    "MODEL_ENDPOINT_URL",
+    "MODEL_NETWORK",
+  ] as const) {
     const value = previous[key];
     if (value) settings[key] = value;
   }
@@ -330,52 +322,85 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   return { created, stateDir, envFile, settings };
 }
 
-/** A principal or actor ID (`<where>:<who>`, optionally `+<profile>`), never a bare handle. */
-const PRINCIPAL_OR_ACTOR = /^[a-z]+:[^\s+]+(\+[A-Za-z][A-Za-z0-9-]{0,31})?$/;
+/** A principal ID (`<where>:<who>`), optionally naming the bridge producer profile. */
+const BRIDGE_PRINCIPAL = /^([a-z]+:[^\s+]+)(\+github-bridge)?$/;
 
 export interface BoardSetup {
   envFile: string;
-  /** Vercel team (slug or id) whose board holds the review channel. */
-  team: string;
   channel: string;
-  /** Principal or actor ID of the bridge producer the reviewer accepts work from. */
+  /** The bridge's principal, or its bridge producer actor `<principal>+github-bridge`. */
   producer: string;
-  boardName?: string;
-  /** The Board credential; written to the state directory only, never to .env or output. */
-  token: string;
 }
 
 /**
- * Points the reviewer at its review channel and trusted producer, and stores its Board
- * credential (mode 0400, replaced rather than widened). Needs a bootstrapped state directory.
+ * Points the reviewer at its review channel and the bridge producer actor it trusts. Writes
+ * non-secret settings only: the reviewer reaches Board through the bridge's Board gateway with
+ * its reviewer access key, so an old reviewer Board token and the Board team and name settings
+ * older setups wrote are removed. Needs a bootstrapped state directory.
  */
-export function configureBoard(setup: BoardSetup): void {
+export function configureBoard(setup: BoardSetup): {
+  trustedProducer: string;
+  removedBoardToken: boolean;
+} {
   const previous = readComposeSettings(setup.envFile);
   if (!previous.FACTORY_STATE_DIR) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
   }
-  if (!PRINCIPAL_OR_ACTOR.test(setup.producer)) {
+  const principal = BRIDGE_PRINCIPAL.exec(setup.producer)?.[1];
+  if (!principal) {
     throw new Error(
-      `The trusted producer must be a principal or actor ID such as vercel:project:<id>:production, not a handle (got "${setup.producer}").`,
+      `The producer must be the bridge's principal, such as vercel:project:<id>:production (or its actor <principal>+${BRIDGE_PRODUCER_PROFILE}), not a handle or another profile (got "${setup.producer}").`,
     );
   }
-  for (const [label, value] of [
-    ["team", setup.team],
-    ["channel", setup.channel],
-  ] as const) {
-    if (!/^[A-Za-z0-9_./-]+$/.test(value)) throw new Error(`Invalid Board ${label} "${value}".`);
+  if (!/^[A-Za-z0-9_./-]+$/.test(setup.channel)) {
+    throw new Error(`Invalid Board channel "${setup.channel}".`);
   }
-  const token = setup.token.trim();
-  if (!token) throw new Error("The Board credential is empty.");
-  ensurePrivateDir(join(previous.FACTORY_STATE_DIR, "reviewer"));
-  replaceSecret(join(previous.FACTORY_STATE_DIR, BOARD_TOKEN_FILE), `${token}\n`);
-  const settings = { ...previous } as ComposeSettings;
-  settings.BOARD_TEAM = setup.team;
+  const tokenPath = join(previous.FACTORY_STATE_DIR, RETIRED_BOARD_TOKEN_FILE);
+  const removedBoardToken = existsSync(tokenPath);
+  if (removedBoardToken) unlinkSync(tokenPath);
+  const trustedProducer = `${principal}+${BRIDGE_PRODUCER_PROFILE}`;
+  const settings = { ...previous } as ComposeSettings & Record<string, string>;
   settings.BOARD_REVIEW_CHANNEL = setup.channel;
-  settings.BOARD_TRUSTED_PRODUCER = setup.producer;
-  if (setup.boardName) settings.BOARD_NAME = setup.boardName;
-  else delete settings.BOARD_NAME;
+  settings.BOARD_TRUSTED_PRODUCER = trustedProducer;
   writeComposeSettings(setup.envFile, settings);
+  return { trustedProducer, removedBoardToken };
+}
+
+/**
+ * Preflight for `pnpm factory up`: the reviewer needs the model endpoint URL and its client key,
+ * the bridge URL and its reviewer access key (for repository access and the Board gateway), and
+ * the state directory must hold no old reviewer Board token. Names what is missing and the
+ * command that fixes it; never prints a key.
+ */
+export function checkReviewerStartable(settings: ComposeSettings): void {
+  const modelProblems: string[] = [];
+  if (!settings.MODEL_ENDPOINT_URL) modelProblems.push("MODEL_ENDPOINT_URL is not set");
+  const modelKeyPath = join(settings.FACTORY_STATE_DIR, MODEL_KEY_FILE);
+  if (!existsSync(modelKeyPath) || readFileSync(modelKeyPath, "utf8").trim() === "") {
+    modelProblems.push(`the model endpoint key (${modelKeyPath}) is missing or empty`);
+  }
+  if (modelProblems.length > 0) {
+    throw new Error(
+      `Cannot start the reviewer: ${modelProblems.join(" and ")}. Run \`pnpm factory model-endpoint --url <endpoint URL> --key-file <client key file>\` (see README), then \`pnpm factory up\`.`,
+    );
+  }
+  const problems: string[] = [];
+  if (!settings.GITHUB_BRIDGE_URL) problems.push("GITHUB_BRIDGE_URL is not set");
+  const keyPath = join(settings.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
+  if (!existsSync(keyPath) || readFileSync(keyPath, "utf8").trim() === "") {
+    problems.push(`the reviewer access key (${keyPath}) is missing or empty`);
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `Cannot start the reviewer: ${problems.join(" and ")}. Run \`pnpm factory bridge-access --url https://<bridge production domain>\` (see README), then \`pnpm factory up\`.`,
+    );
+  }
+  const tokenPath = join(settings.FACTORY_STATE_DIR, RETIRED_BOARD_TOKEN_FILE);
+  if (existsSync(tokenPath)) {
+    throw new Error(
+      `An old reviewer Board token is still in ${tokenPath}; the reviewer reaches Board through the bridge's Board gateway now. Run \`pnpm factory board-setup\` to remove it, then \`pnpm factory up\`.`,
+    );
+  }
 }
 
 export interface BridgeAccessSetup {
@@ -387,13 +412,18 @@ export interface BridgeAccessSetup {
 }
 
 /**
- * Points the reviewer at the bridge's repository-access route and makes sure it has a reviewer
+ * Points the reviewer at the bridge (its repository-access route; the reviewer derives the Board
+ * gateway from the same origin) and makes sure it has a reviewer
  * access key (random, 0400, generated once; kept unless rotating, since the bridge holds a copy).
  * The key is never printed or written to `.env`.
  */
 export function configureBridgeAccess(setup: BridgeAccessSetup): {
   url: string;
+  /** The Board gateway the reviewer derives from the same origin. */
+  gatewayUrl: string;
   generated: boolean;
+  /** The actor the reviewer writes as, once `board-setup` named the bridge producer. */
+  reviewerActor?: string;
 } {
   const previous = readComposeSettings(setup.envFile);
   if (!previous.FACTORY_STATE_DIR) {
@@ -424,5 +454,82 @@ export function configureBridgeAccess(setup: BridgeAccessSetup): {
   const settings = { ...previous } as ComposeSettings;
   settings.GITHUB_BRIDGE_URL = url.toString();
   writeComposeSettings(setup.envFile, settings);
-  return { url: url.toString(), generated };
+  const principal = settings.BOARD_TRUSTED_PRODUCER?.split("+")[0];
+  return {
+    url: url.toString(),
+    gatewayUrl: `${url.origin}${BOARD_GATEWAY_PATH}`,
+    generated,
+    ...(principal ? { reviewerActor: `${principal}+${REVIEWER_PROFILE}` } : {}),
+  };
+}
+
+/** Docker network names: what `docker network create` accepts. */
+const NETWORK_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+/** A single-label host (a container or alias on a Docker network) or Docker's host alias. */
+const LOCAL_HOST = /^([a-z0-9][a-z0-9-]*|host\.docker\.internal)$/i;
+
+export interface ModelEndpointSetup {
+  envFile: string;
+  /** The OpenAI-compatible base URL, such as http://model-proxy:8317/v1. */
+  url: string;
+  /** The file holding the client key the model endpoint issued for the reviewer. */
+  keyFile: string;
+  /** The model endpoint's shared Docker network; defaults to the setting in place or model-proxy. */
+  network?: string;
+}
+
+/**
+ * Points the reviewer at an OpenAI-compatible model endpoint that runs outside this project, and
+ * copies the client key it issued into the state directory (0400). The key is never printed or
+ * written to `.env`. Plain HTTP is accepted only for a host on a Docker network (a single-label
+ * name such as `model-proxy`, or `host.docker.internal`), so the key never crosses a network in
+ * clear text.
+ */
+export function configureModelEndpoint(setup: ModelEndpointSetup): {
+  url: string;
+  network: string;
+} {
+  const previous = readComposeSettings(setup.envFile);
+  if (!previous.FACTORY_STATE_DIR) {
+    throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
+  }
+  let url: URL;
+  try {
+    url = new URL(setup.url);
+  } catch {
+    throw new Error(`Invalid model endpoint URL "${setup.url}".`);
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.search || url.hash) {
+    throw new Error("The model endpoint URL must be a plain http:// or https:// base URL.");
+  }
+  if (url.username || url.password) {
+    throw new Error(
+      "The model endpoint URL must not carry credentials; pass the client key with --key-file.",
+    );
+  }
+  if (url.protocol === "http:" && !LOCAL_HOST.test(url.hostname)) {
+    throw new Error(
+      `Plain http:// is accepted only for a host on a Docker network (such as model-proxy or host.docker.internal), not ${url.hostname}; use https:// so the key is never sent in clear text.`,
+    );
+  }
+  const network = setup.network ?? previous.MODEL_NETWORK ?? DEFAULT_MODEL_NETWORK;
+  if (!NETWORK_NAME.test(network)) throw new Error(`Invalid Docker network name "${network}".`);
+  let key: string;
+  try {
+    key = readFileSync(setup.keyFile, "utf8").trim();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unknown";
+    throw new Error(`Cannot read the key file ${setup.keyFile} (${code}).`);
+  }
+  if (key === "" || /\s/.test(key)) {
+    throw new Error(`The key file ${setup.keyFile} must hold exactly one key on one line.`);
+  }
+  ensurePrivateDir(join(previous.FACTORY_STATE_DIR, "reviewer"));
+  replaceSecret(join(previous.FACTORY_STATE_DIR, MODEL_KEY_FILE), `${key}\n`);
+  const base = url.toString().replace(/\/+$/, "");
+  const settings = { ...previous } as ComposeSettings;
+  settings.MODEL_ENDPOINT_URL = base;
+  settings.MODEL_NETWORK = network;
+  writeComposeSettings(setup.envFile, settings);
+  return { url: base, network };
 }

@@ -23,7 +23,7 @@ describe("diagnostic evidence store", () => {
       type: "model.started",
       sessionId: "wrun_A",
       turnId: "turn_0",
-      data: { modelId: "local-proxy/gpt-6.1-sol" },
+      data: { modelId: "model-endpoint/gpt-6.1-sol" },
     });
     evidence.record({
       type: "call.requested",
@@ -54,7 +54,7 @@ describe("diagnostic evidence store", () => {
         turns: 1,
         openTurns: 0,
         outcome: "completed",
-        models: ["local-proxy/gpt-6.1-sol"],
+        models: ["model-endpoint/gpt-6.1-sol"],
         calls: 1,
         failures: [],
       },
@@ -195,11 +195,11 @@ describe("diagnostic evidence store", () => {
   });
 
   it("redacts runtime secret values before evidence reaches storage", () => {
-    const secret = "sk-proxy-client-key-0123456789";
+    const secret = "sk-model-endpoint-key-0123456789";
     const evidence = new EvidenceStore({
       root,
       now: () => clock,
-      secrets: () => ({ "proxy client key": secret }),
+      secrets: () => ({ "model endpoint key": secret }),
     });
 
     evidence.record({
@@ -210,8 +210,8 @@ describe("diagnostic evidence store", () => {
 
     expect(store().events("wrun_S")[0]?.data).toEqual({
       output: {
-        header: "Bearer [redacted: proxy client key]",
-        nested: ["[redacted: proxy client key]"],
+        header: "Bearer [redacted: model endpoint key]",
+        nested: ["[redacted: model endpoint key]"],
       },
     });
   });

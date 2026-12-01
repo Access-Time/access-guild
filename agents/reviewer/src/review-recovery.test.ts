@@ -44,7 +44,7 @@ function start(
   const worker = startReviewWorker({
     board: board.reviewer,
     channel: "review",
-    trustedProducer: board.principals.bridge,
+    trustedProducer: board.trustedProducer,
     analysis,
     log: process.env.DEBUG_WORKER ? (line) => console.log(line) : () => {},
     retryDelayMs: 0,
@@ -86,7 +86,7 @@ async function killedMidAttempt(id: string, sessionId = "ses_interrupted", sessi
     await aborted(input.signal);
     return failingReview;
   });
-  start(analysis, { board: dying.board, scanIntervalMs: 3_600_000 });
+  start(analysis, { board: dying.board });
   await until(
     async () => (await records(id, "review-session")).length,
     (count) => count === sessions,
@@ -248,11 +248,14 @@ describe("snapshots and supersession", () => {
     const done = await settled(id, "completed");
     await reviewer.stop();
 
-    // A restarted reviewer, asked directly and discovering, leaves it as it was.
+    // A restarted reviewer, asked directly and looking for work, leaves it as it was.
     const again = recordingAnalysis(board.bridge);
-    const restarted = start(again.analysis, { board: board.reviewerProcess() });
+    const restarted = start(again.analysis, {
+      board: board.reviewerProcess(),
+      claimWaitSeconds: 1,
+    });
     expect(await restarted.consider(id)).toMatchObject({ outcome: "skipped" });
-    await restarted.discover();
+    await restarted.idle();
     const after = await taskOf(id);
     expect(again.calls).toHaveLength(0);
     expect(after?.epoch).toBe(done?.epoch);
@@ -266,7 +269,7 @@ describe("snapshots and supersession", () => {
       if (taskId === first.id) await new Promise<void>((resolve) => (finish = resolve));
       return failingReview;
     });
-    start(analysis, { scanIntervalMs: 3_600_000 });
+    start(analysis);
     await until(
       async () => calls.length,
       (count) => count === 1,
@@ -287,7 +290,7 @@ describe("a report stored before the task was completed", () => {
   async function diesBeforeCompleting(id: string) {
     const dying = await board.killableProcess(({ path }) => path.endsWith(`/tasks/${id}/complete`));
     const { analysis, calls } = recordingAnalysis(board.bridge);
-    const worker = start(analysis, { board: dying.board, scanIntervalMs: 3_600_000 });
+    const worker = start(analysis, { board: dying.board });
     expect((await worker.consider(id)).outcome).not.toBe("completed");
     expect(dying.killed()).toBe(true);
     const stored = (await reviewerReplies(id)).filter((reply) => reply.attachments.length > 0);
@@ -340,7 +343,7 @@ describe("a report stored before the task was completed", () => {
       return storing && path.startsWith(`/tasks/${id}/`);
     });
     const stale = recordingAnalysis(board.bridge);
-    await start(stale.analysis, { board: stalled.board, scanIntervalMs: 3_600_000 }).consider(id);
+    await start(stale.analysis, { board: stalled.board, findWork: false }).consider(id);
     const [storedLate] = (await reviewerReplies(id)).filter((r) => r.attachments.length > 0);
     expect(storedLate).toBeDefined();
 
@@ -371,7 +374,7 @@ describe("a report stored before the task was completed", () => {
       input.recordSession("ses_stored");
       return { ...failingReview, explanation };
     });
-    await start(analysis, { board: dying.board, scanIntervalMs: 3_600_000 }).consider(id);
+    await start(analysis, { board: dying.board, findWork: false }).consider(id);
     expect(dying.killed()).toBe(true);
     const stored = (await reviewerReplies(id)).filter((reply) => reply.attachments.length > 0);
     expect(stored).toHaveLength(1);
@@ -501,86 +504,49 @@ describe("a report stored before the task was completed", () => {
   });
 });
 
-describe("finding work after downtime or missed notifications", () => {
-  /** An event cursor kept across reviewer processes, as the runtime keeps it on disk. */
-  function cursorStore(initial: string | null = null) {
-    let cursor = initial;
-    return {
-      load: async () => cursor,
-      save: async (next: string | null) => {
-        cursor = next;
-      },
-      current: () => cursor,
-    };
-  }
-  /** Ready-task listing fails, so only the event feed can find work. */
-  const listingDown = () =>
-    board.intercept(({ method, path }) =>
-      method === "GET" && path === "/tasks"
-        ? new Response("unavailable", { status: 503 })
-        : undefined,
-    );
-
-  it("catches up from its saved event cursor on work admitted while it was offline", async () => {
-    const cursor = cursorStore();
-    const first = await admitReviewTask(board.bridge);
+describe("finding work after downtime", () => {
+  it("claims work admitted while it was offline as soon as it starts", async () => {
+    const offline = await admitReviewTask(board.bridge);
     const { analysis, calls } = recordingAnalysis(board.bridge);
-    const before = start(analysis, { eventCursor: cursor, scanIntervalMs: 3_600_000 });
-    await settled(first.id, "completed");
-    // Events about the task moved the saved cursor.
-    await until(
-      async () => cursor.current(),
-      (value) => value !== null,
-    );
-    await before.stop();
-
-    const offline = await admitReviewTask(board.bridge);
-    listingDown();
-    start(analysis, {
-      board: board.reviewerProcess(),
-      eventCursor: cursor,
-      scanIntervalMs: 3_600_000,
-    });
+    start(analysis);
 
     await settled(offline.id, "completed");
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 
-  it("follows the feed from now and rediscovers ready work when its cursor cannot be replayed", async () => {
-    const cursor = cursorStore("not-a-cursor-this-board-gave");
-    const offline = await admitReviewTask(board.bridge);
-    const { analysis } = recordingAnalysis(board.bridge);
-    start(analysis, { eventCursor: cursor, scanIntervalMs: 3_600_000 });
-    await settled(offline.id, "completed");
-
-    // Live notifications still arrive after the fallback.
-    listingDown();
-    const later = await admitReviewTask(board.bridge);
-    await settled(later.id, "completed");
-    expect(cursor.current()).not.toBe("not-a-cursor-this-board-gave");
-  });
-
-  it("finds ready work by periodic discovery when notifications never arrive", async () => {
-    board.intercept(({ path }) =>
-      path === "/events" ? new Response("feed unavailable", { status: 503 }) : undefined,
-    );
-    const { analysis } = recordingAnalysis(board.bridge);
-    start(analysis, { scanIntervalMs: 200 });
-    await new Promise((resolve) => setTimeout(resolve, 300));
-
+  it("takes over through claim-and-wait a task whose claim lapsed when its process died", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
     const { id } = await admitReviewTask(board.bridge);
-    await settled(id, "completed");
+    const dying = await board.killableProcess();
+    const first = recordingAnalysis(board.bridge, async ({ signal }) => {
+      await aborted(signal);
+      return failingReview;
+    });
+    start(first.analysis, { board: dying.board });
+    await until(
+      async () => first.calls.length,
+      (count) => count === 1,
+    );
+    dying.kill();
+    const claimed = await taskOf(id);
+    expect(claimed?.state).toBe("claimed");
+
+    // The task is never ready again: only the lapse of the dead process's lease frees it.
+    vi.setSystemTime(Date.now() + PAST_LEASE_MS);
+    const recovered = recordingAnalysis(board.bridge);
+    start(recovered.analysis, { board: board.reviewerProcess() });
+    const task = await settled(id, "completed");
+
+    expect(task?.epoch).toBe(2);
+    expect(recovered.calls).toHaveLength(1);
   });
 
-  it("finds trusted work behind more than a page of untrusted ready tasks", async () => {
-    board.intercept(({ path }) =>
-      path === "/events" ? new Response("feed unavailable", { status: 503 }) : undefined,
-    );
-    // Denied tasks stay ready forever, oldest first: they fill every early page of the listing.
+  it("finds trusted work behind untrusted ready tasks that stay ready", async () => {
+    // Untrusted tasks stay ready forever, oldest first.
     for (let i = 0; i < 120; i++) await admitReviewTask(board.impostor);
     const { id } = await admitReviewTask(board.bridge);
     const { analysis } = recordingAnalysis(board.bridge);
-    start(analysis, { scanIntervalMs: 3_600_000 });
+    start(analysis);
 
     await settled(id, "completed");
   }, 30_000);

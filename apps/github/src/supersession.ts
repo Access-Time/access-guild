@@ -105,15 +105,18 @@ async function supersede(board: SupersessionBoard, task: MessageView, head: stri
  * only after the tasks are listed, so a task is superseded only for a head that was no longer
  * current after the task existed: a delivery that read an older head can never supersede newer
  * work, however late it arrives. `alsoConsider` covers a task just created that a trailing list
- * may not show yet. Returns the head treated as current and the tasks superseded now.
+ * may not show yet. `listed` is the PR's tasks when the caller already listed them; it must have
+ * listed them before this call, so the current head is still read after the list. Returns the
+ * head treated as current and the tasks superseded now.
  */
 export async function supersedeObsoleteTasks(
   board: SupersessionBoard,
   of: PullRequestTasks,
   currentHead: () => Promise<string | null>,
   alsoConsider?: MessageView,
+  listed?: readonly MessageView[],
 ): Promise<{ head: string | null; superseded: string[] }> {
-  const tasks = await reviewTasksOf(board, of);
+  const tasks = listed ? [...listed] : await reviewTasksOf(board, of);
   if (alsoConsider && !tasks.some((task) => task.id === alsoConsider.id)) tasks.push(alsoConsider);
   const head = await currentHead();
   if (head === null) return { head, superseded: [] };
