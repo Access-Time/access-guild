@@ -35,7 +35,6 @@ import {
   configureBridgeAccess,
   configureModelEndpoint,
   currentHost,
-  DEFAULT_MODEL_NETWORK,
   loadComposeSettings,
   MODEL_KEY_FILE,
   readComposeSettings,
@@ -48,12 +47,12 @@ const USAGE = `Usage: pnpm factory <command> [options]
   bootstrap [--model ID] [--port N] [--state-dir DIR] [--retention-days N]
                  Provision local credentials and Compose settings (idempotent).
                  Local diagnostic retention defaults to 30 days.
-  model-endpoint --url URL --key-file PATH [--network NAME]
+  model-endpoint --url URL --key-file PATH
                  Points the reviewer at an OpenAI-compatible model endpoint that runs outside
-                 this project (for example the model-proxy project: http://model-proxy:8317/v1)
-                 and copies the client key it issued into the state directory. The reviewer
-                 joins the endpoint's Docker network (default model-proxy). Plain http:// is
-                 accepted only for a host on a Docker network. The key is never printed.
+                 this project and copies the client key it issued into the state directory.
+                 Use https:// for a remote endpoint. Plain http:// is accepted only for an
+                 endpoint on the same machine (http://host.docker.internal:<port>/...).
+                 The key is never printed.
   up             Build and start the reviewer, wait until ready. Needs
                  \`pnpm factory model-endpoint\` and \`pnpm factory bridge-access\` first.
   status         Show service state and reviewer health.
@@ -246,27 +245,12 @@ async function deployedCrons(): Promise<{ path: string; schedule: string }[] | n
   return crons;
 }
 
-/**
- * The model endpoint's shared Docker network must exist before Compose attaches the reviewer.
- * Creating an empty network is harmless; the endpoint's own project joins it when it starts.
- */
-function ensureModelNetwork(current: ComposeSettings): void {
-  const network = current.MODEL_NETWORK ?? DEFAULT_MODEL_NETWORK;
-  const found = spawnSync("docker", ["network", "inspect", network], { stdio: "ignore" });
-  if (found.status === 0) return;
-  docker(ctx, ["network", "create", network]);
-  console.log(
-    `Created Docker network ${network}; start the model endpoint on it before reviewing.`,
-  );
-}
-
 /** Builds and starts the reviewer and waits until ready; answers the running model. */
 async function up(): Promise<string> {
   const current = settings();
   checkReviewerStartable(current);
   checkReviewerSecretAccess(current, currentHost());
   checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
-  ensureModelNetwork(current);
   await composeInteractive(ctx, ["up", "-d", "--build", "--wait", "--remove-orphans"]);
   await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, undefined).waitReady();
   const running = runningReviewerModel(ctx);
@@ -298,7 +282,6 @@ async function main(argv: string[]): Promise<number> {
     options: {
       model: { type: "string" },
       "key-file": { type: "string" },
-      network: { type: "string" },
       port: { type: "string" },
       "state-dir": { type: "string" },
       restart: { type: "boolean", default: false },
@@ -388,11 +371,10 @@ async function main(argv: string[]): Promise<number> {
         envFile: ENV_FILE,
         url,
         keyFile: resolve(keyFile),
-        ...(values.network ? { network: values.network } : {}),
       });
       const current = settings();
       checkReviewerSecretAccess(current, currentHost());
-      console.log(`Model endpoint: ${result.url} on Docker network ${result.network}.`);
+      console.log(`Model endpoint: ${result.url}.`);
       console.log(
         `Client key copied to ${join(current.FACTORY_STATE_DIR, MODEL_KEY_FILE)} (value not shown).`,
       );

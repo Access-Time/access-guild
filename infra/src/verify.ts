@@ -241,7 +241,7 @@ export class Acceptance {
     } catch (error) {
       this.record("reviewer reaches the model endpoint", false, {
         url: this.settings.MODEL_ENDPOINT_URL,
-        hint: "Start the model endpoint on the reviewer's model network (see README).",
+        hint: "Start the model endpoint and check MODEL_ENDPOINT_URL (see README).",
         error: (error as Error).message.split("\n")[0],
       });
       return false;
@@ -866,7 +866,6 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     const forbidden = info.Mounts.filter(
       (mount) =>
         /docker\.sock/.test(mount.Source + mount.Destination) ||
-        mount.Destination === "/root/.cli-proxy-api" ||
         /\/Users\/[^/]+\/?$|\/home\/[^/]+\/?$|\/\.(ssh|aws|config|codex|claude)\b/.test(
           mount.Source,
         ),

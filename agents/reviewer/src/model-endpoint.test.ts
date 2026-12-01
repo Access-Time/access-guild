@@ -18,8 +18,8 @@ afterEach(
   () => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())),
 );
 
-/** Minimal OpenAI-compatible proxy: serves one model id, rejects anything else. */
-async function startProxy(
+/** Minimal OpenAI-compatible model endpoint: serves one model id, rejects anything else. */
+async function startEndpoint(
   servedModel: string,
   clientKey: string,
 ): Promise<{ url: string; seen: Seen[] }> {
@@ -66,11 +66,11 @@ function keyFile(value: string): string {
   return path;
 }
 
-describe("reviewer model route through the compatible proxy", () => {
-  it("sends the configured model to the proxy with the scoped client key", async () => {
-    const proxy = await startProxy("gpt-6.1-sol", "client-key-1");
+describe("reviewer model route through the compatible model endpoint", () => {
+  it("sends the configured model to the model endpoint with the scoped client key", async () => {
+    const endpoint = await startEndpoint("gpt-6.1-sol", "client-key-1");
     const model = createEndpointModel({
-      baseURL: proxy.url,
+      baseURL: endpoint.url,
       modelId: "gpt-6.1-sol",
       keyFile: keyFile("client-key-1"),
     });
@@ -78,14 +78,14 @@ describe("reviewer model route through the compatible proxy", () => {
     const result = await generateText({ model, prompt: "hello world" });
 
     expect(result.text).toBe("Hello world");
-    expect(proxy.seen).toEqual([{ authorization: "Bearer client-key-1", model: "gpt-6.1-sol" }]);
+    expect(endpoint.seen).toEqual([{ authorization: "Bearer client-key-1", model: "gpt-6.1-sol" }]);
     expect(`${model.provider}/${model.modelId}`).toBe("model-endpoint.chat/gpt-6.1-sol");
   });
 
   it("surfaces an unavailable model without trying another model", async () => {
-    const proxy = await startProxy("gpt-6.1-sol", "client-key-1");
+    const endpoint = await startEndpoint("gpt-6.1-sol", "client-key-1");
     const model = createEndpointModel({
-      baseURL: proxy.url,
+      baseURL: endpoint.url,
       modelId: "gpt-unavailable",
       keyFile: keyFile("client-key-1"),
     });
@@ -93,13 +93,13 @@ describe("reviewer model route through the compatible proxy", () => {
     await expect(generateText({ model, prompt: "hello", maxRetries: 0 })).rejects.toThrow(
       /unknown model/,
     );
-    expect(proxy.seen.map((request) => request.model)).toEqual(["gpt-unavailable"]);
+    expect(endpoint.seen.map((request) => request.model)).toEqual(["gpt-unavailable"]);
   });
 
   it("surfaces a rejected client key as an authorization failure", async () => {
-    const proxy = await startProxy("gpt-6.1-sol", "client-key-1");
+    const endpoint = await startEndpoint("gpt-6.1-sol", "client-key-1");
     const model = createEndpointModel({
-      baseURL: proxy.url,
+      baseURL: endpoint.url,
       modelId: "gpt-6.1-sol",
       keyFile: keyFile("stale-key"),
     });
@@ -109,10 +109,10 @@ describe("reviewer model route through the compatible proxy", () => {
     );
   });
 
-  it("refuses to call the proxy when the client key is not provisioned", async () => {
-    const proxy = await startProxy("gpt-6.1-sol", "client-key-1");
+  it("refuses to call the model endpoint when the client key is not provisioned", async () => {
+    const endpoint = await startEndpoint("gpt-6.1-sol", "client-key-1");
     const model = createEndpointModel({
-      baseURL: proxy.url,
+      baseURL: endpoint.url,
       modelId: "gpt-6.1-sol",
       keyFile: "/nonexistent/model-key",
     });
@@ -120,6 +120,6 @@ describe("reviewer model route through the compatible proxy", () => {
     await expect(generateText({ model, prompt: "hello", maxRetries: 0 })).rejects.toThrow(
       /model endpoint key/i,
     );
-    expect(proxy.seen).toEqual([]);
+    expect(endpoint.seen).toEqual([]);
   });
 });

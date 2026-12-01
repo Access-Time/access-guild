@@ -8,8 +8,8 @@ The [README](../README.md) is the full reference for each command. This guide gi
 
 ```mermaid
 flowchart LR
+    ME[model endpoint<br/>provider login]
     subgraph Host["Your machine (Docker)"]
-        MP[model-proxy<br/>provider login]
         R[reviewer<br/>Eve agent]
     end
     subgraph Vercel
@@ -17,20 +17,20 @@ flowchart LR
         BD[(Board)]
     end
     GH[GitHub App<br/>enabled repositories]
-    R -- client key --> MP
+    R -- URL + client key --> ME
     R -- reviewer access key --> B
     B -- OIDC --> BD
     GH -- signed webhook --> B
     B -- COMMENT review --> GH
 ```
 
-| Part          | Where          | Holds                                              |
-| ------------- | -------------- | -------------------------------------------------- |
-| model-proxy   | your machine   | the provider login (Codex), one key per client     |
-| reviewer      | your machine   | Eve history and evidence, the two keys it is given |
-| GitHub bridge | Vercel project | GitHub App key, webhook secret, Board access       |
-| Board         | Vercel team    | review tasks, reports, publication records         |
-| GitHub App    | GitHub owner   | the permissions on the enabled repositories        |
+| Part           | Where               | Holds                                              |
+| -------------- | ------------------- | -------------------------------------------------- |
+| model endpoint | outside the factory | the provider login, the client key it issued       |
+| reviewer       | your machine        | Eve history and evidence, the two keys it is given |
+| GitHub bridge  | Vercel project      | GitHub App key, webhook secret, Board access       |
+| Board          | Vercel team         | review tasks, reports, publication records         |
+| GitHub App     | GitHub owner        | the permissions on the enabled repositories        |
 
 ## Before you start
 
@@ -38,7 +38,7 @@ You need:
 
 - A Vercel team on the **Pro or Enterprise** plan, with Board. The five-minute cron jobs fail to deploy on Hobby.
 - An owner account on GitHub for the repositories to review.
-- A provider subscription that the model-proxy can log in to (Codex).
+- A running OpenAI-compatible model endpoint, and a file with the client key it issued for the reviewer.
 - Docker with Compose v2, Node 24, pnpm 10, the Vercel CLI (`vercel login` done) and `gh`.
 
 Check:
@@ -65,32 +65,25 @@ Check: `pnpm validate` passes.
 > [!WARNING]
 > At the moment `pnpm validate` fails at the `infra` typecheck (3 errors). `board-verify` and its tests still use manual review, which was removed. See [Known gaps](#known-gaps).
 
-## Step 2: Start the model endpoint
+## Step 2: Get the model endpoint URL and key
 
-The model endpoint is the separate model-proxy project (`~/Workspace/model-proxy`). It holds the provider login. The reviewer gets only a client key.
+The model endpoint runs outside the factory. It holds the provider login. The factory needs only two things from it:
 
-1. Write its settings. To keep an existing provider login, name its volume. The old setup kept it in `access-guild-proxy-poc_auth`:
+- its base URL;
+- a file with the client key it issued for the reviewer.
 
-   ```sh
-   cd ~/Workspace/model-proxy
-   bin/model-proxy init --auth-volume access-guild-proxy-poc_auth
-   ```
+Choose the URL form:
 
-2. Make a key for the reviewer:
+| Where the endpoint runs | URL form                                |
+| ----------------------- | --------------------------------------- |
+| another host            | `https://<host>/v1`                     |
+| this machine            | `http://host.docker.internal:<port>/v1` |
 
-   ```sh
-   bin/model-proxy key add access-guild
-   ```
+The factory refuses plain `http://` for every other host. This keeps the key off a real network in clear text.
 
-3. Start the proxy:
+For an endpoint on this machine, publish its port on the host. On Linux, it must listen on an address the Docker bridge reaches, not only on `127.0.0.1`.
 
-   ```sh
-   bin/model-proxy up
-   ```
-
-4. If the login volume is new, log in: `bin/model-proxy login codex`.
-
-Check: `bin/model-proxy status` shows the container running. `docker network ls` shows the `model-proxy` network.
+Check: from your machine, `curl -s -o /dev/null -w '%{http_code}\n' <base URL>/models` prints `401`. The endpoint is up and wants a key. For `host.docker.internal`, use `localhost` in this check.
 
 ## Step 3: Set up the reviewer's local credentials
 
@@ -100,17 +93,16 @@ Check: `bin/model-proxy status` shows the container running. `docker network ls`
    pnpm factory bootstrap
    ```
 
-2. Point the reviewer at the model endpoint:
+2. Point the reviewer at the model endpoint. Use the URL from step 2:
 
    ```sh
-   pnpm factory model-endpoint --url http://model-proxy:8317/v1 \
-     --key-file ~/Workspace/model-proxy/state/keys/access-guild
+   pnpm factory model-endpoint --url <base URL> --key-file <file holding the client key>
    ```
 
-Check: `.env` has `MODEL_ENDPOINT_URL` and `MODEL_NETWORK`. It no longer has `PROXY_AUTH_VOLUME`.
+Check: `.env` has `MODEL_ENDPOINT_URL`. It has no `MODEL_NETWORK` and no `PROXY_AUTH_VOLUME`.
 
 > [!NOTE]
-> An `.env` from the old setup names `PROXY_AUTH_VOLUME` (the in-project proxy). The new setup does not read it. The old `access-guild-factory_reviewer-board` volume is not used either. Do not remove volumes to clean up: `access-guild-factory_reviewer-data` holds Eve history.
+> An `.env` from an older setup can name `MODEL_NETWORK` or `PROXY_AUTH_VOLUME`. The factory does not read them, and `model-endpoint` or `bootstrap` removes them. The old `access-guild-factory_reviewer-board` volume is not used either. Do not remove volumes to clean up: `access-guild-factory_reviewer-data` holds Eve history.
 
 ## Step 4: Make the GitHub App
 

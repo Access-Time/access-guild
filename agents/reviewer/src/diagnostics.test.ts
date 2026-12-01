@@ -192,15 +192,15 @@ describe("reviewer diagnostics from Eve lifecycle events", () => {
 });
 
 describe("failure diagnostics", () => {
-  let proxy: Server | undefined;
+  let endpoint: Server | undefined;
 
   afterEach(
-    () => new Promise<void>((resolve) => (proxy ? proxy.close(() => resolve()) : resolve())),
+    () => new Promise<void>((resolve) => (endpoint ? endpoint.close(() => resolve()) : resolve())),
   );
 
-  /** Stub OpenAI-compatible proxy: accepts one client key and serves one model. */
-  async function stubProxy(): Promise<string> {
-    proxy = createServer(async (req, res) => {
+  /** Stub OpenAI-compatible model endpoint: accepts one client key and serves one model. */
+  async function stubEndpoint(): Promise<string> {
+    endpoint = createServer(async (req, res) => {
       let body = "";
       for await (const chunk of req) body += chunk;
       const { model } = JSON.parse(body) as { model: string };
@@ -213,11 +213,11 @@ describe("failure diagnostics", () => {
           .end(JSON.stringify({ error: { message: `unknown provider for model ${model}` } }));
       }
     });
-    await new Promise<void>((resolve) => proxy?.listen(0, "127.0.0.1", resolve));
-    return `http://127.0.0.1:${(proxy.address() as AddressInfo).port}/v1`;
+    await new Promise<void>((resolve) => endpoint?.listen(0, "127.0.0.1", resolve));
+    return `http://127.0.0.1:${(endpoint.address() as AddressInfo).port}/v1`;
   }
 
-  /** Runs a real model call through the proxy route and returns the error it raises. */
+  /** Runs a real model call through the model endpoint route and returns the error it raises. */
   async function modelError(baseURL: string, key: string | null): Promise<unknown> {
     const dir = mkdtempSync(join(tmpdir(), "reviewer-key-"));
     const keyFile = join(dir, "model-key");
@@ -241,7 +241,7 @@ describe("failure diagnostics", () => {
   }
 
   it("distinguishes rejected credentials, missing configuration and inference failures", async () => {
-    const url = await stubProxy();
+    const url = await stubEndpoint();
     await failedTurn("wrun_auth", await modelError(url, "stale-key"));
     await failedTurn("wrun_config", await modelError(url, null));
     await failedTurn("wrun_inference", await modelError(url, "good-key"));
@@ -258,7 +258,7 @@ describe("failure diagnostics", () => {
   });
 
   it("reports the session as failed when Eve cancels the turn and ends the session", async () => {
-    const url = await stubProxy();
+    const url = await stubEndpoint();
     const error = await modelError(url, "stale-key");
     const failedScope = { ...scope, sessionId: "wrun_cancel", rootSessionId: "wrun_cancel" };
     await deliver({

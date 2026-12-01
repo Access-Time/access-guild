@@ -24,7 +24,7 @@ Project-specific judgment rules. Formatting, lint and type rules are enforced by
 ## Runtime
 
 - Authored containers run as a non-root user with a read-only root filesystem, dropped capabilities, resource limits and only the mounts they need. No Docker socket and no host home directories.
-- Only operator APIs are published, on loopback. Debug and management interfaces stay private. The model endpoint is reached over a shared Docker network or HTTPS, never plain HTTP across hosts.
+- Only operator APIs are published, on loopback. Debug and management interfaces stay private. The model endpoint is reached over HTTPS. Plain HTTP is accepted only for an endpoint on the same machine (`host.docker.internal`).
 - Product repositories are cloned at runtime into disposable workspaces, never vendored into this repository.
 
 ## Diagnostics
