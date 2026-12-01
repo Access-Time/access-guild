@@ -123,6 +123,23 @@ const openPullRequestsResponse = z.array(
   }),
 );
 
+/** A repository an installation reaches, as `owner/*` expansion takes it. */
+export interface InstallationRepository {
+  id: number;
+  fullName: string;
+  archived: boolean;
+}
+
+const installationRepositoriesResponse = z.object({
+  repositories: z.array(
+    z.object({
+      id: z.number().int().positive(),
+      full_name: z.string(),
+      archived: z.boolean().optional(),
+    }),
+  ),
+});
+
 const PER_PAGE = 100;
 
 const b64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -236,6 +253,71 @@ export class GitHubApp {
       appJwt(appId, privateKey),
     );
     return { id, permissions: permissions ?? {} };
+  }
+
+  /**
+   * The installation of this App on an account (organization or user), for an `owner/*` policy
+   * entry. GitHub answers 404 when the App is not installed there.
+   */
+  async ownerInstallation(owner: string): Promise<number> {
+    const { appId, privateKey } = this.#options;
+    const installation = z.object({ id: z.number().int().positive() });
+    try {
+      return (
+        await this.#request(installation, `/orgs/${owner}/installation`, appJwt(appId, privateKey))
+      ).id;
+    } catch (error) {
+      // A personal account is not an organization: GitHub keeps its installation under /users.
+      if (!(error instanceof GitHubAccessDenied)) throw error;
+      return (
+        await this.#request(installation, `/users/${owner}/installation`, appJwt(appId, privateKey))
+      ).id;
+    }
+  }
+
+  /**
+   * An installation token for every repository the installation reaches, with only the given
+   * read permissions. Used to expand an `owner/*` policy entry, whose installation is the set.
+   */
+  async installationReadToken(
+    installationId: number,
+    permissions: Record<string, "read">,
+  ): Promise<string> {
+    const { appId, privateKey } = this.#options;
+    const { token } = await this.#request(
+      z.object({ token: z.string().min(1) }),
+      `/app/installations/${installationId}/access_tokens`,
+      appJwt(appId, privateKey),
+      { method: "POST", body: { permissions } },
+    );
+    return token;
+  }
+
+  /**
+   * The repositories an installation token reaches, reading at most `maxPages` pages of 100.
+   * `truncated` says more were left unread.
+   */
+  async installationRepositories(
+    token: string,
+    maxPages: number,
+  ): Promise<{ repositories: InstallationRepository[]; truncated: boolean }> {
+    const repositories: InstallationRepository[] = [];
+    for (let page = 1; page <= maxPages; page++) {
+      const listed = await this.#request(
+        installationRepositoriesResponse,
+        `/installation/repositories?per_page=${PER_PAGE}&page=${page}`,
+        token,
+      );
+      repositories.push(
+        ...listed.repositories.map((repository) => ({
+          id: repository.id,
+          fullName: repository.full_name,
+          archived: repository.archived === true,
+        })),
+      );
+      if (listed.repositories.length < PER_PAGE) return { repositories, truncated: false };
+    }
+    return { repositories, truncated: true };
   }
 
   /**

@@ -191,20 +191,20 @@ The bridge (`apps/github`) is its own Vercel project and never part of Compose. 
 2. **Vercel project**: from `apps/github`, `vercel link` a new project with Root Directory `apps/github` and Framework Preset "Other"; keep "Include files outside the root directory" on (the bridge uses the workspace's `packages/contracts`). `vercel.json` sets install and build; the build writes Build Output API functions with Node.js 24 and the reconciliation cron job.
 3. **Production environment variables** (mark secrets sensitive):
 
-   | Variable                      | Value                                                                                                                                              |
-   | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `GITHUB_APP_ID`               | App ID (or client ID)                                                                                                                              |
-   | `GITHUB_APP_PRIVATE_KEY`      | secret: the App's PEM private key; `\n`-escaped newlines are accepted                                                                              |
-   | `GITHUB_WEBHOOK_SECRET`       | secret: the App's webhook secret                                                                                                                   |
-   | `GITHUB_ALLOWED_REPOSITORIES` | enabled repositories, `owner/name`, comma separated                                                                                                |
-   | `BOARD_REVIEW_CHANNEL`        | review channel, e.g. `review`; the Board gateway narrows the reviewer to it                                                                        |
-   | `BOARD_NAME`                  | optional: a named team board instead of the default one (must exist)                                                                               |
-   | `BOARD_PRODUCER_PROFILE`      | optional: producer profile, default `github-bridge`                                                                                                |
-   | `GITHUB_API_URL`              | optional: GitHub API base, default `https://api.github.com`                                                                                        |
-   | `CRON_SECRET`                 | secret: random letters and digits, at least 16; authenticates the scheduled routes                                                                 |
-   | `REVIEWER_ACCESS_KEY`         | secret: the reviewer's key (`pnpm factory bridge-access`) for repository access and the Board gateway, 32+ chars; unset, both refuse every request |
-   | `BOARD_REVIEWER_ACTOR`        | the reviewer's Board actor, `<bridge principal>+reviewer` (what the Board gateway writes as); only its completions publish                         |
-   | `BOARD_PUBLICATION_WATCHER`   | optional: `paused` only to prove scheduled publication recovery (no watcher)                                                                       |
+   | Variable                      | Value                                                                                                                                               |
+   | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `GITHUB_APP_ID`               | App ID (or client ID)                                                                                                                               |
+   | `GITHUB_APP_PRIVATE_KEY`      | secret: the App's PEM private key; `\n`-escaped newlines are accepted                                                                               |
+   | `GITHUB_WEBHOOK_SECRET`       | secret: the App's webhook secret                                                                                                                    |
+   | `GITHUB_ALLOWED_REPOSITORIES` | enabled repositories, comma separated: `owner/name` for one repository, `owner/*` for every repository the App installation on that account reaches |
+   | `BOARD_REVIEW_CHANNEL`        | review channel, e.g. `review`; the Board gateway narrows the reviewer to it                                                                         |
+   | `BOARD_NAME`                  | optional: a named team board instead of the default one (must exist)                                                                                |
+   | `BOARD_PRODUCER_PROFILE`      | optional: producer profile, default `github-bridge`                                                                                                 |
+   | `GITHUB_API_URL`              | optional: GitHub API base, default `https://api.github.com`                                                                                         |
+   | `CRON_SECRET`                 | secret: random letters and digits, at least 16; authenticates the scheduled routes                                                                  |
+   | `REVIEWER_ACCESS_KEY`         | secret: the reviewer's key (`pnpm factory bridge-access`) for repository access and the Board gateway, 32+ chars; unset, both refuse every request  |
+   | `BOARD_REVIEWER_ACTOR`        | the reviewer's Board actor, `<bridge principal>+reviewer` (what the Board gateway writes as); only its completions publish                          |
+   | `BOARD_PUBLICATION_WATCHER`   | optional: `paused` only to prove scheduled publication recovery (no watcher)                                                                        |
 
    The Board gateway (`/api/board-gateway/…`, [how](docs/architecture.md#board-gateway)) uses `BOARD_REVIEW_CHANNEL`, `REVIEWER_ACCESS_KEY` and `BOARD_NAME`, and the deployment's own Board access below: it writes as `<bridge principal>+reviewer`.
 

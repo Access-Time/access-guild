@@ -497,6 +497,109 @@ describe("policy holds during reconciliation", () => {
   });
 });
 
+describe("enabling every repository of an account (owner/*)", () => {
+  const LEGACY = { owner: "acme", repo: "legacy", repositoryId: 1003 };
+  const OTHER = { owner: "other", repo: "app", repositoryId: 3001 };
+
+  it("reconciles every unarchived repository the account's installation reaches, and nothing else", async () => {
+    github.install(77, [WEB.repositoryId, API.repositoryId, LEGACY.repositoryId, 1004]);
+    github.install(78, [OTHER.repositoryId]);
+    github.addRepository("acme/docs", 1004);
+    github.addRepository("acme/legacy", LEGACY.repositoryId, { archived: true });
+    github.addPullRequest(OPENED);
+    github.addPullRequest({ ...API, number: 3, headSha: NEXT, baseSha: BASE });
+    github.addPullRequest({ ...LEGACY, number: 4, headSha: NEXT, baseSha: BASE });
+    github.addPullRequest({ ...OTHER, number: 5, headSha: NEXT, baseSha: BASE });
+    const handler = reconciler({ config: () => config({ allowedRepositories: ["acme/*"] }) });
+
+    const response = await handler(scheduledRun());
+
+    expect(response.status).toBe(200);
+    const report = (await response.json()) as RunReport;
+    expect(report.repositories).toEqual([
+      { repository: "acme/*", outcome: "listed", repositories: 3 },
+      { repository: "acme/api", outcome: "listed", openPullRequests: 1 },
+      { repository: "acme/docs", outcome: "listed", openPullRequests: 0 },
+      { repository: "acme/web", outcome: "listed", openPullRequests: 1 },
+    ]);
+    expect((await reviewTasks()).map((task) => task.labels?.repository).sort()).toEqual([
+      "acme/api",
+      "acme/web",
+    ]);
+    expect(github.calls.some((call) => call.path.startsWith("/repos/other/"))).toBe(false);
+    expect(github.calls.some((call) => call.path === "/repos/acme/legacy/pulls")).toBe(false);
+  });
+
+  it("lists a repository enabled both by name and by its owner once", async () => {
+    github.install(77, [WEB.repositoryId]);
+    github.addPullRequest(OPENED);
+    const handler = reconciler({
+      config: () => config({ allowedRepositories: ["acme/web", "acme/*"] }),
+    });
+
+    const report = (await (await handler(scheduledRun())).json()) as RunReport;
+
+    expect(report.repositories.map((entry) => entry.repository)).toEqual(["acme/*", "acme/web"]);
+    expect(github.calls.filter((call) => call.path === "/repos/acme/web/pulls")).toHaveLength(1);
+    expect(await reviewTasks()).toHaveLength(1);
+  });
+
+  it("finds a personal account's installation as well as an organization's", async () => {
+    github.personalAccounts.add("solo");
+    github.install(79, [4001]);
+    github.addPullRequest({
+      owner: "solo",
+      repo: "app",
+      repositoryId: 4001,
+      number: 1,
+      headSha: HEAD,
+      baseSha: BASE,
+    });
+    const handler = reconciler({ config: () => config({ allowedRepositories: ["solo/*"] }) });
+
+    const response = await handler(scheduledRun());
+
+    expect(response.status).toBe(200);
+    expect((await reviewTasks()).map((task) => task.labels?.repository)).toEqual(["solo/app"]);
+  });
+
+  it("rejects an account the App is not installed on and still reconciles the rest", async () => {
+    github.addPullRequest(OPENED);
+    const handler = reconciler({
+      config: () => config({ allowedRepositories: ["nobody/*", "acme/web"] }),
+    });
+
+    const response = await handler(scheduledRun());
+
+    expect(response.status).toBe(200);
+    const report = (await response.json()) as RunReport;
+    expect(report.repositories).toContainEqual({
+      repository: "nobody/*",
+      outcome: "rejected",
+      reason: "the App is not installed on this account, or was uninstalled",
+    });
+    expect((await reviewTasks()).map((task) => task.labels?.repository)).toEqual(["acme/web"]);
+  });
+
+  it("lists an account's repositories with a read-only token", async () => {
+    github.install(77, [WEB.repositoryId]);
+    github.addPullRequest(OPENED);
+
+    await reconciler({ config: () => config({ allowedRepositories: ["acme/*"] }) })(scheduledRun());
+
+    const accountTokens = github.calls.filter(
+      (call) =>
+        call.path.endsWith("/access_tokens") &&
+        !(call.body as { repository_ids?: unknown; repositories?: unknown }).repository_ids &&
+        !(call.body as { repositories?: unknown }).repositories,
+    );
+    expect(accountTokens).toHaveLength(1);
+    expect(accountTokens[0]?.body).toEqual({
+      permissions: { metadata: "read", pull_requests: "read" },
+    });
+  });
+});
+
 describe("unauthenticated invocations do nothing", () => {
   it.each([
     ["no authorization", null],

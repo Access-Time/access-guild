@@ -180,11 +180,13 @@ From `apps/github`, add the production variables. Mark secrets sensitive.
 | `GITHUB_APP_ID`               | the App ID                                                  |
 | `GITHUB_APP_PRIVATE_KEY`      | secret: the App's PEM private key                           |
 | `GITHUB_WEBHOOK_SECRET`       | secret: the App's webhook secret                            |
-| `GITHUB_ALLOWED_REPOSITORIES` | `owner/name`, comma separated                               |
+| `GITHUB_ALLOWED_REPOSITORIES` | `owner/name` or `owner/*`, comma separated (see below)      |
 | `BOARD_REVIEW_CHANNEL`        | `review`                                                    |
 | `CRON_SECRET`                 | secret: 16+ random letters and digits. Keep a private copy. |
 | `REVIEWER_ACCESS_KEY`         | secret: from the key file of Step 6                         |
 | `BOARD_REVIEWER_ACTOR`        | the reviewer's Board actor from Step 6                      |
+
+`owner/*` enables every repository of that account. The App installation decides which ones: with **All repositories**, every repository of the account is reviewed; with **Only select repositories**, only those you select. Archived repositories are skipped. Example: `access-time/*, partner/one-repo`.
 
 For the key, use the file. Do not paste it:
 

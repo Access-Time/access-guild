@@ -25,6 +25,7 @@ import {
   type PublicationRecord,
   publicationRecordOf,
 } from "./publication-record.ts";
+import { isRepositoryEnabled } from "./repository-policy.ts";
 import { renderReview } from "./review-body.ts";
 
 /**
@@ -469,9 +470,7 @@ async function acceptedReport(
   } catch {
     throw withheld("authority", "the task carries no valid review request");
   }
-  const enabled = config.allowedRepositories.some(
-    (name) => name.toLowerCase() === request.repository.fullName.toLowerCase(),
-  );
+  const enabled = isRepositoryEnabled(config.allowedRepositories, request.repository.fullName);
   if (!enabled) {
     throw withheld("authority", `${request.repository.fullName} is not an enabled repository`);
   }

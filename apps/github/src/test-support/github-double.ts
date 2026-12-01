@@ -78,6 +78,10 @@ export interface GitHubDouble {
   /** Removes an installation, as uninstalling the App or revoking it does. */
   uninstall(installationId: number): void;
   addPullRequest(pr: PullRequestFixture): void;
+  /** Lowercase logins of personal accounts; every other owner is an organization. */
+  personalAccounts: Set<string>;
+  /** A repository known to GitHub, with or without PRs, as an installation can list it. */
+  addRepository(fullName: string, repositoryId: number, options?: { archived?: boolean }): void;
   /** Every request answers this status until cleared, as during a GitHub outage. */
   outage: number | null;
   /** Every request answers GitHub's rate-limit 403 until cleared. */
@@ -134,6 +138,10 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
   const installationPermissions = new Map<number, Record<string, "read" | "write">>();
   const pulls = new Map<string, PullRequestFixture>();
   const repositoryIds = new Map<string, number>();
+  const archived = new Set<number>();
+  /** The account an installation is on: the owner of a repository it was granted. */
+  const installationOwner = (granted: Set<number>) =>
+    [...repositoryIds].find(([, id]) => granted.has(id))?.[0].split("/")[0];
   const tokens = new Map<
     string,
     { installationId: number; repositoryIds: Set<number>; permissions: Record<string, string> }
@@ -178,6 +186,11 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     },
     uninstall(installationId) {
       installations.delete(installationId);
+    },
+    personalAccounts: new Set(),
+    addRepository(fullName, repositoryId, options) {
+      repositoryIds.set(fullName.toLowerCase(), repositoryId);
+      if (options?.archived) archived.add(repositoryId);
     },
     addPullRequest(pr) {
       pulls.set(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase(), pr);
@@ -445,6 +458,39 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
         account: { login: owner },
         repository_selection: "selected",
         permissions: installationPermissions.get(installation[0]) ?? {},
+      });
+    }
+
+    const accountInstallationRoute = path.match(/^\/(orgs|users)\/([^/]+)\/installation$/);
+    if (req.method === "GET" && accountInstallationRoute) {
+      if (!appJwtValid(req.headers.authorization)) {
+        return send(res, 401, { message: "A JSON web token could not be decoded" });
+      }
+      const [, , owner = ""] = accountInstallationRoute;
+      // GitHub serves an organization's installation under /orgs and a person's under /users.
+      const isPerson = double.personalAccounts.has(owner.toLowerCase());
+      if ((accountInstallationRoute[1] === "users") !== isPerson) {
+        return send(res, 404, { message: "Not Found" });
+      }
+      const installation = [...installations].find(
+        ([, granted]) => installationOwner(granted) === owner.toLowerCase(),
+      );
+      if (!installation) return send(res, 404, { message: "Not Found" });
+      return send(res, 200, { id: installation[0], account: { login: owner } });
+    }
+
+    if (req.method === "GET" && path === "/installation/repositories") {
+      const grant = tokens.get(req.headers.authorization?.replace(/^(token|Bearer) /, "") ?? "");
+      if (!grant) return send(res, 401, { message: "Bad credentials" });
+      const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
+      const page = Number(url.searchParams.get("page") ?? 1);
+      const reached = [...repositoryIds]
+        .filter(([, id]) => grant.repositoryIds.has(id))
+        .sort(([, a], [, b]) => a - b)
+        .map(([fullName, id]) => ({ id, full_name: fullName, archived: archived.has(id) }));
+      return send(res, 200, {
+        total_count: reached.length,
+        repositories: reached.slice((page - 1) * perPage, page * perPage),
       });
     }
 

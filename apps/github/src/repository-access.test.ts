@@ -222,6 +222,18 @@ describe("repository access for a claimed review task", () => {
     expect(github.mintedTokens).toEqual([]);
   });
 
+  it("grants a repository enabled through its owner's owner/* entry, and refuses another owner's", async () => {
+    const id = await claimedTask();
+
+    const otherOwner = await handler({ allowedRepositories: ["acme-evil/*"] })(request(id));
+    expect(otherOwner.status).toBe(403);
+    expect(github.mintedTokens).toEqual([]);
+
+    const granted = await handler({ allowedRepositories: ["acme/*"] })(request(id));
+    expect(granted.status).toBe(200);
+    expect(github.mintedTokens).toHaveLength(1);
+  });
+
   it("answers 503 for a GitHub outage, so the reviewer retries within its budget", async () => {
     const id = await claimedTask();
     github.outage = 502;
