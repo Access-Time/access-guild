@@ -68,7 +68,7 @@ describe("bounded public page fetch for linked requirements", () => {
     const { seen, transport } = scripted({});
     const fetchPage = publicPageFetcher({
       resolve: resolveTo({
-        proxy: ["172.18.0.3"],
+        models: ["172.18.0.3"],
         "metadata.example.org": ["169.254.169.254"],
         "mixed.example.org": [PUBLIC, "10.0.0.8"],
         "v6.example.org": ["::1"],
@@ -81,7 +81,7 @@ describe("bounded public page fetch for linked requirements", () => {
       transport,
     });
     for (const url of [
-      "https://proxy/v1/models",
+      "https://models/v1/models",
       "https://metadata.example.org/latest",
       "https://mixed.example.org/spec.md",
       "https://v6.example.org/",

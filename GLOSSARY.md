@@ -123,8 +123,8 @@ _Avoid_: End-to-end test, smoke test
 A run of an acceptance command against local doubles (built bridge functions, the GitHub double, Board's local backend, a stand-in review analysis), so the operator's hosted run is not its first run. A rehearsal proves the pieces agree; it is not acceptance, which always uses the real services.
 
 **Model endpoint**:
-The OpenAI-compatible model API the reviewer calls, run outside this project (for example the model-proxy project, CLIProxyAPI in Docker). It holds the provider logins; the reviewer holds only the client key it issued. Eve reports the reviewer's model as `model-endpoint/<model>`.
-_Avoid_: proxy (inside this project), provider, AI Gateway
+The OpenAI-compatible model API the reviewer calls, run outside this project. The factory knows only its base URL (`MODEL_ENDPOINT_URL`) and the client key it issued. It holds the provider logins. Eve reports the reviewer's model as `model-endpoint/<model>`.
+_Avoid_: proxy, provider, AI Gateway
 
 **Integration**:
 Platform-specific capabilities that connect an external service to factory inputs and outputs. GitHub is the initial integration; others can be added independently.

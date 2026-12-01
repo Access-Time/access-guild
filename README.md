@@ -1,12 +1,17 @@
 # Access Guild factory
 
-Self-hosted AI development factory. Eve agents run in Docker and call an OpenAI-compatible model endpoint that runs outside this project (for example the separate model-proxy project); the GitHub bridge runs on Vercel; Vercel Board coordinates work. The first agent is the PR reviewer. See [architecture](docs/architecture.md) and [glossary](GLOSSARY.md).
+Self-hosted AI development factory. Eve agents run in Docker and call an OpenAI-compatible model endpoint that runs outside this project; the GitHub bridge runs on Vercel; Vercel Board coordinates work. The first agent is the PR reviewer. See [architecture](docs/architecture.md) and [glossary](GLOSSARY.md).
 
 ## Requirements
 
 Docker with Compose v2, Node 24 and pnpm 10 (`corepack enable` or `npm i -g pnpm@10`). Then `pnpm install`.
 
-A running OpenAI-compatible model endpoint and a client key it issued for the reviewer. The model-proxy project (CLIProxyAPI in Docker) is one: it holds the provider logins, serves `http://model-proxy:8317/v1` on its shared Docker network `model-proxy`, and writes one key file per client (`bin/model-proxy key add access-guild`). See that project's README.
+A running OpenAI-compatible model endpoint and a client key it issued for the reviewer, in a file. The factory needs only the endpoint's base URL and that key file. It does not run, start or join the endpoint.
+
+- A remote endpoint uses `https://`, for example `https://models.example.com/v1`.
+- An endpoint on the same machine uses `http://host.docker.internal:<port>/...`. The endpoint must publish that port on the host. On Linux, it must listen on an address the Docker bridge reaches, not only on `127.0.0.1`.
+
+Plain `http://` is refused for every other host, so the key never crosses a real network in clear text.
 
 ## Run the factory runtime
 
@@ -17,9 +22,9 @@ Credential bootstrap is separate from startup and only needs to happen once per 
 pnpm factory bootstrap
 
 # 2. Point the reviewer at the model endpoint and copy the client key it issued.
-#    The reviewer joins the endpoint's Docker network (--network, default model-proxy).
-pnpm factory model-endpoint --url http://model-proxy:8317/v1 \
-  --key-file ~/Workspace/model-proxy/state/keys/access-guild
+#    Same machine: --url http://host.docker.internal:<port>/v1
+pnpm factory model-endpoint --url https://<model endpoint host>/v1 \
+  --key-file <file holding the client key>
 
 # 3. Deploy the GitHub bridge to Vercel once (see "Deploy the GitHub bridge" below).
 
@@ -39,7 +44,7 @@ pnpm factory verify
 
 `up` refuses to start while the model endpoint URL or its key is missing (run `model-endpoint`), while the bridge URL or the reviewer access key is missing (run `bridge-access`), or while an old reviewer Board token from an earlier setup is still in the state directory (run `board-setup`, which deletes it).
 
-Upgrading from a setup that ran the proxy in this project: start the model-proxy project with your existing login volume (`bin/model-proxy init --auth-volume <the PROXY_AUTH_VOLUME your .env named>`), add a key for access-guild, and run `pnpm factory model-endpoint` as above. The next `pnpm factory up` removes the old `proxy` container from this project; it never removes the login volume. The old `.state/proxy/` and `.state/reviewer/proxy-key` files are no longer read, and you can delete them.
+Upgrading from a setup that joined the model endpoint's Docker network: run `pnpm factory model-endpoint` again with the endpoint's `https://` URL, or with `http://host.docker.internal:<port>/...` for an endpoint on the same machine. It removes `MODEL_NETWORK` from `.env`, and the reviewer joins no shared network. `bootstrap` also removes `MODEL_NETWORK` and `PROXY_AUTH_VOLUME` from an older `.env`. `pnpm factory up` never removes a Docker network or volume.
 
 Upgrading from a setup that used a reviewer Board token: older bootstraps created an empty `reviewer/board-token` file in the state directory, so `up` refuses to start until you run `pnpm factory board-setup --producer vercel:project:<bridge project id>:production` once (add `--channel <name>` if your review channel is not `review`). It deletes that file and writes the bridge producer actor.
 
@@ -118,12 +123,12 @@ The run is rehearsed in `infra/src/board-acceptance.rehearsal.test.ts`: the buil
 
 ### What bootstrap creates
 
-| Item                         | Location                     | Notes                                                                              |
-| ---------------------------- | ---------------------------- | ---------------------------------------------------------------------------------- |
-| Reviewer operator key        | `.state/reviewer/eve-key`    | bearer key for the reviewer API; mode 0400, directory 0700                         |
-| Model endpoint key           | `.state/reviewer/model-key`  | empty until `pnpm factory model-endpoint` copies it; mounted as a Compose secret   |
-| Reviewer access key (bridge) | `.state/reviewer/bridge-key` | empty until `pnpm factory bridge-access`; mounted as a Compose secret              |
-| Compose settings             | `.env`                       | non-secret: state dir, model endpoint and network, model, port, retention, uid/gid |
+| Item                         | Location                     | Notes                                                                            |
+| ---------------------------- | ---------------------------- | -------------------------------------------------------------------------------- |
+| Reviewer operator key        | `.state/reviewer/eve-key`    | bearer key for the reviewer API; mode 0400, directory 0700                       |
+| Model endpoint key           | `.state/reviewer/model-key`  | empty until `pnpm factory model-endpoint` copies it; mounted as a Compose secret |
+| Reviewer access key (bridge) | `.state/reviewer/bridge-key` | empty until `pnpm factory bridge-access`; mounted as a Compose secret            |
+| Compose settings             | `.env`                       | non-secret: state dir, model endpoint URL, model, port, retention, uid/gid       |
 
 `.state/` and `.env` are gitignored and excluded from image builds. Set `--state-dir` to keep state elsewhere.
 
@@ -131,7 +136,7 @@ On Linux hosts, Compose secrets keep their host owner and 0400 mode, so bootstra
 
 The reviewer never runs as root: a uid or gid of 0 (or a zero-padded or non-numeric id) is refused by bootstrap, by every command that reads `.env`, and by the image build itself, and `verify` checks the numeric ids of the running reviewer process against `.env`.
 
-`.env` is the only source of these settings. Compose would prefer a variable exported in your shell, so every `pnpm factory` command except `bootstrap` refuses to run while an exported `FACTORY_STATE_DIR`, `MODEL_ENDPOINT_URL`, `MODEL_NETWORK`, `REVIEWER_MODEL`, `REVIEWER_PORT`, `DIAGNOSTIC_RETENTION_DAYS`, `REVIEWER_UID` or `REVIEWER_GID` disagrees with it. Unset the variable, or change the setting with `pnpm factory bootstrap`.
+`.env` is the only source of these settings. Compose would prefer a variable exported in your shell, so every `pnpm factory` command except `bootstrap` refuses to run while an exported `FACTORY_STATE_DIR`, `MODEL_ENDPOINT_URL`, `REVIEWER_MODEL`, `REVIEWER_PORT`, `DIAGNOSTIC_RETENTION_DAYS`, `REVIEWER_UID` or `REVIEWER_GID` disagrees with it. Unset the variable, or change the setting with `pnpm factory bootstrap`.
 
 #### Changing the reviewer uid on an existing host
 

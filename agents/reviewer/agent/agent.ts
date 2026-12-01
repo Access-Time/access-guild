@@ -4,7 +4,8 @@ import { createEndpointModel } from "../src/model-endpoint.ts";
 
 export default defineAgent({
   model: createEndpointModel({
-    baseURL: process.env.MODEL_ENDPOINT_URL ?? "http://model-proxy:8317/v1",
+    // Read when the reviewer starts; `pnpm factory up` refuses to start without it.
+    baseURL: process.env.MODEL_ENDPOINT_URL ?? "",
     modelId: process.env.REVIEWER_MODEL ?? "gpt-6.1-sol",
     keyFile: process.env.MODEL_KEY_FILE ?? DEFAULT_SECRET_FILES.modelKey,
   }),

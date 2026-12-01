@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -42,7 +43,7 @@ const linux: HostUser = { platform: "linux", uid: 4242, gid: 4343 };
 /** The uid that actually owns the bootstrapped secret files in this test process. */
 const secretOwner = () => statSync(join(stateDir, "reviewer/eve-key")).uid;
 const read = (path: string) => readFileSync(path, "utf8");
-const ENDPOINT = "http://model-proxy:8317/v1";
+const ENDPOINT = "https://models.example.test/v1";
 /** A key file as the model endpoint's operator hands it over, outside the state directory. */
 const issuedKey = (value: string) => {
   const path = join(root, `issued-${value}`);
@@ -59,8 +60,8 @@ describe("credential bootstrap", () => {
     // Filled later by `model-endpoint` and `bridge-access`.
     expect(read(join(stateDir, "reviewer/model-key"))).toBe("");
     expect(read(join(stateDir, "reviewer/bridge-key"))).toBe("");
-    // Provider logins and the proxy config belong to the model endpoint, outside this project.
-    expect(existsSync(join(stateDir, "proxy"))).toBe(false);
+    // Provider logins and endpoint config belong to the model endpoint, outside this project.
+    expect(readdirSync(stateDir)).toEqual(["reviewer"]);
 
     for (const dir of [stateDir, join(stateDir, "reviewer")]) {
       expect(mode(dir)).toBe(0o700);
@@ -98,17 +99,20 @@ describe("credential bootstrap", () => {
     expect(readComposeSettings(envFile)).toMatchObject({
       REVIEWER_PORT: "3555",
       MODEL_ENDPOINT_URL: ENDPOINT,
-      MODEL_NETWORK: "model-proxy",
     });
     expect(result.created).toBe(false);
   });
 
-  it("drops the proxy login volume setting an older bootstrap wrote", () => {
-    writeFileSync(envFile, `FACTORY_STATE_DIR=${stateDir}\nPROXY_AUTH_VOLUME=old-auth\n`);
+  it("drops the model endpoint login volume and network settings an older bootstrap wrote", () => {
+    writeFileSync(
+      envFile,
+      `FACTORY_STATE_DIR=${stateDir}\nPROXY_AUTH_VOLUME=old-auth\nMODEL_NETWORK=old-network\n`,
+    );
 
     bootstrapState({ stateDir, envFile, host: mac });
 
     expect(readComposeSettings(envFile)).not.toHaveProperty("PROXY_AUTH_VOLUME");
+    expect(readComposeSettings(envFile)).not.toHaveProperty("MODEL_NETWORK");
   });
 
   it("records a configured local diagnostic retention and keeps it on later runs", () => {
@@ -428,7 +432,7 @@ describe("repository access through the GitHub bridge", () => {
 });
 
 describe("model endpoint outside this project", () => {
-  it("records the endpoint and network and copies the issued key as a 0400 secret", () => {
+  it("records the endpoint URL and copies the issued key as a 0400 secret", () => {
     bootstrapState({ stateDir, envFile, host: mac });
 
     const result = configureModelEndpoint({
@@ -437,46 +441,44 @@ describe("model endpoint outside this project", () => {
       keyFile: issuedKey("issued-key-1"),
     });
 
-    expect(result).toEqual({ url: ENDPOINT, network: "model-proxy" });
+    expect(result).toEqual({ url: ENDPOINT });
     expect(read(join(stateDir, "reviewer/model-key"))).toBe("issued-key-1\n");
     expect(mode(join(stateDir, "reviewer/model-key"))).toBe(0o400);
-    expect(readComposeSettings(envFile)).toMatchObject({
-      MODEL_ENDPOINT_URL: ENDPOINT,
-      MODEL_NETWORK: "model-proxy",
-    });
+    expect(readComposeSettings(envFile).MODEL_ENDPOINT_URL).toBe(ENDPOINT);
     expect(read(envFile)).not.toContain("issued-key-1");
     expect(JSON.stringify(result)).not.toContain("issued-key-1");
   });
 
-  it("replaces the key on a later run and keeps a chosen network", () => {
+  it("replaces the key and URL on a later run and drops a network an older setup recorded", () => {
     bootstrapState({ stateDir, envFile, host: mac });
-    configureModelEndpoint({
-      envFile,
-      url: ENDPOINT,
-      keyFile: issuedKey("issued-key-1"),
-      network: "shared-models",
-    });
+    configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
+    appendFileSync(envFile, "MODEL_NETWORK=old-network\n");
 
-    configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-2") });
+    const local = "http://host.docker.internal:4000/v1";
+    configureModelEndpoint({ envFile, url: local, keyFile: issuedKey("issued-key-2") });
 
     expect(read(join(stateDir, "reviewer/model-key"))).toBe("issued-key-2\n");
-    expect(readComposeSettings(envFile).MODEL_NETWORK).toBe("shared-models");
+    expect(readComposeSettings(envFile).MODEL_ENDPOINT_URL).toBe(local);
+    expect(readComposeSettings(envFile)).not.toHaveProperty("MODEL_NETWORK");
   });
 
-  it("accepts https anywhere, and plain http only for a host on a Docker network", () => {
+  it("accepts https anywhere, and plain http only for an endpoint on the same machine", () => {
     bootstrapState({ stateDir, envFile, host: mac });
     const keyFile = issuedKey("issued-key-1");
     for (const url of [
       "https://models.example.test/v1",
-      "http://host.docker.internal:8317/v1",
-      "http://model-proxy:8317/v1",
+      "https://models/v1",
+      "http://host.docker.internal:4000/v1",
+      "http://HOST.DOCKER.INTERNAL:4000/v1",
     ]) {
       expect(() => configureModelEndpoint({ envFile, url, keyFile }), url).not.toThrow();
     }
     for (const url of [
       "http://models.example.test/v1",
-      "http://10.0.0.5:8317/v1",
-      "http://localhost.example:8317/v1",
+      "http://10.0.0.5:4000/v1",
+      "http://localhost:4000/v1",
+      "http://models:4000/v1",
+      "http://host.docker.internal.example:4000/v1",
     ]) {
       expect(() => configureModelEndpoint({ envFile, url, keyFile }), url).toThrow(/clear text/);
     }
@@ -501,9 +503,6 @@ describe("model endpoint outside this project", () => {
     expect(() => configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: twoKeys })).toThrow(
       /exactly one key/,
     );
-    expect(() =>
-      configureModelEndpoint({ envFile, url: ENDPOINT, keyFile, network: "bad name" }),
-    ).toThrow(/network name/);
   });
 
   it("needs a bootstrapped state directory", () => {

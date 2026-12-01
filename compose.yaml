@@ -1,6 +1,6 @@
 # Self-hosted factory runtime: the reviewer Eve agent.
 # Run `pnpm factory bootstrap` and `pnpm factory model-endpoint`, then start with `pnpm factory up`.
-# The model endpoint (for example the separate model-proxy project) runs outside this project.
+# The model endpoint runs outside this project; the reviewer gets only its URL and a client key.
 # Plain `docker compose up` skips the factory's env-override, secret-access and volume-ownership checks.
 # The GitHub bridge is deployed separately to Vercel and is intentionally absent here.
 name: access-guild-factory
@@ -53,8 +53,9 @@ services:
       # Repository caches and per-attempt snapshot bindings (never checked out or executed).
       REVIEW_WORKSPACE_DIR: /var/lib/reviewer/repos
     secrets: [reviewer_model_key, reviewer_eve_key, reviewer_bridge_key]
-    # default: outbound to GitHub and the bridge. model: the shared network of the model endpoint.
-    networks: [default, model]
+    # A model endpoint on the same machine is reached at http://host.docker.internal:<port>.
+    # Docker Desktop defines this name; the entry also defines it on Linux.
+    extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - reviewer-data:/app/agents/reviewer/.eve/.workflow-data
       - reviewer-evidence:/var/lib/reviewer/evidence
@@ -73,13 +74,6 @@ secrets:
   # (empty until `pnpm factory bridge-access`).
   reviewer_bridge_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/bridge-key
-
-networks:
-  # The model endpoint's shared Docker network (model-proxy by default). External, so Compose
-  # never deletes it; `pnpm factory up` creates it when absent.
-  model:
-    external: true
-    name: ${MODEL_NETWORK:-model-proxy}
 
 volumes:
   # Eve session/workflow storage, kept across container replacement.
