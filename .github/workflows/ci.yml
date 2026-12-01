@@ -28,7 +28,7 @@ jobs:
       - name: Validate Compose configuration
         env:
           FACTORY_STATE_DIR: /tmp/factory-state
-          MODEL_ENDPOINT_URL: http://model-proxy:8317/v1
+          MODEL_ENDPOINT_URL: https://models.example.test/v1
         run: docker compose config --quiet
       - name: Build reviewer image
         run: docker build -f agents/reviewer/Dockerfile -t access-guild/reviewer:ci .

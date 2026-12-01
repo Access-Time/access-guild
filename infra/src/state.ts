@@ -15,11 +15,9 @@ export interface ComposeSettings {
   FACTORY_STATE_DIR: string;
   /**
    * The OpenAI-compatible model endpoint the reviewer calls, set by `pnpm factory model-endpoint`.
-   * It runs outside this project (for example the model-proxy project).
+   * It runs outside this project.
    */
   MODEL_ENDPOINT_URL?: string;
-  /** The model endpoint's shared Docker network the reviewer joins; Compose defaults to model-proxy. */
-  MODEL_NETWORK?: string;
   REVIEWER_MODEL: string;
   REVIEWER_PORT: string;
   /** Local diagnostic evidence retention in days. Board and provider retention are separate. */
@@ -43,9 +41,15 @@ export interface ComposeSettings {
 const BOARD_SETTINGS = ["BOARD_REVIEW_CHANNEL", "BOARD_TRUSTED_PRODUCER"] as const;
 /**
  * Settings older setups wrote and nothing reads now: the Board team and name (the Board gateway
- * fixes them) and the proxy login volume (the model endpoint runs outside this project).
+ * fixes them), a login volume and a Docker network for the model endpoint (the endpoint is now
+ * only a URL and a client key).
  */
-const RETIRED_SETTINGS = ["BOARD_TEAM", "BOARD_NAME", "PROXY_AUTH_VOLUME"] as const;
+const RETIRED_SETTINGS = [
+  "BOARD_TEAM",
+  "BOARD_NAME",
+  "PROXY_AUTH_VOLUME",
+  "MODEL_NETWORK",
+] as const;
 
 export const DEFAULT_RETENTION_DAYS = "30";
 /** The `node` user's ids in the reviewer base image. */
@@ -166,9 +170,6 @@ export const SECRET_FILES = {
  * `pnpm factory model-endpoint` copies it from the file the endpoint's operator gave.
  */
 export const MODEL_KEY_FILE = "reviewer/model-key";
-
-/** The shared Docker network of the model-proxy project, which Compose uses when none is set. */
-export const DEFAULT_MODEL_NETWORK = "model-proxy";
 
 /**
  * Where older setups stored the reviewer's Vercel token for Board. The reviewer now holds no
@@ -309,12 +310,7 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
     REVIEWER_UID: ids.uid,
     REVIEWER_GID: ids.gid,
   };
-  for (const key of [
-    ...BOARD_SETTINGS,
-    "GITHUB_BRIDGE_URL",
-    "MODEL_ENDPOINT_URL",
-    "MODEL_NETWORK",
-  ] as const) {
+  for (const key of [...BOARD_SETTINGS, "GITHUB_BRIDGE_URL", "MODEL_ENDPOINT_URL"] as const) {
     const value = previous[key];
     if (value) settings[key] = value;
   }
@@ -463,32 +459,24 @@ export function configureBridgeAccess(setup: BridgeAccessSetup): {
   };
 }
 
-/** Docker network names: what `docker network create` accepts. */
-const NETWORK_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
-/** A single-label host (a container or alias on a Docker network) or Docker's host alias. */
-const LOCAL_HOST = /^([a-z0-9][a-z0-9-]*|host\.docker\.internal)$/i;
+/** Docker's alias for the machine that runs the reviewer container (see `extra_hosts` in Compose). */
+const SAME_MACHINE_HOST = "host.docker.internal";
 
 export interface ModelEndpointSetup {
   envFile: string;
-  /** The OpenAI-compatible base URL, such as http://model-proxy:8317/v1. */
+  /** The OpenAI-compatible base URL, such as https://models.example.com/v1. */
   url: string;
   /** The file holding the client key the model endpoint issued for the reviewer. */
   keyFile: string;
-  /** The model endpoint's shared Docker network; defaults to the setting in place or model-proxy. */
-  network?: string;
 }
 
 /**
  * Points the reviewer at an OpenAI-compatible model endpoint that runs outside this project, and
  * copies the client key it issued into the state directory (0400). The key is never printed or
- * written to `.env`. Plain HTTP is accepted only for a host on a Docker network (a single-label
- * name such as `model-proxy`, or `host.docker.internal`), so the key never crosses a network in
- * clear text.
+ * written to `.env`. Plain HTTP is accepted only for an endpoint on the same machine
+ * (`host.docker.internal`), so the key never crosses a real network in clear text.
  */
-export function configureModelEndpoint(setup: ModelEndpointSetup): {
-  url: string;
-  network: string;
-} {
+export function configureModelEndpoint(setup: ModelEndpointSetup): { url: string } {
   const previous = readComposeSettings(setup.envFile);
   if (!previous.FACTORY_STATE_DIR) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
@@ -507,13 +495,11 @@ export function configureModelEndpoint(setup: ModelEndpointSetup): {
       "The model endpoint URL must not carry credentials; pass the client key with --key-file.",
     );
   }
-  if (url.protocol === "http:" && !LOCAL_HOST.test(url.hostname)) {
+  if (url.protocol === "http:" && url.hostname.toLowerCase() !== SAME_MACHINE_HOST) {
     throw new Error(
-      `Plain http:// is accepted only for a host on a Docker network (such as model-proxy or host.docker.internal), not ${url.hostname}; use https:// so the key is never sent in clear text.`,
+      `Plain http:// is accepted only for an endpoint on the same machine (${SAME_MACHINE_HOST}), not ${url.hostname}; use https:// so the key is never sent in clear text.`,
     );
   }
-  const network = setup.network ?? previous.MODEL_NETWORK ?? DEFAULT_MODEL_NETWORK;
-  if (!NETWORK_NAME.test(network)) throw new Error(`Invalid Docker network name "${network}".`);
   let key: string;
   try {
     key = readFileSync(setup.keyFile, "utf8").trim();
@@ -529,7 +515,6 @@ export function configureModelEndpoint(setup: ModelEndpointSetup): {
   const base = url.toString().replace(/\/+$/, "");
   const settings = { ...previous } as ComposeSettings;
   settings.MODEL_ENDPOINT_URL = base;
-  settings.MODEL_NETWORK = network;
   writeComposeSettings(setup.envFile, settings);
-  return { url: base, network };
+  return { url: base };
 }
