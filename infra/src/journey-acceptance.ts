@@ -83,9 +83,11 @@ export const COMPANION_RUNS: CompanionRun[] = [
     evidence: "docs/evidence/factory-foundation/acceptance.json",
   },
   {
-    covers: "hosted claim loss, takeover, bounded retries and restart recovery of review work",
-    command: "pnpm factory board-verify --evidence docs/evidence/eve-board-task-execution/recovery",
-    evidence: "docs/evidence/eve-board-task-execution/recovery/acceptance.json",
+    covers:
+      "the reviewer's hosted Board lifecycle through the gateway: untrusted and held work left alone, the accepted report, the gateway's refusals",
+    command:
+      "pnpm factory board-verify … --evidence docs/evidence/eve-board-task-execution/gateway",
+    evidence: "docs/evidence/eve-board-task-execution/gateway/acceptance.json",
   },
   {
     covers: "five-minute reconciliation of a PR whose delivery GitHub never made",
@@ -117,7 +119,8 @@ export const FAULT_INJECTION = [
     tests: ["apps/github/src/publication-recovery.test.ts"],
   },
   {
-    behavior: "claim loss mid-attempt, stale owner refused, crash between report and completion",
+    behavior:
+      "claim loss mid-attempt, stale owner refused, takeover of a lapsed claim, bounded retries, crash between report and completion, restart recovery",
     tests: [
       "agents/reviewer/src/review-worker.test.ts",
       "agents/reviewer/src/review-recovery.test.ts",

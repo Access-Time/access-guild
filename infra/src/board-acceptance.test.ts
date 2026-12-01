@@ -32,23 +32,17 @@ function headsOf(bundle: string): Record<string, string> {
   }
 }
 
-/** The bridge's review request for a manual review of the fixture PR in an acceptance repository. */
+/** The bridge's review request for the automatic review of the fixture PR in an acceptance repository. */
 function bridgeRequest(fixture: BoardVerifyRepository, number: number, baseRef: string) {
   const url = "https://github.com/acme/acceptance";
   const request: ReviewRequest = {
     schema: REVIEW_REQUEST_SCHEMA,
-    requestId: `github:1001:pr:${number}:manual:9200000001`,
-    trigger: {
-      kind: "manual",
-      commentId: 9_200_000_001,
-      commentUrl: `${url}/pull/${number}#issuecomment-9200000001`,
-      requestedBy: { login: "maintainer", id: 501 },
-      authorization: { kind: "repository-permission", role: "write" },
-    },
+    requestId: `github:1001:pr:${number}:head:${fixture.headSha}:automatic`,
+    trigger: { kind: "automatic" },
     source: {
       kind: "github-webhook",
-      event: "issue_comment",
-      action: "created",
+      event: "pull_request",
+      action: "opened",
       deliveryId: "acceptance-1",
       installationId: 77,
       receivedAt: new Date().toISOString(),

@@ -26,8 +26,9 @@ import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptanc
  * functions (webhook, repository access, Board gateway) over real HTTP in front of a local Board,
  * the GitHub double, and the reviewer's real Board runtime as its own process, reaching Board
  * only through the gateway with its reviewer access key. Its model follows a script; the review
- * tools, the staged fixture and the lifecycle are the reviewer's own. It proves the run end to
- * end before the operator's hosted run, never hosted behavior.
+ * tools, the staged fixture and the lifecycle are the reviewer's own. When the run asks for the
+ * acceptance PR, GitHub's signed opening is delivered to the bridge. It proves the run end to end
+ * before the operator's hosted run, never hosted behavior.
  */
 const ACCEPTANCE_PR = 31;
 /** A PR of the same repository that is not at the fixture's commits. */
@@ -40,6 +41,7 @@ let eve: ScriptedEve;
 let dir: string;
 let reviewer: BoardVerifyReviewer & { close(): Promise<void> };
 let options: BoardAcceptanceOptions;
+let pullRequests: Record<number, Parameters<typeof pullRequestEvent>[0]>;
 
 /** What the scripted model reads of the fixture change, then its review. */
 const reading = [
@@ -122,11 +124,6 @@ function rehearsalReviewer(
       for (const fixture of fixtures) await acceptanceFixtures(workspace).stage(fixture);
     },
     clearFixtures: () => acceptanceFixtures(workspace).clear(),
-    async kill() {
-      if (!child) return;
-      child.kill("SIGKILL");
-      await exited(child);
-    },
     async stop() {
       if (!child) return;
       child.kill("SIGTERM");
@@ -176,18 +173,7 @@ beforeAll(async () => {
   const other = { ...pr, number: OTHER_PR, headSha: "e".repeat(40) };
   rehearsal.github.addPullRequest(pr);
   rehearsal.github.addPullRequest(other);
-  rehearsal.github.grantRole(pr.repositoryId, "maintainer", "write");
-  // GitHub delivered the PRs' openings; their automatic reviews were settled before the run.
-  for (const opened of [pr, other]) {
-    const sent = delivery(pullRequestEvent(opened));
-    const admitted = await fetch(rehearsal.webhookUrl, {
-      method: "POST",
-      headers: sent.headers,
-      body: await sent.text(),
-    });
-    const { taskId } = (await admitted.json()) as { taskId: string };
-    await rehearsal.team.tasks.cancel(taskId, "reviewed before the run");
-  }
+  pullRequests = { [pr.number]: pr, [other.number]: other };
 
   eve = await startScriptedEve(workspace, () => ({ calls: reading, result: review }), {
     turnMs: 400,
@@ -214,13 +200,10 @@ beforeAll(async () => {
   }
   options = {
     bridgeUrl: origin,
-    webhookSecret: WEBHOOK_SECRET,
     reviewerKey: REVIEWER_ACCESS_KEY,
     channel: "review",
     trustedProducer: `${BRIDGE_PRINCIPAL}+github-bridge`,
     repository: "acme/web",
-    pr: ACCEPTANCE_PR,
-    requester: { login: "maintainer", id: 501 },
     idleSeconds: 2,
     waitSeconds: 30,
     evidenceDir: join(dir, "evidence"),
@@ -238,14 +221,13 @@ const timing = {
   pollMs: 100,
   holdMs: 1_500,
   shortLeases: [REVIEWER_LEASE_SECONDS],
-  reviewerLeaseSeconds: REVIEWER_LEASE_SECONDS,
   skewMs: 500,
   startMs: 20_000,
   claimWaitMs: 1_500,
 };
 
-/** Runs board-verify and answers whether it passed and its FAIL lines. */
-async function verify(overrides: Partial<BoardAcceptanceOptions>) {
+/** Runs board-verify, opening PR `opens` when asked, and answers whether it passed and its FAIL lines. */
+async function verify(overrides: Partial<BoardAcceptanceOptions>, opens = ACCEPTANCE_PR) {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const passed = await boardAcceptance(
     { ...options, ...overrides },
@@ -254,6 +236,17 @@ async function verify(overrides: Partial<BoardAcceptanceOptions>) {
       reviewer,
       secrets: { "reviewer access key": REVIEWER_ACCESS_KEY, "webhook secret": WEBHOOK_SECRET },
       timing,
+      async openPullRequest() {
+        const sent = delivery(
+          pullRequestEvent(pullRequests[opens] as (typeof pullRequests)[number]),
+        );
+        const admitted = await fetch(rehearsal.webhookUrl, {
+          method: "POST",
+          headers: sent.headers,
+          body: await sent.text(),
+        });
+        expect(admitted.status).toBe(202);
+      },
     },
   );
   const lines = log.mock.calls.map(([line]) => String(line));
@@ -262,18 +255,6 @@ async function verify(overrides: Partial<BoardAcceptanceOptions>) {
 }
 
 describe("board-verify against the deployment rehearsal", () => {
-  it("stops before admitting anything when the acceptance PR is not at the fixture's commits", async () => {
-    const { passed, failed } = await verify({ pr: OTHER_PR, evidenceDir: undefined });
-
-    expect(passed).toBe(false);
-    expect(failed).toEqual([
-      expect.stringContaining(
-        "the acceptance PR was admitted by the bridge at the fixture's commits",
-      ),
-    ]);
-    expect(failed[0]).toContain("--fixture-repository");
-  }, 30_000);
-
   it("stops when the gateway does not take the reviewer access key it was given", async () => {
     const { passed, failed } = await verify({
       reviewerKey: `${REVIEWER_ACCESS_KEY}-rotated`,
@@ -286,7 +267,7 @@ describe("board-verify against the deployment rehearsal", () => {
     ]);
   }, 30_000);
 
-  it("passes: bridge-admitted tasks, staged real analysis, the accepted report, gateway refusals, ownership and recovery", async () => {
+  it("passes: the opened PR's task held, then reviewed from the staged fixture, the accepted report and gateway refusals", async () => {
     const { passed, lines, failed } = await verify({});
 
     expect(failed).toEqual([]);
@@ -298,7 +279,9 @@ describe("board-verify against the deployment rehearsal", () => {
     expect(evidence).not.toContain(REVIEWER_ACCESS_KEY);
     expect(evidence).not.toContain(WEBHOOK_SECRET);
     for (const name of [
+      "the bridge admitted the acceptance PR at the fixture's commits",
       "the bridge admitted the trusted task as the bridge producer",
+      "reviewer leaves the trusted task alone while another process holds it",
       "report is the real review analysis of the fixture staged under the bridge's request id",
       "the gateway refuses the reviewer creating a task",
       "the gateway refuses the reviewer starting a thread",
@@ -306,10 +289,18 @@ describe("board-verify against the deployment rehearsal", () => {
       "the gateway refuses the reviewer changing the task's labels",
       "the gateway refuses the reviewer reading a thread in another channel",
       "the gateway refuses the reviewer replying in another channel",
-      "after the competing lease ran out, the reviewer took the task over",
-      "killed attempt: after its lease ran out, the restarted reviewer resumed",
     ]) {
       expect(lines).toContainEqual(expect.stringContaining(`PASS  ${name}`));
     }
-  }, 240_000);
+  }, 120_000);
+
+  it("stops before holding anything when the opened PR is not at the fixture's commits", async () => {
+    const { passed, failed } = await verify({ evidenceDir: undefined }, OTHER_PR);
+
+    expect(passed).toBe(false);
+    expect(failed).toEqual([
+      expect.stringContaining("the bridge admitted the acceptance PR at the fixture's commits"),
+    ]);
+    expect(failed[0]).toContain("--fixture-repository");
+  }, 30_000);
 });

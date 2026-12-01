@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -12,11 +12,13 @@ import {
   type ReviewReport,
   type ReviewResult,
 } from "@access-guild/contracts/review-report";
-import type { Board, MessageView } from "@vercel/board";
-import { type ReviewerGateway, reviewerGateway } from "./board-gateway-client.ts";
-import { type OwnershipEvidence, ownershipAcceptance } from "./board-ownership.ts";
-import { wholeThread } from "./board-records.ts";
-import { type RecoveryEvidence, recoveryAcceptance } from "./board-recovery.ts";
+import { type Board, BoardError, type MessageView } from "@vercel/board";
+import {
+  type GatewayClaim,
+  type ReviewerGateway,
+  reviewerGateway,
+} from "./board-gateway-client.ts";
+import { wholeThread } from "./board-thread.ts";
 import { compose, type DockerContext, execInReviewer, runningReviewerContainer } from "./docker.ts";
 import {
   listSessions,
@@ -24,30 +26,26 @@ import {
   type SessionReference,
   showSessions,
 } from "./evidence.ts";
-import { type BoardVerifyRepository, boardVerifyRepository } from "./review-acceptance.ts";
+import {
+  BOARD_VERIFY_BRANCHES,
+  type BoardVerifyRepository,
+  boardVerifyRepository,
+} from "./review-acceptance.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 
 export interface BoardAcceptanceOptions {
-  /** The deployed bridge's origin (`GITHUB_BRIDGE_URL`): its webhook and its Board gateway. */
+  /** The deployed bridge's origin (`GITHUB_BRIDGE_URL`): its Board gateway. */
   bridgeUrl: string;
-  /** Operator-held copy of the App's webhook secret, used only to sign acceptance deliveries. */
-  webhookSecret: string;
   /** The reviewer access key: the reviewer's own, to act as the reviewer through the gateway. */
   reviewerKey: string;
   channel: string;
   /** The bridge producer actor the reviewer trusts (`BOARD_TRUSTED_PRODUCER`). */
   trustedProducer: string;
-  /** Enabled acceptance repository and its open PR between the fixture's branches. */
+  /** Enabled acceptance repository, where the operator opens the PR between the fixture's branches. */
   repository: string;
-  pr: number;
-  /**
-   * The GitHub account named as the author of the run's synthetic `@reviewer review` comments:
-   * one with write access to the repository, or on the bridge's automation allowlist.
-   */
-  requester: { login: string; id: number };
   /** Seconds the reviewer must stay idle with only untrusted work on Board. */
   idleSeconds: number;
-  /** Seconds to wait for each trusted task's completion. */
+  /** Seconds to wait for the acceptance PR's task, and for its completion. */
   waitSeconds: number;
   evidenceDir?: string | undefined;
 }
@@ -62,8 +60,6 @@ export interface BoardVerifyReviewer {
   /** Stages fixtures in the reviewer's workspace, keyed by the bridge's request id. */
   stage(fixtures: StagedFixture[]): void | Promise<void>;
   clearFixtures(): void | Promise<void>;
-  /** SIGKILL: no shutdown, no claim release. */
-  kill(): void | Promise<void>;
   /** A graceful stop, as `docker compose stop` does. */
   stop(): void | Promise<void>;
   /** Starts the stopped or killed reviewer again on the same workspace and evidence. */
@@ -74,12 +70,10 @@ export interface BoardVerifyReviewer {
 export interface BoardVerifyTiming {
   /** Between reads of Board while waiting for the reviewer. */
   pollMs: number;
-  /** How long held work is watched to see the reviewer leave it alone. */
+  /** Between renewals of the claim the run holds while the reviewer must leave the task alone. */
   holdMs: number;
-  /** Leases a stand-in asks for, shortest first (Board may refuse the shorter ones). */
+  /** Leases the run asks for, shortest first (Board may refuse the shorter ones). */
   shortLeases: number[];
-  /** The longest lease the reviewer holds, which a killed reviewer's claim runs out after. */
-  reviewerLeaseSeconds: number;
   /** Clock skew allowed between Board and this host. */
   skewMs: number;
   /** How long a started reviewer may take to reach Board. */
@@ -92,15 +86,19 @@ const HOSTED_TIMING: BoardVerifyTiming = {
   pollMs: 3_000,
   holdMs: 10_000,
   shortLeases: [30, 60],
-  reviewerLeaseSeconds: 300,
   skewMs: 15_000,
   startMs: 180_000,
   claimWaitMs: 30_000,
 };
 
 export interface BoardAcceptanceDependencies {
-  /** Your Vercel login on the team board: observes, and cancels or reopens as a person would. */
+  /** Your Vercel login on the team board: observes, and cancels as a person would. */
   operator: Board;
+  /**
+   * Asks the operator to open the acceptance PR now, while the reviewer is stopped. The hosted run
+   * prints the instruction; a rehearsal opens the PR itself.
+   */
+  openPullRequest?: (instruction: string) => void | Promise<void>;
   reviewer: BoardVerifyReviewer;
   /** Values that must never appear in what the run reads or writes, by label. */
   secrets: Record<string, string>;
@@ -145,12 +143,26 @@ export function stagedFixtureFor(
   };
 }
 
-/** The bridge's request id for a manual review of `pr` asked for in comment `commentId`. */
-const manualRequestId = (repositoryId: number, pr: number, commentId: number) =>
-  `github:${repositoryId}:pr:${pr}:manual:${commentId}`;
-
 /** Hosted Board leases are capped at five minutes; allow clock skew between Board and host. */
 const LEASE_CAP_MS = 5 * 60_000 + 15_000;
+
+/** Claims a task as the reviewer's own actor with the shortest lease the board grants. */
+async function claimShort(
+  gateway: ReviewerGateway,
+  id: string,
+  leases: number[],
+): Promise<GatewayClaim> {
+  let last: unknown;
+  for (const lease of leases) {
+    try {
+      return await gateway.claim(id, { lease });
+    } catch (error) {
+      last = error;
+      if (!(error instanceof BoardError && error.status === 400)) throw error;
+    }
+  }
+  throw last;
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const hex = (bytes: number) => randomBytes(bytes).toString("hex");
@@ -166,13 +178,14 @@ const identities = (logs: string) => [
 ];
 
 /**
- * Hosted acceptance of the reviewer's Board lifecycle through the deployed bridge. Every trusted
- * task is admitted by the bridge itself, from a signed synthetic `@reviewer review` delivery for
- * the acceptance PR, so it carries the bridge producer actor the reviewer trusts; the reviewer
- * reviews it from the fixture staged under the bridge's request id. The run acts as the reviewer
- * only through the Board gateway, with the reviewer access key, to prove the gateway's refusals
- * and to stand in for crashed reviewer processes. Your Vercel login observes, and cancels and
- * reopens tasks as a person would.
+ * Hosted acceptance of the reviewer's Board lifecycle through the deployed bridge. The trusted task
+ * is the one the bridge admits when the operator opens the acceptance PR, so it carries the bridge
+ * producer actor the reviewer trusts. The run stops the reviewer before the PR is opened, then
+ * holds the task as the reviewer's own actor through the Board gateway while it stages the fixture
+ * and offers the restarted reviewer only untrusted work. Released, the task is reviewed from the
+ * fixture staged under the bridge's request id. The run acts as the reviewer only through the
+ * gateway, with the reviewer access key, also to prove the gateway's refusals. Your Vercel login
+ * observes, and cancels tasks as a person would.
  */
 export async function boardAcceptance(
   options: BoardAcceptanceOptions,
@@ -195,7 +208,6 @@ export async function boardAcceptance(
     return pass;
   };
   const origin = new URL(options.bridgeUrl).origin;
-  const webhookUrl = `${origin}/api/github/webhook`;
   const gateway: ReviewerGateway = reviewerGateway(
     `${origin}/api/board-gateway`,
     options.reviewerKey,
@@ -208,11 +220,19 @@ export async function boardAcceptance(
   const repo = boardVerifyRepository();
   const untrusted: { name: string; task: MessageView }[] = [];
   const refusals: { name: string; status: number | null; code: string | null }[] = [];
-  const admitted: MessageView[] = [];
+  let acceptance: MessageView | undefined;
   let elsewhere: MessageView | undefined;
   let reviewerActor = "";
-  let ownership: OwnershipEvidence | null = null;
-  let recovery: RecoveryEvidence | null = null;
+  let pr: number | null = null;
+  const startReviewer = async () => {
+    const started = identities(reviewer.logs()).length;
+    await reviewer.start();
+    for (const deadline = Date.now() + timing.startMs; Date.now() < deadline; ) {
+      if (identities(reviewer.logs()).length > started) return;
+      await sleep(Math.min(2_000, timing.pollMs));
+    }
+    throw new Error(`the started reviewer did not reach Board within ${timing.startMs / 1000}s`);
+  };
   try {
     const identity = identities(reviewer.logs()).at(-1)?.[1];
     let me: { actor: string } | undefined;
@@ -231,44 +251,6 @@ export async function boardAcceptance(
     }
     reviewerActor = identity as string;
 
-    // The acceptance PR, as the bridge admitted it: the fixture's commits, and no review work
-    // waiting that the reviewer would take up during the run.
-    const prTasks = (
-      await operator.tasks.list({
-        channel,
-        state: "all",
-        label: { kind: "review", repository: options.repository, pr: String(options.pr) },
-      })
-    ).tasks;
-    const automatic = prTasks.find(
-      (summary) =>
-        summary.message.labels?.trigger === "automatic" &&
-        summary.message.task?.owner === bridgePrincipal,
-    );
-    let template: ReviewRequest | undefined;
-    try {
-      template = automatic ? parseReviewTaskText(automatic.message.text) : undefined;
-    } catch {}
-    const fixtureMatches = !!template && stagedFixtureFor(template, repo) !== null;
-    if (
-      !record(
-        "the acceptance PR was admitted by the bridge at the fixture's commits",
-        fixtureMatches,
-        {
-          repository: options.repository,
-          pr: options.pr,
-          task: automatic?.message.id ?? null,
-          head: template?.pullRequest.head.sha ?? null,
-          fixtureHead: repo.headSha,
-          hint: fixtureMatches
-            ? undefined
-            : "Push the fixture (`pnpm factory board-verify --fixture-repository DIR`) and open the PR from its branches after installing the App.",
-        },
-      ) ||
-      !template
-    ) {
-      return await finish();
-    }
     const pending = (
       await operator.tasks.list({ channel, state: "all", label: { kind: "review" } })
     ).tasks.filter((summary) => ["ready", "claimed"].includes(summary.message.task?.state ?? ""));
@@ -283,77 +265,82 @@ export async function boardAcceptance(
     ) {
       return await finish();
     }
-    const request = template;
 
-    // Trusted tasks: the bridge admits each from a signed synthetic `@reviewer review` comment
-    // delivery, after its fixture is staged under the request id the bridge will give it.
-    let commentId = 9_300_000_000 + Number.parseInt(hex(3), 16) * 100;
-    const admit = async (label: string): Promise<{ task: MessageView; request: ReviewRequest }> => {
-      commentId += 1;
-      const requestId = manualRequestId(
-        request.repository.id,
-        request.pullRequest.number,
-        commentId,
-      );
-      const fixture = stagedFixtureFor({ ...request, requestId }, repo) as StagedFixture;
-      await reviewer.stage([fixture]);
-      const body = JSON.stringify({
-        action: "created",
-        issue: {
-          number: request.pullRequest.number,
-          pull_request: { url: request.pullRequest.url },
-        },
-        comment: {
-          id: commentId,
-          html_url: `${request.pullRequest.url}#issuecomment-${commentId}`,
-          body: `@reviewer review\n\nboard-verify ${run}: ${label}`,
-          user: options.requester,
-          performed_via_github_app: null,
-        },
-        repository: {
-          id: request.repository.id,
-          full_name: request.repository.fullName,
-          html_url: request.repository.url,
-        },
-        installation: { id: request.source.installationId },
-      });
-      const response = await doFetch(webhookUrl, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-github-event": "issue_comment",
-          "x-github-delivery": `acceptance-${randomUUID()}`,
-          "x-hub-signature-256": `sha256=${createHmac("sha256", options.webhookSecret).update(body).digest("hex")}`,
-        },
-        body,
-      });
-      const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-      if (
-        response.status !== 202 ||
-        json.requestId !== requestId ||
-        typeof json.taskId !== "string"
-      ) {
-        throw new Error(
-          `the bridge did not admit the ${label} review task (${response.status} ${String(json.outcome)}: ${String(json.reason ?? "")}); is ${options.requester.login} allowed to request reviews?`,
+    // The reviewer stops, so the task the bridge admits for the acceptance PR waits for the run.
+    // Its last claim-and-wait ends within the gateway's cap.
+    await reviewer.stop();
+    await sleep(timing.claimWaitMs);
+    const askedAt = Date.now();
+    await (deps.openPullRequest ?? console.log)(
+      `Open the acceptance PR now, from ${BOARD_VERIFY_BRANCHES.head} into ${BOARD_VERIFY_BRANCHES.base} in ${options.repository} (close an earlier one first):\n  gh pr create --repo ${options.repository} --base ${BOARD_VERIFY_BRANCHES.base} --head ${BOARD_VERIFY_BRANCHES.head} --title "board-verify ${run}" --body "Acceptance fixture."\nWaiting up to ${options.waitSeconds}s for the bridge to admit its review task…`,
+    );
+    for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
+      acceptance = (
+        await operator.tasks.list({
+          channel,
+          state: "all",
+          label: { kind: "review", repository: options.repository },
+        })
+      ).tasks
+        .map((summary) => summary.message)
+        .find(
+          (message) =>
+            message.labels?.trigger === "automatic" &&
+            message.task?.owner === bridgePrincipal &&
+            message.task?.state === "ready" &&
+            Date.parse(message.createdAt) >= askedAt - timing.skewMs,
         );
-      }
-      const { message } = await operator.thread(json.taskId);
-      admitted.push(message);
-      return { task: message, request: parseReviewTaskText(message.text) };
-    };
+      if (acceptance) break;
+      await sleep(timing.pollMs);
+    }
+    let request: ReviewRequest | undefined;
+    try {
+      request = acceptance ? parseReviewTaskText(acceptance.text) : undefined;
+    } catch {}
+    pr = request?.pullRequest.number ?? null;
+    const fixture = request ? stagedFixtureFor(request, repo) : null;
+    if (
+      !record("the bridge admitted the acceptance PR at the fixture's commits", !!fixture, {
+        repository: options.repository,
+        task: acceptance?.id ?? null,
+        pr,
+        head: request?.pullRequest.head.sha ?? null,
+        fixtureHead: repo.headSha,
+        hint: fixture
+          ? undefined
+          : "Push the fixture (`pnpm factory board-verify --fixture-repository DIR`) and open the PR from its branches after installing the App.",
+      }) ||
+      !acceptance ||
+      !request ||
+      !fixture
+    ) {
+      return await finish();
+    }
+    const created = acceptance;
+    const trusted = request;
+    record(
+      "the bridge admitted the trusted task as the bridge producer",
+      created.by.actor === options.trustedProducer,
+      { task: created.id, by: created.by.actor, requestId: trusted.requestId },
+    );
 
+    // The run holds the task as the reviewer's own actor, stages its fixture in the started
+    // reviewer, and offers it only untrusted work meanwhile.
+    const hold = await claimShort(gateway, created.id, timing.shortLeases);
+    await startReviewer();
+    await reviewer.stage([fixture]);
     const sessionsBefore = new Set(reviewer.sessions().map((session) => session.sessionId));
     // Work the reviewer must leave alone: valid review requests with the bridge's labels, made by
     // another principal (your login), one of them under the bridge producer's profile name.
     const untrustedTask = async (name: string, as: Board) => {
-      const fake = { ...request, requestId: `board-verify:${run}:${untrusted.length}` };
+      const fake = { ...trusted, requestId: `board-verify:${run}:${untrusted.length}` };
       const { task } = await as.tasks.create(channel, {
         text: formatReviewTaskText(fake),
         labels: {
           kind: "review",
-          repository: request.repository.fullName,
-          pr: String(request.pullRequest.number),
-          head: request.pullRequest.head.sha,
+          repository: trusted.repository.fullName,
+          pr: String(trusted.pullRequest.number),
+          head: trusted.pullRequest.head.sha,
           trigger: "automatic",
           acceptance: "board-verify",
         },
@@ -367,7 +354,10 @@ export async function boardAcceptance(
       operator.as("github-bridge"),
     );
     console.log(`Waiting ${options.idleSeconds}s with only untrusted work on Board…`);
-    await sleep(options.idleSeconds * 1000);
+    for (const until = Date.now() + options.idleSeconds * 1000; Date.now() < until; ) {
+      await sleep(Math.max(0, Math.min(timing.holdMs, until - Date.now())));
+      await hold.renew(timing.shortLeases[0]);
+    }
     for (const { name, task } of untrusted) {
       const { message, replies } = await wholeThread(operator, task.id);
       const touched = replies.some((reply) => reply.by.actor === reviewerActor);
@@ -377,6 +367,14 @@ export async function boardAcceptance(
         { task: task.id, state: message.task?.state, epoch: message.task?.epoch, touched },
       );
     }
+    const held = await wholeThread(operator, created.id);
+    record(
+      "reviewer leaves the trusted task alone while another process holds it",
+      held.message.task?.state === "claimed" &&
+        held.message.task.epoch === hold.epoch &&
+        held.replies.length === 0,
+      { task: created.id, state: held.message.task?.state, epoch: held.message.task?.epoch },
+    );
     const idleSessions = reviewer.sessions().filter((s) => !sessionsBefore.has(s.sessionId));
     record(
       "no model sessions while idle or offered only untrusted work",
@@ -387,19 +385,10 @@ export async function boardAcceptance(
       },
     );
 
-    // A trusted task: claimed, reviewed in a fresh session and completed with an accepted report.
-    const { task: created, request: trusted } = await admit("trusted");
+    // The trusted task: claimed, reviewed in a fresh session and completed with an accepted report.
+    await hold.release();
     const admittedAt = Date.now();
-    record(
-      "the bridge admitted the trusted task as the bridge producer",
-      created.by.actor === options.trustedProducer,
-      {
-        task: created.id,
-        by: created.by.actor,
-        requestId: trusted.requestId,
-      },
-    );
-    console.log(`Trusted task ${created.id} admitted; waiting up to ${options.waitSeconds}s…`);
+    console.log(`Trusted task ${created.id} released; waiting up to ${options.waitSeconds}s…`);
     let task: MessageView | undefined;
     for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
       task = (await wholeThread(operator, created.id)).message;
@@ -596,90 +585,6 @@ export async function boardAcceptance(
       { task: created.id, tasksBefore, tasksAfter },
     );
 
-    // Claim loss while reasoning: a person cancels a trusted task as soon as its attempt starts.
-    // The stale owner must store no report and cannot complete it.
-    const { task: lossTask } = await admit("claim-loss");
-    let canceledDuringAttempt = false;
-    for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
-      const { message, replies: so } = await wholeThread(operator, lossTask.id);
-      if (message.task?.state === "completed") break;
-      if (so.some((reply) => reply.by.actor === reviewerActor)) {
-        await operator.tasks.cancel(lossTask.id, "board-verify: called off while reviewing");
-        canceledDuringAttempt = true;
-        break;
-      }
-      await sleep(Math.min(250, timing.pollMs));
-    }
-    let lossLogged = false;
-    for (const deadline = Date.now() + 120_000; canceledDuringAttempt && Date.now() < deadline; ) {
-      lossLogged = stoppedByClaimLoss(reviewer.logs(), lossTask.id);
-      if (lossLogged) break;
-      await sleep(timing.pollMs);
-    }
-    const loss = await wholeThread(operator, lossTask.id);
-    const lossLogs = reviewer.logs();
-    record(
-      "claim lost during the attempt: the stale owner stored no report and did not complete the task",
-      canceledDuringAttempt &&
-        lossLogged &&
-        loss.message.task?.state === "canceled" &&
-        loss.message.task.result === null &&
-        !loss.replies.some((reply) => reply.attachments.length > 0) &&
-        !lossLogs.includes(`task ${lossTask.id} completed`),
-      {
-        task: lossTask.id,
-        canceledDuringAttempt,
-        hint: canceledDuringAttempt ? undefined : "the review finished before the cancel; rerun",
-        state: loss.message.task?.state,
-        reviewerLog: lossLogs
-          .split("\n")
-          .filter((line) => line.includes(lossTask.id))
-          .map((line) => line.replace(/^.*\[board-worker\] /, "")),
-      },
-    );
-
-    const startReviewer = async () => {
-      const started = identities(reviewer.logs()).length;
-      await reviewer.start();
-      for (const deadline = Date.now() + timing.startMs; Date.now() < deadline; ) {
-        if (identities(reviewer.logs()).length > started) return;
-        await sleep(Math.min(2_000, timing.pollMs));
-      }
-      throw new Error(`the started reviewer did not reach Board within ${timing.startMs / 1000}s`);
-    };
-    // Ownership and bounds across processes: held claims, expiry, takeover, stale owners.
-    ownership = await ownershipAcceptance({
-      operator,
-      gateway,
-      channel,
-      reviewerActor,
-      admit: async (label) => (await admit(label)).task,
-      waitSeconds: options.waitSeconds,
-      timing,
-      record,
-      reviewerLogs: () => reviewer.logs(),
-      sessions: () => reviewer.sessions(),
-      stopReviewer: () => reviewer.stop(),
-      startReviewer,
-    });
-    // Recovery of interrupted work: crashes at each step of an attempt, and a real kill/restart.
-    recovery = await recoveryAcceptance({
-      operator,
-      gateway,
-      channel,
-      reviewerActor,
-      admit,
-      waitSeconds: options.waitSeconds,
-      timing,
-      completedEarlier: [created.id],
-      record,
-      reviewerLogs: () => reviewer.logs(),
-      sessions: () => reviewer.sessions(),
-      sessionEvidence: (sessionId) => reviewer.sessionEvidence(sessionId),
-      killReviewer: () => reviewer.kill(),
-      stopReviewer: () => reviewer.stop(),
-      startReviewer,
-    });
     return await finish({
       task: created.id,
       request: trusted,
@@ -692,13 +597,21 @@ export async function boardAcceptance(
     record("board-verify ran to the end", false, { error: (error as Error).message });
     return await finish();
   } finally {
-    for (const task of [...untrusted.map(({ task }) => task), ...admitted]) {
+    for (const task of [
+      ...untrusted.map(({ task }) => task),
+      ...(acceptance ? [acceptance] : []),
+    ]) {
       const state = (await operator.thread(task.id).catch(() => null))?.message.task?.state;
       if (state === "ready" || state === "claimed" || state === "blocked") {
         await operator.tasks.cancel(task.id, "board-verify acceptance task").catch(() => {});
       }
     }
     if (elsewhere) await operator.delete(elsewhere.id).catch(() => {});
+    if (!reviewer.running()) {
+      await startReviewer().catch(() =>
+        console.log("The reviewer did not start again; run `pnpm factory up`."),
+      );
+    }
     try {
       await reviewer.clearFixtures();
     } catch {
@@ -725,7 +638,7 @@ export async function boardAcceptance(
               generatedAt: new Date().toISOString(),
               bridge: new URL(options.bridgeUrl).origin,
               board: { channel, trustedProducer: options.trustedProducer },
-              acceptancePr: { repository: options.repository, pr: options.pr },
+              acceptancePr: { repository: options.repository, pr },
               reviewer: reviewerActor,
               run,
               untrusted: untrusted.map(({ name, task }) => ({ name, task: task.id })),
@@ -744,8 +657,6 @@ export async function boardAcceptance(
                     })),
                   }
                 : null,
-              ownership,
-              recovery,
               checks,
             },
             null,
@@ -798,7 +709,6 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
     sessionEvidence: (sessionId) => showSessions(ctx, sessionId),
     stage: (staged) => void fixtures({ stage: staged }),
     clearFixtures: () => void fixtures({ clear: true }),
-    kill: () => void compose(ctx, ["kill", "reviewer"]),
     stop: () => void compose(ctx, ["stop", "reviewer"]),
     start: () => void compose(ctx, ["start", "reviewer"]),
   };

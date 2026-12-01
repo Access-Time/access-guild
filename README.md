@@ -85,40 +85,36 @@ Each task gets an execution budget: the review deadline (`REVIEW_DEADLINE_MINUTE
 
 #### Hosted Board acceptance
 
-`pnpm factory board-verify` proves the reviewer's Board lifecycle on the hosted board through the deployed bridge. The bridge admits every trusted task, so the tasks carry the bridge producer actor the reviewer trusts. Your Vercel login only observes, and cancels or reopens tasks as a person would.
+`pnpm factory board-verify` proves the reviewer's Board lifecycle on the hosted board through the deployed bridge. Its trusted task is the one the bridge admits when you open the acceptance PR, so the task carries the bridge producer actor the reviewer trusts. Your Vercel login only observes, and cancels tasks as a person would.
 
-Before the first run, prepare the acceptance PR once:
+Before the first run, push the fixture once:
 
 1. Write the fixture repository: `pnpm factory board-verify --fixture-repository /tmp/board-verify-fixture`.
-2. Push its two branches to an enabled acceptance repository (one in `GITHUB_ALLOWED_REPOSITORIES` with the App installed). The command prints the `git push` and `gh pr create` lines.
-3. Open the PR from `board-verify-change` into `board-verify-base` and keep it open. The fixture's commits are the same on every run, so the PR stays valid.
-4. Let the reviewer review the PR's automatic task, or cancel that task. The run refuses to start while review work waits.
+2. Push its two branches to an enabled acceptance repository (one in `GITHUB_ALLOWED_REPOSITORIES` with the App installed). The command prints the `git push` line. The fixture's commits are the same on every run.
 
-Then run, with the reviewer up (`pnpm factory up`):
+Then run, with the reviewer up (`pnpm factory up`) and no acceptance PR open:
 
 ```sh
-pnpm factory board-verify --team <team slug> [--board-name NAME] \
-  --repo OWNER/NAME --pr N --webhook-secret-file PATH --requester LOGIN [--requester-id N] \
-  [--idle 90] [--wait 600] [--evidence docs/evidence/eve-board-task-execution]
+pnpm factory board-verify --team <team slug> [--board-name NAME] --repo OWNER/NAME \
+  [--idle 90] [--wait 600] [--evidence docs/evidence/eve-board-task-execution/gateway]
 ```
 
-`--requester` is a GitHub account with write access to the repository (or on the bridge's automation allowlist). The run signs synthetic `@reviewer review` comment deliveries by that account with your copy of the webhook secret, and the bridge admits one manual review task per delivery. The CLI reads the account's numeric ID from GitHub's public API unless you give `--requester-id`. The bridge URL, review channel and trusted producer come from `bridge-access` and `board-setup`. The reviewer access key comes from the state directory.
-
-Before each delivery, the run stages the fixture's git bundle in the reviewer's workspace volume through `docker compose exec`, keyed by the request id the bridge will give the task (`github:<repository id>:pr:<n>:manual:<comment id>`). The reviewer's real review analysis (Eve, the review tools, model endpoint and model) reads that task from the fixture instead of through repository access. A staged fixture serves only the bridge request it was staged for, at the same repository, PR and commits. The run clears the fixtures afterwards.
+The run stops the reviewer, then asks you to open the PR from `board-verify-change` into `board-verify-base` and prints the `gh pr create` line. Open it while the run waits. Each run needs a new PR, because the bridge reviews a PR head only once: close the PR from an earlier run first. The bridge URL, review channel and trusted producer come from `bridge-access` and `board-setup`. The reviewer access key comes from the state directory.
 
 The run acts as the reviewer only through the bridge's Board gateway with the reviewer access key, as `<bridge principal>+reviewer`. What it checks:
 
-- The reviewer's logged Board identity is the actor the gateway gives the key. The acceptance PR is at the fixture's commits, and no other review work waits.
-- With only untrusted work on Board for `--idle` seconds (tasks by your login, one of them under the profile name `github-bridge`), the reviewer starts no model session and leaves the tasks unclaimed.
-- A trusted task is claimed under a lease of at most five minutes, recorded, reviewed in one fresh Eve session after the claim by the real analysis of the staged fixture (Standards review performed, the changed file inspected), and completed with a contract-valid report whose digest the completion names. The thread, report and reviewer logs carry no credential.
+- The reviewer's logged Board identity is the actor the gateway gives the key, and no other review work waits.
+- The bridge admits the opened PR at the fixture's commits as the bridge producer.
+- The run claims that task through the gateway with the shortest lease Board grants, starts the reviewer again, and stages the fixture's git bundle in the reviewer's workspace volume through `docker compose exec`, keyed by the task's request id. The reviewer's real review analysis (Eve, the review tools, model endpoint and model) then reads the task from the fixture instead of through repository access.
+- While the run holds the task, and with only untrusted work on Board for `--idle` seconds (tasks by your login, one of them under the profile name `github-bridge`), the reviewer starts no model session, leaves the untrusted tasks unclaimed and leaves the held task alone.
+- After the run releases its claim, the reviewer claims the task under a lease of at most five minutes, records it, reviews it in one fresh Eve session by the real analysis of the staged fixture (Standards review performed, the changed file inspected), and completes it with a contract-valid report whose digest the completion names. The thread, report and reviewer logs carry no credential.
 - The gateway refuses the reviewer's key for task creation, a top-level post, an edit of the bridge's task, a label change, and reading or replying to a thread in another channel. The refused requests change nothing on Board.
-- A task that you cancel during its attempt stays canceled, with nothing stored or completed by the reviewer.
-- Ownership and bounds: the run stops the reviewer, has the bridge admit three tasks, and claims them as the reviewer's own actor through the gateway with the shortest lease Board grants, recording crashed attempts as a reviewer process would. (While the reviewer runs, its claim-and-wait takes every new task first.) After the reviewer starts again, it leaves the held tasks alone. Once the leases run out, it takes over the task with budget left and completes it as attempt 2 of the same budget, and fails the tasks whose retries or deadline are spent with INCOMPLETE evidence and no model session. The stale claims are then refused (`claim_lost`).
-- Recovery: stand-ins crash after recording a session that no longer exists, after storing a report, after storing one for another snapshot, after storing one past their lease, and after failing a task without its settlement record (which you then reopen). The reviewer reconciles each. Then the run kills the reviewer mid-attempt, has the bridge admit work while it is down, and restarts it. The restarted reviewer resumes the killed attempt's recorded Eve session and leaves completed tasks alone.
 
-Real analysis takes minutes per task, so `--wait` defaults to 600 seconds and a full run takes well over half an hour. The run cancels its tasks that are still open afterwards and deletes the thread it posted in the other channel. Evidence is scanned for secrets before it is written.
+Real analysis takes minutes, so `--wait` defaults to 600 seconds. Afterwards the run cancels its tasks that are still open, deletes the thread it posted in the other channel, clears the fixtures and starts the reviewer again if it is stopped. The completed review is published on the acceptance PR as any other. Evidence is scanned for secrets before it is written.
 
-The run is rehearsed in `infra/src/board-acceptance.rehearsal.test.ts`: the built bridge functions, the GitHub double, a local Board, and the reviewer's Board runtime as its own process with a scripted model. The hosted run is still pending the bridge's deployment: it is the first proof on Vercel's board that the operator's login may cancel and reopen tasks the bridge owns, and of the gateway's refusals there.
+Claim loss mid-attempt, takeover of a lapsed claim, bounded retries and restart recovery need several trusted tasks at once. The bridge admits one task per PR head, so these are proven only against the local backend (`agents/reviewer/src/review-worker.test.ts`, `review-recovery.test.ts`).
+
+The run is rehearsed in `infra/src/board-acceptance.rehearsal.test.ts`: the built bridge functions, the GitHub double, a local Board, and the reviewer's Board runtime as its own process with a scripted model. The hosted run is still pending the bridge's deployment: it is the first proof of the gateway's refusals on Vercel's board.
 
 ### What bootstrap creates
 
