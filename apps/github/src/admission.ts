@@ -11,6 +11,7 @@ import {
   GitHubUnavailable,
   type PullRequestState,
 } from "./github-app.ts";
+import { isRepositoryEnabled } from "./repository-policy.ts";
 import { requirementReferences } from "./requirements.ts";
 import {
   type PullRequestTasks,
@@ -25,7 +26,10 @@ export interface BridgeConfig {
   webhookSecret: string;
   appId: string;
   privateKey: string;
-  /** `owner/name` of repositories the factory reviews; compared case-insensitively. */
+  /**
+   * Repositories the factory reviews: `owner/name`, or `owner/*` for every repository the App
+   * installation on that account reaches. Compared case-insensitively (`repository-policy.ts`).
+   */
   allowedRepositories: readonly string[];
   reviewChannel: string;
   githubApiUrl: string;
@@ -146,9 +150,7 @@ export async function admitPullRequest(
     details,
   });
   const repository = intake.repository;
-  const allowed = config.allowedRepositories.some(
-    (name) => name.toLowerCase() === repository.full_name.toLowerCase(),
-  );
+  const allowed = isRepositoryEnabled(config.allowedRepositories, repository.full_name);
   if (!allowed) return result(403, "rejected", { reason: "repository not enabled" });
 
   const github = new GitHubApp({

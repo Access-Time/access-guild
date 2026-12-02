@@ -1,7 +1,6 @@
 import { type BridgeConfig, BridgeConfigError } from "./admission.ts";
 import type { BoardGatewayConfig } from "./board-gateway.ts";
-
-const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+import { parseAllowedRepositories, RepositoryPolicyError } from "./repository-policy.ts";
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
@@ -16,11 +15,12 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
  * never its value.
  */
 export function configFromEnvironment(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
-  const allowedRepositories = required(env, "GITHUB_ALLOWED_REPOSITORIES")
-    .split(/[\s,]+/)
-    .filter(Boolean);
-  if (!allowedRepositories.every((name) => REPOSITORY.test(name))) {
-    throw new BridgeConfigError("GITHUB_ALLOWED_REPOSITORIES must list owner/name entries");
+  let allowedRepositories: string[];
+  try {
+    allowedRepositories = parseAllowedRepositories(required(env, "GITHUB_ALLOWED_REPOSITORIES"));
+  } catch (error) {
+    if (error instanceof RepositoryPolicyError) throw new BridgeConfigError(error.message);
+    throw error;
   }
   const channel = required(env, "BOARD_REVIEW_CHANNEL");
   return {

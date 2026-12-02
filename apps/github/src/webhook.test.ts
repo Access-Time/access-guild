@@ -908,6 +908,37 @@ describe("repository policy and installation access", () => {
     expect(github.calls).toEqual([]);
   });
 
+  it("admits any repository of an account enabled with owner/*, and no other account's", async () => {
+    const other = { ...OPENED, repo: "new-service", repositoryId: 2003 };
+    const elsewhere = { ...OPENED, owner: "acme-evil", repositoryId: 2004 };
+    github.install(77, [OPENED.repositoryId, other.repositoryId]);
+    github.install(78, [elsewhere.repositoryId]);
+    github.addPullRequest(other);
+    github.addPullRequest(elsewhere);
+    const handler = createWebhookHandler({
+      config: () => ({
+        webhookSecret: WEBHOOK_SECRET,
+        appId: github.appId,
+        privateKey: github.privateKey,
+        allowedRepositories: ["acme/*"],
+        reviewChannel: CHANNEL,
+        githubApiUrl: github.url,
+      }),
+      board: team.as("github-bridge"),
+      log: () => {},
+    });
+
+    const admitted = await handler(delivery(pullRequestEvent(other)));
+    const refused = await handler(delivery(pullRequestEvent(elsewhere)));
+
+    expect(admitted.status).toBe(202);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ reason: "repository not enabled" });
+    expect((await reviewTasks()).map((task) => task.message.labels?.repository)).toEqual([
+      "acme/new-service",
+    ]);
+  });
+
   it("rejects an enabled repository the App installation was not granted", async () => {
     github.install(77, [9999]);
 

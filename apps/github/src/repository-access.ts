@@ -13,6 +13,7 @@ import {
   GitHubAppRejected,
   GitHubUnavailable,
 } from "./github-app.ts";
+import { isRepositoryEnabled } from "./repository-policy.ts";
 import { reviewerAccessRefusal } from "./reviewer-access-key.ts";
 
 /** The Board reads the route needs: its own identity and a task's thread root. */
@@ -128,9 +129,7 @@ export function createRepositoryAccessHandler(
       throw new Refused(403, "task carries no valid review request");
     }
     const { repository } = review;
-    const enabled = config.allowedRepositories.some(
-      (name) => name.toLowerCase() === repository.fullName.toLowerCase(),
-    );
+    const enabled = isRepositoryEnabled(config.allowedRepositories, repository.fullName);
     if (!enabled) throw new Refused(403, `${repository.fullName} is not an enabled repository`);
 
     const github = new GitHubApp({
