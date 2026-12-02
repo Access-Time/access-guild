@@ -7,7 +7,7 @@ Self-hosted AI development factory. Start with [architecture](docs/architecture.
 | Path               | Owns                                                                                                                                                                                     |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agents/reviewer/` | Reviewer Eve agent: its own package, Dockerfile and runtime, including its Board task lifecycle through the bridge's Board gateway. `agent/` is Eve config; `src/` holds tested helpers. |
-| `infra/`           | Operator CLI (`pnpm factory …`): credential bootstrap, model endpoint setup, startup, real acceptance checks.                                                                            |
+| `infra/`           | Operator CLI (`pnpm factory …`): guided setup, credential bootstrap, model endpoint setup, startup, real acceptance checks.                                                              |
 | `compose.yaml`     | Self-hosted runtime: the reviewer. The model endpoint runs outside this project; the reviewer gets only its URL and a client key.                                                        |
 | `apps/github/`     | GitHub bridge, its own Vercel project (not Compose): signed webhook intake admitting Board review tasks, the reviewer's Board gateway, and publication of accepted results to GitHub.    |
 | `packages/`        | Shared exchange contracts (`contracts/`: review request and review report/result); integration packages arrive with a real consumer.                                                     |

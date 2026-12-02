@@ -15,7 +15,15 @@ Plain `http://` is refused for every other host, so the key never crosses a real
 
 ## Run the factory runtime
 
-Credential bootstrap is separate from startup and only needs to happen once per machine.
+The setup wizard does the local setup in one command. It needs the model endpoint, the GitHub App and the bridge's Vercel project first ([setup guide](docs/setup.md), [Deploy the GitHub bridge](#deploy-the-github-bridge)):
+
+```sh
+pnpm factory setup
+```
+
+It checks Node and Docker, bootstraps credentials, checks that the model endpoint refuses no key and accepts the reviewer's key, and points the reviewer at the bridge. It reads the project id from `apps/github/.vercel/project.json` when the bridge is linked in this checkout. Then it proves, with one read-only call through the Board gateway (`GET /me`), that the deployed bridge holds the same reviewer access key. Until it does, it prints the one `vercel env add REVIEWER_ACCESS_KEY` command and checks again on request. Last, it starts the reviewer and offers `verify`. It skips the steps that are done and asks only what it cannot find, so it is safe to run again. Every answer is also a flag: `--endpoint-url`, `--key-file`, `--bridge-url`, `--project-id`, `--verify` or `--no-verify`. Without a terminal it asks nothing: a missing answer names its flag.
+
+By hand, the same steps are below. Credential bootstrap is separate from startup and only needs to happen once per machine.
 
 ```sh
 # 1. Provision local credentials (idempotent; never prints secret values).
@@ -65,8 +73,8 @@ The reviewer holds no Board or Vercel credential and no GitHub App key. It reach
 ```sh
 pnpm factory bridge-access --url https://<bridge production domain>
 # then, from apps/github (the command prints the path of the key file):
-vercel env add REVIEWER_ACCESS_KEY production --sensitive < <state dir>/reviewer/bridge-key
-vercel deploy --prod
+tr -d '\n' < <state dir>/reviewer/bridge-key | vercel env add REVIEWER_ACCESS_KEY production --sensitive
+# and redeploy production (Deployments → ⋯ → Redeploy), so the bridge reads the new value
 ```
 
 `bridge-access` stores the bridge URL once as `GITHUB_BRIDGE_URL` in `.env` (the repository-access route); the reviewer derives the Board gateway from the same origin. It prints both routes and the actor the reviewer writes as on Board, `<bridge principal>+reviewer`. The key is generated once in the state directory (0400) and never printed; `--rotate` replaces it (update the bridge variable too). The App also needs **Repository contents: Read-only** (see [Deploy the GitHub bridge](#deploy-the-github-bridge)).
@@ -192,8 +200,8 @@ Local diagnostic retention defaults to 30 days. Change it with `pnpm factory boo
 
 The bridge (`apps/github`) is its own Vercel project and never part of Compose. It admits eligible newly opened, non-draft PRs of enabled repositories as review tasks on Board ([how](docs/architecture.md#github-bridge)). It reviews each PR head once. When a review fails, the PR author closes and reopens the PR to get a [review retry](docs/architecture.md#review-retry); nothing else retries it. Every five minutes it [reconciles](docs/architecture.md#reconciliation) enabled repositories' open PRs with Board, so missed deliveries are recovered without duplicate work. When the reviewer completes a review task with an accepted report, a hosted Board watcher wakes the bridge, which [publishes](docs/architecture.md#publication) the report as one COMMENT review on the reviewed commit and records the publication status on the task. Every five minutes it also [recovers](docs/architecture.md#publication) deliveries a missed wake-up, a GitHub outage or a crash left unfinished, from the saved report and without a second review. Each five-minute schedule is a Vercel Cron Job, which needs a **Pro or Enterprise** team: Hobby allows cron jobs at most daily and fails the deployment. Setting it up is an explicit operator step: nothing in `pnpm validate` or tests touches GitHub, Vercel or the hosted Board.
 
-1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permissions **Pull requests: Read and write** (read for admission; write only to publish COMMENT reviews, the one write the bridge makes), **Issues: Read-only** (the reviewer reads issues a PR closes or links as its specification), **Metadata: Read-only** (always granted) and **Contents: Read-only** (the reviewer's repository access), optionally **Checks: Read-only** and **Commit statuses: Read-only** so reviews can cite existing CI results, event subscription **Pull request**. Install it on **selected repositories** only. An App that was already installed and subscribed to **Issue comment** for manual re-review can drop that subscription: the bridge now ignores comments. Note the App ID and generate a private key.
-2. **Vercel project**: from `apps/github`, `vercel link` a new project with Root Directory `apps/github` and Framework Preset "Other"; keep "Include files outside the root directory" on (the bridge uses the workspace's `packages/contracts`). `vercel.json` sets install and build; the build writes Build Output API functions with Node.js 24 and the reconciliation cron job.
+1. **GitHub App** (owner account of the repositories): webhook URL `https://<production domain>/api/github/webhook`, a random webhook secret (keep a copy in a private file outside the repository for acceptance), repository permissions **Pull requests: Read and write** (read for admission; write only to publish COMMENT reviews, the one write the bridge makes), **Issues: Read-only** (the reviewer reads issues a PR closes or links as its specification), **Metadata: Read-only** (always granted) and **Contents: Read-only** (the reviewer's repository access), optionally **Checks: Read-only** and **Commit statuses: Read-only** so reviews can cite existing CI results, event subscription **Pull request**. Install it on **selected repositories** only. Create the App before the bridge has a domain with the webhook inactive: GitHub then hides the event subscriptions, so turn the webhook on with its URL and subscribe to **Pull request** once the domain exists. An App that was already installed and subscribed to **Issue comment** for manual re-review can drop that subscription: the bridge now ignores comments. Note the App ID and generate a private key.
+2. **Vercel project**: import the repository in the Vercel dashboard (Git integration), or from `apps/github` `vercel link` a new project, with Root Directory `apps/github` and Framework Preset "Other"; keep "Include files outside the root directory" on (the bridge uses the workspace's `packages/contracts`). `vercel.json` sets install and build; the build writes Build Output API functions with Node.js 24 and the reconciliation cron job.
 3. **Production environment variables** (mark secrets sensitive):
 
    | Variable                      | Value                                                                                                                                               |
