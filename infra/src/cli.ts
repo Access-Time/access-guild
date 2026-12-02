@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
@@ -25,6 +26,7 @@ import {
 import { journeyAcceptance } from "./journey-acceptance.ts";
 import { publicationAcceptance } from "./publication-acceptance.ts";
 import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptance.ts";
+import { type SetupPrompt, setup } from "./setup.ts";
 import {
   BRIDGE_KEY_FILE,
   bootstrapState,
@@ -44,6 +46,14 @@ import { verify } from "./verify.ts";
 
 const USAGE = `Usage: pnpm factory <command> [options]
 
+  setup [--endpoint-url URL] [--key-file PATH] [--bridge-url URL] [--project-id ID]
+        [--verify | --no-verify]
+                 Guided setup of this checkout, from nothing to a running reviewer: checks
+                 Node and Docker, bootstraps credentials, checks and sets the model endpoint,
+                 points the reviewer at the bridge, proves the deployed bridge accepts the
+                 reviewer access key, starts the reviewer and offers \`verify\`. Needs the GitHub
+                 App and the bridge's Vercel project (docs/setup.md). Skips what is done and
+                 asks only what it cannot find; safe to run again. Never prints a secret.
   bootstrap [--model ID] [--port N] [--state-dir DIR] [--retention-days N]
                  Provision local credentials and Compose settings (idempotent).
                  Local diagnostic retention defaults to 30 days.
@@ -275,11 +285,68 @@ function reviewerSettings(): Record<string, string | undefined> {
   };
 }
 
+/** Why Docker with Compose v2 cannot be used here, or undefined when it can. */
+function dockerProblem(): string | undefined {
+  const version = spawnSync("docker", ["compose", "version", "--short"], { encoding: "utf8" });
+  if (version.error) return "Docker is not installed; install Docker with Compose v2.";
+  if (version.status !== 0 || !/^v?2\./.test(version.stdout.trim())) {
+    return "Docker Compose v2 is not available (`docker compose version`); install or update Docker.";
+  }
+  const info = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], {
+    encoding: "utf8",
+  });
+  if (info.status !== 0) return "Docker is not running; start Docker and run setup again.";
+  return undefined;
+}
+
+/** The bridge's Vercel project id, when `apps/github` is linked in this checkout. */
+function linkedProjectId(): string | undefined {
+  const path = resolve(ROOT, "apps/github/.vercel/project.json");
+  if (!existsSync(path)) return undefined;
+  try {
+    const { projectId } = JSON.parse(readFileSync(path, "utf8")) as { projectId?: unknown };
+    return typeof projectId === "string" ? projectId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Questions on the terminal. Without one, a question names its flag and \`confirm\` answers no. */
+function terminalPrompt(): SetupPrompt {
+  const interactive = process.stdin.isTTY === true;
+  const line = async (question: string) => {
+    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return (await terminal.question(`${question} `)).trim();
+    } finally {
+      terminal.close();
+    }
+  };
+  return {
+    async ask(question, { fallback, flag } = {}) {
+      if (!interactive) {
+        if (fallback !== undefined) return fallback;
+        throw new Error(`${question} No terminal to ask on; pass ${flag ?? "the value"}.`);
+      }
+      return (await line(question)) || fallback || "";
+    },
+    async confirm(question) {
+      if (!interactive) return false;
+      return /^(y|yes)?$/i.test(await line(`${question} [Y/n]`));
+    },
+  };
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
+    allowNegative: true,
     options: {
+      "endpoint-url": { type: "string" },
+      "bridge-url": { type: "string" },
+      "project-id": { type: "string" },
+      verify: { type: "boolean" },
       model: { type: "string" },
       "key-file": { type: "string" },
       port: { type: "string" },
@@ -335,6 +402,45 @@ async function main(argv: string[]): Promise<number> {
   }
 
   switch (command) {
+    case "setup":
+      return (await setup(
+        {
+          ...(values["endpoint-url"] ? { endpointUrl: values["endpoint-url"] } : {}),
+          ...(values["key-file"] ? { keyFile: values["key-file"] } : {}),
+          ...(values["bridge-url"] ? { bridgeUrl: values["bridge-url"] } : {}),
+          ...(values["project-id"] ? { projectId: values["project-id"] } : {}),
+          ...(values.verify === undefined ? {} : { verify: values.verify }),
+        },
+        {
+          envFile: ENV_FILE,
+          stateDir: resolve(ROOT, ".state"),
+          host: currentHost(),
+          nodeVersion: process.versions.node,
+          dockerProblem,
+          linkedProjectId,
+          fetch,
+          checkHost: (current) => {
+            checkReviewerSecretAccess(current, currentHost());
+            checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
+          },
+          start: async () => {
+            await up();
+          },
+          verify: () =>
+            verify(ctx, settings(), {
+              restart: false,
+              providerFailure: false,
+              retention: false,
+              review: false,
+              reviewSet: "all",
+              evidenceDir: undefined,
+            }),
+          prompt: terminalPrompt(),
+          say: (line) => console.log(line),
+        },
+      ))
+        ? 0
+        : 1;
     case "bootstrap": {
       const previous = readComposeSettings(ENV_FILE);
       const result = bootstrapState({
