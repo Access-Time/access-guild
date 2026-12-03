@@ -9,6 +9,7 @@ import { AGENT_ROLES, type AgentRole, agentName } from "@access-guild/contracts/
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
 import { acceptanceFixturesProblem, boardAcceptance, dockerReviewer } from "./board-acceptance.ts";
+import type { ReviewerBearer } from "./board-gateway-client.ts";
 import {
   BOARD_OUTPUT_MAX_BYTES,
   boardViewCommand,
@@ -26,7 +27,6 @@ import {
   runningReviewerModel,
   runningReviewerSetting,
 } from "./docker.ts";
-import type { ReviewerBearer } from "./board-gateway-client.ts";
 import { EveClient } from "./eve-client.ts";
 import { journeyAcceptance } from "./journey-acceptance.ts";
 import {

@@ -1,3 +1,7 @@
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { agentKeyOf } from "@access-guild/agent-runtime/agent-session";
 import {
   AGENTS_ROUTE,
@@ -10,10 +14,6 @@ import {
   revokeResponse,
   rotationChallenge,
 } from "@access-guild/contracts/agent-pairing";
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
 
 /**
  * The operator's side of agent pairing with the GitHub bridge (`/api/agents`): pairing codes and
