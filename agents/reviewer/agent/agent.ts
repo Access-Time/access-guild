@@ -1,5 +1,6 @@
+import { createEndpointModel } from "@access-guild/agent-runtime/model-endpoint";
 import { defineAgent } from "eve";
-import { createEndpointModel, endpointModelConfig } from "../src/model-endpoint.ts";
+import { endpointModelConfig } from "../src/model-endpoint.ts";
 
 export default defineAgent({
   model: createEndpointModel(endpointModelConfig()),

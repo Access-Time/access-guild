@@ -12,6 +12,9 @@ import {
   ModelUnavailable,
 } from "./model-endpoint.ts";
 
+/** How the reviewer names itself and its model setting in model check messages. */
+const CHECKED_AS = { agent: "reviewer", modelSetting: "REVIEWER_MODEL" };
+
 interface Seen {
   authorization: string | undefined;
   model: string;
@@ -133,6 +136,7 @@ describe("model check before a review", () => {
   it("passes when the model endpoint serves the model, with the scoped client key", async () => {
     const endpoint = await startEndpoint("claude-opus-5-5", "client-key-1");
     await checkModel({
+      ...CHECKED_AS,
       baseURL: endpoint.url,
       modelId: "claude-opus-5-5",
       keyFile: keyFile("client-key-1"),
@@ -145,7 +149,12 @@ describe("model check before a review", () => {
   it("sends no output-token limit, as review requests send none", async () => {
     const bodies: Record<string, unknown>[] = [];
     const url = await answering(200, "{}", bodies);
-    await checkModel({ baseURL: url, modelId: "m", keyFile: keyFile("client-key-1") });
+    await checkModel({
+      ...CHECKED_AS,
+      baseURL: url,
+      modelId: "m",
+      keyFile: keyFile("client-key-1"),
+    });
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).not.toHaveProperty("max_tokens");
     expect(bodies[0]).not.toHaveProperty("max_completion_tokens");
@@ -154,6 +163,7 @@ describe("model check before a review", () => {
   it("refuses as configuration, naming the cause and never the endpoint's raw answer, when the endpoint does not serve the model", async () => {
     const endpoint = await startEndpoint("gpt-6.2-sol", "client-key-1");
     const error = await checkModel({
+      ...CHECKED_AS,
       baseURL: endpoint.url,
       modelId: "claude-opus-5-5",
       keyFile: keyFile("client-key-1"),
@@ -167,6 +177,7 @@ describe("model check before a review", () => {
   it("refuses as auth when the endpoint rejects the client key, so the reviewer halts rather than retrying", async () => {
     const endpoint = await startEndpoint("claude-opus-5-5", "client-key-1");
     const error = await checkModel({
+      ...CHECKED_AS,
       baseURL: endpoint.url,
       modelId: "claude-opus-5-5",
       keyFile: keyFile("an-old-key"),
@@ -179,6 +190,7 @@ describe("model check before a review", () => {
   it("refuses as configuration, without a request, when the client key cannot be read", async () => {
     const endpoint = await startEndpoint("claude-opus-5-5", "client-key-1");
     const error = await checkModel({
+      ...CHECKED_AS,
       baseURL: endpoint.url,
       modelId: "claude-opus-5-5",
       keyFile: join(tmpdir(), "no-such-dir", "model-key"),
@@ -202,6 +214,7 @@ describe("model check before a review", () => {
         }),
       );
       const error = await checkModel({
+        ...CHECKED_AS,
         baseURL: url,
         modelId: "m",
         keyFile: keyFile("client-key-1"),
@@ -220,6 +233,7 @@ describe("model check before a review", () => {
     await new Promise<void>((resolve) => server?.close(() => resolve()));
     server = undefined;
     const error = await checkModel({
+      ...CHECKED_AS,
       baseURL: url,
       modelId: "m",
       keyFile: keyFile("client-key-1"),

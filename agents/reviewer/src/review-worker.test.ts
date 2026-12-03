@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ModelCheckRefused } from "@access-guild/agent-runtime/model-endpoint";
 import { formatReviewTaskText } from "@access-guild/contracts";
 import {
   parseReviewReport,
@@ -6,7 +7,6 @@ import {
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ModelCheckRefused } from "./model-endpoint.ts";
 import { bridgeRepositorySource } from "./repository-access.ts";
 import type { RepositoryRemote } from "./repository-workspace.ts";
 import {

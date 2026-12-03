@@ -1,9 +1,10 @@
+import { type EveSessions, eveSessions } from "@access-guild/agent-runtime/eve-session";
+import { checkModel } from "@access-guild/agent-runtime/model-endpoint";
 import { BoardError } from "@vercel/board";
 import { acceptanceFixtures, acceptanceFixturesEnabled } from "./acceptance-fixtures.ts";
 import { boardSettings, reviewerBoard } from "./board-access.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
-import { type EveSessions, eveSessions } from "./eve-session.ts";
-import { checkModel, endpointModelConfig } from "./model-endpoint.ts";
+import { endpointModelConfig } from "./model-endpoint.ts";
 import { bridgeRepositorySource } from "./repository-access.ts";
 import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
@@ -94,7 +95,11 @@ export function startBoardRuntime(
   const baseUrl = `http://127.0.0.1:${env.PORT ?? "3000"}`;
   const analysis = runtimeAnalysis(
     env,
-    eveSessions({ baseUrl, keyFile: env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey }),
+    eveSessions({
+      baseUrl,
+      keyFile: env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey,
+      agent: "reviewer",
+    }),
   );
   const stopping = new AbortController();
   let worker: ReviewWorker | undefined;

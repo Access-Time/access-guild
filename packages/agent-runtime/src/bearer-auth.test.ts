@@ -23,7 +23,7 @@ describe("operator authentication for Eve sessions", () => {
   const file = keyFile(`${KEY}\n`);
 
   it("admits the configured operator bearer key", () => {
-    expect(authenticateOperator(request(`Bearer ${KEY}`), file)).toMatchObject({
+    expect(authenticateOperator(request(`Bearer ${KEY}`), file, "reviewer")).toMatchObject({
       principalId: "local-operator",
       principalType: "service",
     });
@@ -37,20 +37,20 @@ describe("operator authentication for Eve sessions", () => {
     ["wrong key of same length", `Bearer ${"x".repeat(KEY.length)}`],
     ["key with trailing data", `Bearer ${KEY} extra`],
   ])("rejects %s", (_label, header) => {
-    expect(authenticateOperator(request(header), file)).toBeNull();
+    expect(authenticateOperator(request(header), file, "reviewer")).toBeNull();
   });
 
   it("fails closed with a configuration error when the configured key is empty", () => {
     for (const header of ["Bearer ", `Bearer ${KEY}`]) {
-      expect(() => authenticateOperator(request(header), keyFile("\n"))).toThrow(
+      expect(() => authenticateOperator(request(header), keyFile("\n"), "reviewer")).toThrow(
         /reviewer operator key is empty; run credential bootstrap/i,
       );
     }
   });
 
   it("fails loudly when the key file is missing instead of admitting requests", () => {
-    expect(() => authenticateOperator(request(`Bearer ${KEY}`), "/nonexistent/eve-key")).toThrow(
-      /reviewer operator key is unreadable \(ENOENT\)/i,
-    );
+    expect(() =>
+      authenticateOperator(request(`Bearer ${KEY}`), "/nonexistent/eve-key", "reviewer"),
+    ).toThrow(/reviewer operator key is unreadable \(ENOENT\)/i);
   });
 });

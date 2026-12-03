@@ -143,8 +143,8 @@ console.log(JSON.stringify({ missing, malformed, authorized: response.status, mo
 const SEED_RETENTION_EVIDENCE = (run: string) => `
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { EvidenceStore } from "/app/agents/reviewer/src/evidence-store.ts";
-import { configuredRetentionDays } from "/app/agents/reviewer/src/evidence-runtime.ts";
+import { EvidenceStore } from "/app/packages/agent-runtime/src/evidence-store.ts";
+import { configuredRetentionDays } from "/app/packages/agent-runtime/src/evidence-runtime.ts";
 const DAY = 24 * 60 * 60 * 1000;
 const days = configuredRetentionDays();
 const root = process.env.EVIDENCE_DIR;
@@ -169,7 +169,7 @@ const PROCESS_IDS = `console.log(JSON.stringify({ uid: process.getuid(), gid: pr
 const RETENTION_LEFTOVERS = (run: string) => `
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { EvidenceStore } from "/app/agents/reviewer/src/evidence-store.ts";
+import { EvidenceStore } from "/app/packages/agent-runtime/src/evidence-store.ts";
 const root = process.env.EVIDENCE_DIR;
 const unrelated = join(root, "${run}-unrelated.txt");
 const unrelatedKept = existsSync(unrelated);

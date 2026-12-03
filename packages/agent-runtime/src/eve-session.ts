@@ -1,4 +1,4 @@
-import { readCredential } from "./credentials.ts";
+import { operatorKeyLabel, readCredential } from "./credentials.ts";
 
 /** One tool call of a turn, as Eve's stream recorded it: what was asked and what came back. */
 export interface EveCall {
@@ -30,10 +30,10 @@ export interface TurnOptions {
   outputSchema?: Record<string, unknown>;
 }
 
-/** Review sessions on the reviewer's own Eve API. */
+/** Sessions on the agent's own Eve API. */
 export interface EveSessions {
   /**
-   * Starts a fresh session with one message, tagged with a review attempt, and awaits its turn.
+   * Starts a fresh session with one message, tagged with an attempt, and awaits its turn.
    * `started` hears the session's ID as soon as Eve created it.
    */
   start(
@@ -64,7 +64,7 @@ export interface EveSessions {
   cancel(sessionId: string): Promise<void>;
 }
 
-/** The reviewer's own Eve API refused, or cannot be given, the operator key: bootstrap fixes it. */
+/** The agent's own Eve API refused, or cannot be given, the operator key: bootstrap fixes it. */
 export class EveConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -84,10 +84,12 @@ export class EveSessionUnavailable extends Error {
 const AUTH_FAILURE = /\b40[13]\b|unauthori[sz]ed|forbidden|invalid api key|authenticat/i;
 
 export interface EveSessionsConfig {
-  /** The reviewer's own Eve API, on loopback inside the container. */
+  /** The agent's own Eve API, on loopback inside the container. */
   baseUrl: string;
   /** The operator key file; Eve's channel admits only that bearer key. */
   keyFile: string;
+  /** The agent whose Eve API this is, as errors name it, e.g. `reviewer`. */
+  agent: string;
 }
 
 interface Fact {
@@ -95,9 +97,9 @@ interface Fact {
   data: Record<string, unknown>;
 }
 
-const refused = (status: number) =>
+const refused = (agent: string, status: number) =>
   new EveConfigError(
-    `Reviewer operator key was refused by the reviewer's Eve API (HTTP ${status}); rerun \`pnpm factory bootstrap\``,
+    `${operatorKeyLabel(agent)} was refused by the ${agent}'s Eve API (HTTP ${status}); rerun \`pnpm factory bootstrap\``,
   );
 
 const emptyTurn = (sessionId: string): EveTurn => ({
@@ -212,18 +214,19 @@ async function turnAt(
 }
 
 /**
- * Review sessions through the reviewer's own Eve HTTP API, the same authenticated route operators
- * use. `start` always creates a new session, so a fresh attempt never inherits another
- * conversation; only `resume` returns to an existing one. The attempt reference becomes the
- * session title, which diagnostic evidence records.
+ * Sessions through the agent's own Eve HTTP API, the same authenticated route operators use.
+ * `start` always creates a new session, so a fresh attempt never inherits another conversation;
+ * only `resume` returns to an existing one. The attempt reference becomes the session title,
+ * which diagnostic evidence records.
  */
 export function eveSessions(config: EveSessionsConfig): EveSessions {
+  const label = operatorKeyLabel(config.agent);
   const headers = () => {
     let key: string;
     try {
-      key = readCredential(config.keyFile, "Reviewer operator key");
+      key = readCredential(config.keyFile, label);
     } catch (error) {
-      throw new EveConfigError(error instanceof Error ? error.message : "Reviewer operator key");
+      throw new EveConfigError(error instanceof Error ? error.message : label);
     }
     return { "content-type": "application/json", authorization: `Bearer ${key}` };
   };
@@ -239,7 +242,8 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
         body: JSON.stringify({ message, clientContext: { attempt }, ...options }),
         signal,
       });
-      if (created.status === 401 || created.status === 403) throw refused(created.status);
+      if (created.status === 401 || created.status === 403)
+        throw refused(config.agent, created.status);
       if (!created.ok) throw new Error(`Eve session creation failed: HTTP ${created.status}`);
       const { sessionId } = (await created.json()) as { sessionId: string };
       started?.(sessionId);
@@ -256,7 +260,7 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
         body: JSON.stringify({ message, ...options }),
         signal,
       });
-      if (sent.status === 401 || sent.status === 403) throw refused(sent.status);
+      if (sent.status === 401 || sent.status === 403) throw refused(config.agent, sent.status);
       if ([404, 409, 410].includes(sent.status)) {
         throw new EveSessionUnavailable(
           `Eve session ${sessionId} cannot continue (HTTP ${sent.status})`,
@@ -278,7 +282,8 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
         headers: headers(),
         signal,
       });
-      if (stream.status === 401 || stream.status === 403) throw refused(stream.status);
+      if (stream.status === 401 || stream.status === 403)
+        throw refused(config.agent, stream.status);
       if ([404, 409, 410].includes(stream.status)) {
         throw new EveSessionUnavailable(
           `Eve session ${sessionId} cannot be resumed (HTTP ${stream.status})`,

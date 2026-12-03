@@ -9,10 +9,13 @@ RUN apt-get update \
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY agents/reviewer/package.json agents/reviewer/
-# Shared exchange contracts (review request and report), a workspace dependency.
+# Workspace dependencies: shared exchange contracts (review request and report) and the
+# agent runtime (credentials, Eve sessions, model endpoint, session evidence).
 COPY packages/contracts/package.json packages/contracts/
+COPY packages/agent-runtime/package.json packages/agent-runtime/
 RUN pnpm install --frozen-lockfile --prod --filter "@access-guild/reviewer..."
 COPY packages/contracts/src packages/contracts/src
+COPY packages/agent-runtime/src packages/agent-runtime/src
 COPY agents/reviewer/agent agents/reviewer/agent
 COPY agents/reviewer/src agents/reviewer/src
 WORKDIR /app/agents/reviewer

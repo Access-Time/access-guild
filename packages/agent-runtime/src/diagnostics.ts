@@ -67,7 +67,7 @@ export function createDiagnostics(
   options: DiagnosticsOptions = {},
 ): { events: InstrumentationEvents } {
   const report = options.report ?? ((message: string) => console.error(message));
-  // Evidence loss must be visible but must not fail the review turn it describes.
+  // Evidence loss must be visible but must not fail the turn it describes.
   const record = (input: EvidenceInput) => {
     try {
       store.record(input);
