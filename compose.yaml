@@ -40,7 +40,7 @@ services:
       DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-30}
       # Board review work (set by `pnpm factory board-setup`); no channel leaves the worker off.
       # The reviewer holds no Board credential: it reaches Board through the bridge's Board
-      # gateway (<GITHUB_BRIDGE_URL origin>/api/board) with its reviewer access key.
+      # gateway (<GITHUB_BRIDGE_URL origin>/api/board-gateway) with its reviewer access key.
       BOARD_REVIEW_CHANNEL: ${BOARD_REVIEW_CHANNEL:-}
       BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
       # Review deadline: execution budget per review task, across its attempts and retries.
