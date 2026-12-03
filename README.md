@@ -60,14 +60,14 @@ Setup has two parts. You set up the bridge and the event sources once. Then you 
 
 ### Prerequisites
 
-| You need                                        | Why                                                                                  |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Docker with Compose v2                          | Agents run in containers                                                             |
-| Node 24 (not 24.5) and pnpm 10                  | The `pnpm factory` command and the wizard run on Node                                |
-| An OpenAI-compatible model API and a client key | Agents call the model through it. They get only its URL and the key                  |
-| A Vercel team on Pro or Enterprise, with Board  | It hosts the bridge and Board. The bridge's five-minute cron jobs need Pro           |
-| The Vercel CLI, logged in                       | You link the bridge's project and store the agents' access key on the bridge with it |
-| A GitHub owner account                          | It owns the GitHub App that sends pull request events and receives reviews           |
+| You need                                        | Why                                                                                              |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Docker with Compose v2                          | Agents run in containers                                                                         |
+| Node 24 (not 24.5) and pnpm 10                  | The `pnpm factory` command and the wizard run on Node                                            |
+| An OpenAI-compatible model API and a client key | Agents call the model through it. They get only its URL and the key                              |
+| A Vercel team on Pro or Enterprise, with Board  | It hosts the bridge and Board. The bridge's five-minute cron jobs need Pro                       |
+| The Vercel CLI, logged in                       | You run it yourself for the one-time bridge setup. The factory never changes your Vercel project |
+| A GitHub owner account                          | It owns the GitHub App that sends pull request events and receives reviews                       |
 
 ### Set up the bridge and sources (once)
 
