@@ -105,6 +105,18 @@ export class ReviewSessionUnavailable extends Error {
   }
 }
 
+/**
+ * A model call failed after Eve's own retries (Eve's `MODEL_CALL_FAILED`): the model endpoint may
+ * be unable to serve the model now (a provider out of usage or down), or the task's request may be
+ * one the model refuses. The worker tells the two apart with a model check.
+ */
+export class ModelCallFailed extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ModelCallFailed";
+  }
+}
+
 export interface ReviewWorkerOptions {
   /** The reviewer's Board handle, acting as its profile. */
   board: Board;
@@ -144,6 +156,17 @@ export interface ReviewWorkerOptions {
   transientRetries?: number;
   /** Pause before a retry, inside the budget. */
   retryDelayMs?: number;
+  /**
+   * Sends the model one tiny request; throws when the model endpoint cannot serve the model. Run
+   * after a claim, before the first attempt, and after a failed model call. When it fails, the
+   * task is released for any reviewer and no attempt counts. Without it, the worker never checks.
+   */
+  modelCheck?: (signal: AbortSignal) => Promise<void>;
+  /**
+   * After a failed model check, the worker claims nothing for this long, then checks again before
+   * it claims; the pause doubles after each failed check up to `max`. 1 and 5 minutes by default.
+   */
+  modelPauseMs?: { min: number; max: number };
   log?: (line: string) => void;
 }
 
@@ -154,7 +177,9 @@ export type Consideration =
   | { outcome: "blocked"; question: string }
   | { outcome: "denied"; reason: string }
   | { outcome: "skipped"; reason: string }
-  | { outcome: "claim-lost"; attemptId: string; reason: string };
+  | { outcome: "claim-lost"; attemptId: string; reason: string }
+  /** The model endpoint could not serve the model: the task went back to ready for any reviewer. */
+  | { outcome: "released"; reason: string };
 
 export interface ReviewWorker {
   /** Works one task referenced directly, after verifying it like claimed work. */
@@ -171,6 +196,7 @@ const DEFAULT_RELEASED_BACKOFF_MS = 60_000;
 const DEFAULT_DEADLINE_MS = 20 * 60_000;
 const DEFAULT_TRANSIENT_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 10_000;
+const DEFAULT_MODEL_PAUSE_MS = { min: 60_000, max: 5 * 60_000 };
 /** Pause after claim-and-wait itself failed (Board or the network), before asking again. */
 const CLAIM_RETRY_MS = 5_000;
 /** Tries at the record ending a settled task's budget. */
@@ -292,6 +318,34 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   const denied = new Set<string>();
   /** Tasks whose history Board could not answer, until when they are left alone. */
   const unreadable = new Map<string, number>();
+  const modelPauseMs = options.modelPauseMs ?? DEFAULT_MODEL_PAUSE_MS;
+  /** Set after a failed model check: no claim before this time, and a check before the next. */
+  let modelDownUntil = 0;
+  let modelPause = modelPauseMs.min;
+
+  /**
+   * Checks the model can serve a review now: null when it can (or nothing checks it, or the check
+   * was stopped), else why not. A failure pauses claiming, longer after each failed check.
+   */
+  async function modelReady(signal: AbortSignal): Promise<string | null> {
+    if (!options.modelCheck) return null;
+    try {
+      await options.modelCheck(signal);
+    } catch (error) {
+      if (signal.aborted) return null;
+      const reason = errorText(error);
+      modelDownUntil = Date.now() + modelPause;
+      log(
+        `model check failed: ${reason}; claiming nothing for ${modelPause / 1000}s, then checking again`,
+      );
+      modelPause = Math.min(modelPause * 2, modelPauseMs.max);
+      return reason;
+    }
+    if (modelDownUntil > 0) log("model check passed; claiming work again");
+    modelDownUntil = 0;
+    modelPause = modelPauseMs.min;
+    return null;
+  }
 
   /** One task at a time: every consideration waits for the one before it. */
   function serially<T>(work: () => Promise<T>): Promise<T> {
@@ -452,6 +506,8 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       maxAttempts,
     };
     const attempts = history.attempts;
+    /** Attempts that count against the retries: a released one never reached the model. */
+    const counted = () => attempts.filter((run) => run.outcome !== "model-unavailable").length;
     const kept = keepClaim(claim, deadlineAt);
     const { signal } = kept.abort;
     active = { abort: kept.abort, claim };
@@ -470,6 +526,12 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         kept.abort.abort(new AttemptStopped("claim-lost", `claim lost: ${error.message}`));
         return null;
       }
+    };
+    /** Gives the task back to ready, for any reviewer whose model can serve it. */
+    const release = async (reason: string): Promise<Consideration> => {
+      await claim.release().catch(() => {});
+      log(`task ${taskId} released, for any reviewer to take: ${reason}`);
+      return { outcome: "released", reason };
     };
     /** Settles an unfinished task as failed, with INCOMPLETE evidence on the task. */
     const exhaust = async (cause: string, reason: string): Promise<Consideration> => {
@@ -536,6 +598,10 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         return { outcome: "completed", attemptId: stored.attemptId, reconciled: true };
       }
 
+      // No attempt starts on a model the endpoint cannot serve: the task goes back to ready.
+      const down = await modelReady(signal);
+      if (down) return release(`the model endpoint cannot serve the model: ${down}`);
+
       // An attempt cut short (crash, restart, lost lease) of this same snapshot, with recorded
       // sessions, is continued rather than started over. Anything else gets a fresh attempt.
       const last = attempts.at(-1);
@@ -552,15 +618,15 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         if (signal.aborted || Date.now() >= deadlineAt) {
           return exhaust(
             "deadline",
-            `review deadline of ${deadlineMs / 60_000} minutes passed after ${attempts.length} attempt(s); review INCOMPLETE`,
+            `review deadline of ${deadlineMs / 60_000} minutes passed after ${counted()} attempt(s); review INCOMPLETE`,
           );
         }
         const resumed = resumable;
         resumable = null;
-        if (!resumed && attempts.length >= maxAttempts) {
+        if (!resumed && counted() >= maxAttempts) {
           return exhaust(
             "retries",
-            `${attempts.length} attempts did not finish (${maxAttempts - 1} transient retries allowed); last: ${previous?.cause ?? previous?.outcome}; review INCOMPLETE`,
+            `${counted()} attempts did not finish (${maxAttempts - 1} transient retries allowed); last: ${previous?.cause ?? previous?.outcome}; review INCOMPLETE`,
           );
         }
         const run: AttemptRun = resumed ?? {
@@ -639,8 +705,16 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
               }
               return settled;
             }
-            run.outcome = "transient";
-            run.cause = `review analysis could not finish: ${errorText(error)}`;
+            // A failed model call with a model that fails its check too: the endpoint, not this
+            // task. With a model that passes, the task's own request failed: a normal retry.
+            const down = error instanceof ModelCallFailed ? await modelReady(signal) : null;
+            if (down) {
+              run.outcome = "model-unavailable";
+              run.cause = `the model endpoint cannot serve the model: ${down}`;
+            } else {
+              run.outcome = "transient";
+              run.cause = `review analysis could not finish: ${errorText(error)}`;
+            }
           }
         }
         await sessionWrites;
@@ -650,6 +724,13 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
             return lost(run.attemptId);
           }
           continue;
+        }
+
+        if (run.outcome === "model-unavailable") {
+          const next =
+            "Released: any reviewer may take the task. This attempt does not count against the retries.";
+          if (!(await endAttempt(run, next))) return lost(run.attemptId);
+          return release(run.cause ?? "the model endpoint cannot serve the model");
         }
 
         let report: ReviewReport | null = null;
@@ -662,7 +743,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
           }
         }
         if (!report) {
-          const retrying = attempts.length < maxAttempts && Date.now() < deadlineAt;
+          const retrying = counted() < maxAttempts && Date.now() < deadlineAt;
           const next = retrying ? "Retrying in a fresh attempt." : "No retry left.";
           if (!(await endAttempt(run, next))) return lost(run.attemptId);
           // Nothing failed transiently when only resuming did: the fresh attempt starts at once.
@@ -929,6 +1010,13 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
   /** While idle, finds work through claim-and-wait, one task at a time, until stopped or halted. */
   async function findWork(): Promise<void> {
     while (!stopping.signal.aborted && !halted) {
+      // After a failed model check nothing is claimed until a new check passes. Idle waiting
+      // otherwise makes no model calls: the check runs only after a claim.
+      if (modelDownUntil > 0) {
+        await pause(Math.max(0, modelDownUntil - Date.now()), stopping.signal);
+        if (stopping.signal.aborted) break;
+        if (await modelReady(stopping.signal)) continue;
+      }
       const outcome = await serially(claimNext);
       // A task released by the trust re-check stays ready and claim-and-wait answers it first
       // again while it is the oldest: wait before asking, so it is not claimed in a tight loop.

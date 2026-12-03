@@ -58,6 +58,7 @@ import {
 import type { InspectionRecord } from "./review-tools.ts";
 import {
   AttemptStopped,
+  ModelCallFailed,
   type ReviewAnalysis,
   ReviewAnalysisError,
   type ReviewAnalysisInput,
@@ -119,6 +120,9 @@ const modelReport = z.object({
 type ModelReport = z.infer<typeof modelReport>;
 
 /** The structured result each review turn must return (Eve validates it before the turn ends). */
+/** Eve's code for a model call that failed after its own retries. */
+const MODEL_CALL_FAILED = "MODEL_CALL_FAILED";
+
 export const REVIEW_OUTPUT_SCHEMA = z.toJSONSchema(modelReport) as Record<string, unknown>;
 
 const STATIC_LIMIT =
@@ -256,6 +260,8 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
         );
       }
       const failure = settled.failure ? `${ended} (${settled.failure.code})` : ended;
+      // The worker checks the model to tell an endpoint that cannot serve it from this task.
+      if (settled.failure?.code === MODEL_CALL_FAILED) throw new ModelCallFailed(failure);
       throw resumed ? new ReviewSessionUnavailable(failure) : new Error(failure);
     };
 

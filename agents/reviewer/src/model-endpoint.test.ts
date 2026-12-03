@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateText } from "ai";
 import { afterEach, describe, expect, it } from "vitest";
-import { createEndpointModel } from "./model-endpoint.ts";
+import { checkModel, createEndpointModel } from "./model-endpoint.ts";
 
 interface Seen {
   authorization: string | undefined;
@@ -121,5 +121,30 @@ describe("reviewer model route through the compatible model endpoint", () => {
       /model endpoint key/i,
     );
     expect(endpoint.seen).toEqual([]);
+  });
+});
+
+describe("model check before a review", () => {
+  it("passes when the model endpoint serves the model, with the scoped client key", async () => {
+    const endpoint = await startEndpoint("claude-opus-5-5", "client-key-1");
+    await checkModel({
+      baseURL: endpoint.url,
+      modelId: "claude-opus-5-5",
+      keyFile: keyFile("client-key-1"),
+    });
+    expect(endpoint.seen).toEqual([
+      { authorization: "Bearer client-key-1", model: "claude-opus-5-5" },
+    ]);
+  });
+
+  it("fails with the endpoint's answer, never the key, when the model cannot be served", async () => {
+    const endpoint = await startEndpoint("gpt-6.2-sol", "client-key-1");
+    const check = checkModel({
+      baseURL: endpoint.url,
+      modelId: "claude-opus-5-5",
+      keyFile: keyFile("client-key-1"),
+    });
+    await expect(check).rejects.toThrow(/answered 404 for claude-opus-5-5: unknown model/);
+    await expect(check).rejects.not.toThrow(/client-key-1/);
   });
 });

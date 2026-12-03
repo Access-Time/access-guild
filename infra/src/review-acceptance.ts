@@ -752,6 +752,8 @@ export function judgeSpecReview(
   fixture: SpecFixture,
   value: unknown,
   sessions: string[],
+  /** The explainer's session, which the report also lists, apart from the review sessions. */
+  explainerSessions: string[] = [],
 ): SpecJudgement {
   let report: ReviewReport;
   try {
@@ -795,7 +797,10 @@ export function judgeSpecReview(
     staticLimitStated: report.limitations.some((limit) =>
       limit.startsWith("Static inspection only"),
     ),
-    sessionsRecorded: report.sessions.length === sessions.length && sessions.length > 0,
+    sessionsRecorded:
+      sessions.length > 0 &&
+      report.sessions.length === sessions.length + explainerSessions.length &&
+      [...sessions, ...explainerSessions].every((id) => report.sessions.includes(id)),
   };
   let contract: Record<string, boolean>;
   let semantic: Record<string, boolean>;

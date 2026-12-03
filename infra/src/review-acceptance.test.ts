@@ -67,6 +67,20 @@ function agreeableReport(): ReviewReport {
 }
 
 describe("spec review evaluations", () => {
+  it("counts the explainer's session in the report apart from the review sessions", () => {
+    const fixture = byExpectation("standards-pass-spec-fail");
+    const report = { ...agreeableReport(), sessions: ["ses_1", "ses_2", "ses_3", "ses_x"] };
+
+    expect(
+      judgeSpecReview(fixture, report, ["ses_1", "ses_2", "ses_3"], ["ses_x"]).contract.checks
+        .sessionsRecorded,
+    ).toBe(true);
+    expect(
+      judgeSpecReview(fixture, report, ["ses_1", "ses_2", "ses_3"]).contract.checks
+        .sessionsRecorded,
+    ).toBe(false);
+  });
+
   it("judges contract checks and the model's judgement separately", () => {
     const fixture = byExpectation("standards-pass-spec-fail");
     const judged = judgeSpecReview(fixture, agreeableReport(), ["ses_1", "ses_2", "ses_3"]);

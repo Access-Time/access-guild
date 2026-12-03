@@ -9,6 +9,8 @@ export type Binding = ReviewReport["binding"];
  * the claim). `transient`: analysis failed in a way a fresh attempt may not repeat. `unresumable`:
  * recovery could not continue its recorded sessions. `deadline`: the execution budget ran out
  * during it. `auth`/`config`: the operator must act. `needs-input`: a person must decide.
+ * `model-unavailable`: the model endpoint could not serve the model, so the task was released
+ * for any reviewer; it does not count against the retries or start the budget.
  * `completed`: its report was accepted.
  */
 export type AttemptOutcome =
@@ -20,6 +22,7 @@ export type AttemptOutcome =
   | "config"
   | "access-refused"
   | "needs-input"
+  | "model-unavailable"
   | "completed";
 
 export interface AttemptRun {
@@ -58,7 +61,8 @@ export function sameSnapshot(run: AttemptRun, binding: Omit<Binding, "attemptId"
  * reopened or unblocked the task after its INCOMPLETE or blocked evidence. Evidence alone ends
  * nothing, since a claim that ended before failing or holding the task leaves it behind. The budget runs from the first one's
  * start, so a restarted or replacement process continues the same budget and retry count instead
- * of resetting them. A person reopening or unblocking the task starts a new execution budget.
+ * of resetting them. An attempt released because the model endpoint could not serve the model
+ * neither starts the budget nor counts as a retry. A person reopening or unblocking the task starts a new execution budget.
  */
 export interface AttemptHistory {
   /** Epoch milliseconds of the budget's first attempt, or null before any. */
@@ -220,6 +224,7 @@ function foldHistory(replies: MessageView[]): Omit<AttemptHistory, "previousBudg
     attempts: [],
     reports: [],
   };
+  const budgetStarts = new Map<string, number>();
   for (const reply of replies) {
     for (const { kind, data } of blocks(reply.text)) {
       if (kind === "review-report-stored") {
@@ -251,7 +256,7 @@ function foldHistory(replies: MessageView[]): Omit<AttemptHistory, "previousBudg
         const attemptId = text(data.attemptId);
         const startedAt = text(data.startedAt);
         if (!attemptId || !startedAt) continue;
-        history.startedAt ??= Date.parse(text(data.budgetStartedAt) ?? startedAt);
+        budgetStarts.set(attemptId, Date.parse(text(data.budgetStartedAt) ?? startedAt));
         const pullRequest = (data.pullRequest ?? {}) as Record<string, unknown>;
         const requestId = text(data.requestId);
         const headSha = text(pullRequest.headSha);
@@ -286,6 +291,10 @@ function foldHistory(replies: MessageView[]): Omit<AttemptHistory, "previousBudg
       }
     }
   }
+  // The budget runs from the first attempt that reached the model: one released because the model
+  // endpoint could not serve the model spent nothing of it.
+  const first = history.attempts.find((run) => run.outcome !== "model-unavailable");
+  history.startedAt = first ? (budgetStarts.get(first.attemptId) ?? null) : null;
   return history;
 }
 
