@@ -56,11 +56,32 @@ The bridge holds every source credential (the GitHub App key, for example) and t
 
 ## Get started
 
-You need Docker with Compose v2, Node 24, pnpm 10, a Vercel Pro or Enterprise team with Board, a GitHub owner account and an OpenAI-compatible model API.
+Setup has two parts. You set up the bridge and the event sources once. Then you run the wizard on each machine that runs agents. Every machine uses the same bridge.
 
-1. Install: `pnpm install`.
-2. Follow the [setup guide](docs/setup.md). It makes the GitHub App and the bridge's Vercel project.
-3. Run the setup wizard: `pnpm factory setup`. It sets up the agents, starts them and proves they work.
+### Prerequisites
+
+| You need                                        | Why                                                                                   |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Docker with Compose v2                          | Agents run in containers                                                              |
+| Node 24 (not 24.5) and pnpm 10                  | The `pnpm factory` command and the wizard run on Node                                 |
+| An OpenAI-compatible model API and a client key | Agents call the model through it. They get only its URL and the key                   |
+| A Vercel team on Pro or Enterprise, with Board  | It hosts the bridge and Board. The bridge's five-minute cron jobs need Pro            |
+| The Vercel CLI, logged in                       | The wizard reads the bridge's project from it and stores the agents' access key there |
+| A GitHub owner account                          | It owns the GitHub App that sends pull request events and receives reviews            |
+
+### Set up the bridge and sources (once)
+
+1. [Make the GitHub App](docs/setup.md#step-3-make-the-github-app): the event source. It sends signed pull request events and lets the bridge post results.
+2. [Make the bridge's Vercel project](docs/setup.md#step-4-make-the-bridges-vercel-project): set its variables, narrow Board access and register the publication watcher.
+
+### Run the wizard (on each machine)
+
+```sh
+pnpm install
+pnpm factory setup
+```
+
+The wizard checks your tools, makes the local credentials, connects the model API, connects the bridge, starts the agents and proves they work. It asks only for what it cannot find, so you can run it again at any time. The [setup guide](docs/setup.md#step-5-run-the-setup-wizard) shows each step.
 
 `pnpm factory --help` lists every command and its options.
 
