@@ -1,13 +1,13 @@
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { eveSessions } from "@access-guild/agent-runtime/eve-session";
 import type { ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport, parseReviewResult } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acceptanceFixtures } from "./acceptance-fixtures.ts";
 import { boardVerifyFixtures } from "./acceptance-review.ts";
 import { runtimeAnalysis } from "./board-runtime.ts";
-import { eveSessions } from "./eve-session.ts";
 import { type ReviewWorker, startReviewWorker } from "./review-worker.ts";
 import {
   createFixtureRepository,
@@ -128,7 +128,7 @@ async function startReviewer({ fixtures = true }: { fixtures?: boolean } = {}) {
     trustedProducer: board.trustedProducer,
     analysis: runtimeAnalysis(
       { REVIEW_WORKSPACE_DIR: root, ...(fixtures ? { REVIEW_ACCEPTANCE_FIXTURES: "on" } : {}) },
-      eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile }),
+      eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "reviewer" }),
     ),
     log: (line) => logs.push(line),
     retryDelayMs: 0,

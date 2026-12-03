@@ -1,5 +1,6 @@
+import { readCredential } from "@access-guild/agent-runtime/credentials";
 import { type Board, board } from "@vercel/board";
-import { DEFAULT_SECRET_FILES, readCredential } from "./credentials.ts";
+import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 
 /** Where the Board gateway serves Board's HTTP API on the bridge. */
 const GATEWAY_PATH = "/api/board-gateway";

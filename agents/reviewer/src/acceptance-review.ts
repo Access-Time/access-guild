@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { eveSessions } from "@access-guild/agent-runtime/eve-session";
 import {
   REVIEW_REQUEST_SCHEMA,
   type RequirementReference,
@@ -14,7 +15,6 @@ import {
   type StagedFixture,
 } from "./acceptance-fixtures.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
-import { eveSessions } from "./eve-session.ts";
 import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
@@ -90,6 +90,7 @@ export async function acceptanceReview(fixture: AcceptanceFixture): Promise<unkn
     sessions: eveSessions({
       baseUrl: `http://127.0.0.1:${process.env.PORT ?? "3000"}`,
       keyFile: process.env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey,
+      agent: "reviewer",
     }),
     workspace,
     sourceFor: () => source,

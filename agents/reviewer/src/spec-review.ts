@@ -1,7 +1,7 @@
+import type { EveCall } from "@access-guild/agent-runtime/eve-session";
 import type { ReviewRequest } from "@access-guild/contracts";
 import type { RequirementSource, ReviewFinding } from "@access-guild/contracts/review-report";
 import { z } from "zod";
-import type { EveCall } from "./eve-session.ts";
 import type { RetrievedRequirements, RetrievedSource } from "./requirement-sources.ts";
 import type { ChangedFile, ReviewSnapshot } from "./review-snapshot.ts";
 import type { InspectionRecord } from "./review-tools.ts";

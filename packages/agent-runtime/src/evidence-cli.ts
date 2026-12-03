@@ -1,8 +1,8 @@
 /**
  * Operator evidence commands (`pnpm factory sessions|inspect|prune` call this). They run in a
- * one-off container from the reviewer image on the evidence volume, so evidence stays
- * readable when the reviewer service is stopped or failing to start. Prints JSON only;
- * evidence is already redacted when it is written.
+ * one-off container from the agent's image on the evidence volume, so evidence stays readable
+ * when the agent's service is stopped or failing to start. Prints JSON only; evidence is already
+ * redacted when it is written, so the store here needs no secrets.
  */
 import { configuredRetentionDays, openEvidenceStore } from "./evidence-runtime.ts";
 

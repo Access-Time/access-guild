@@ -1,5 +1,5 @@
+import { readCredential } from "@access-guild/agent-runtime/credentials";
 import { z } from "zod";
-import { readCredential } from "./credentials.ts";
 import { SourceUnavailable } from "./public-page.ts";
 import {
   type GitHubReader,

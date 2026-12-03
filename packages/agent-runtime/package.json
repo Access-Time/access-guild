@@ -1,0 +1,28 @@
+{
+  "name": "@access-guild/agent-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./bearer-auth": "./src/bearer-auth.ts",
+    "./credentials": "./src/credentials.ts",
+    "./diagnostics": "./src/diagnostics.ts",
+    "./eve-session": "./src/eve-session.ts",
+    "./evidence-runtime": "./src/evidence-runtime.ts",
+    "./model-endpoint": "./src/model-endpoint.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "3.0.94",
+    "eve": "1.3.0"
+  },
+  "devDependencies": {
+    "ai": "7.0.172"
+  }
+}

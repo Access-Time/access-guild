@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 /** Mounted secret files the reviewer reads at use time (Compose secrets). */
 export const DEFAULT_SECRET_FILES = {
   modelKey: "/run/secrets/reviewer_model_key",
@@ -11,19 +9,11 @@ export const DEFAULT_SECRET_FILES = {
   bridgeKey: "/run/secrets/reviewer_bridge_key",
 } as const;
 
-/**
- * Reads a mounted credential at use time and fails closed when it is missing, unreadable or
- * empty. The error names the credential and the errno, never the value; diagnostics classify
- * "<label> is unreadable|empty" as a configuration failure.
- */
-export function readCredential(file: string, label: string): string {
-  let value: string;
-  try {
-    value = readFileSync(file, "utf8").trim();
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code ?? "unknown";
-    throw new Error(`${label} is unreadable (${code}); run credential bootstrap.`);
-  }
-  if (value.length === 0) throw new Error(`${label} is empty; run credential bootstrap.`);
-  return value;
+/** Runtime secrets the reviewer's evidence store redacts, by label, with their mounted files. */
+export function evidenceSecretFiles(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return {
+    "model endpoint key": env.MODEL_KEY_FILE ?? DEFAULT_SECRET_FILES.modelKey,
+    "reviewer operator key": env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey,
+    "reviewer access key": env.BRIDGE_KEY_FILE ?? DEFAULT_SECRET_FILES.bridgeKey,
+  };
 }

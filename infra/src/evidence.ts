@@ -78,7 +78,7 @@ function reviewerEvidence(
         : []),
       `--volume=${volume}:${EVIDENCE_MOUNT}${options.write ? "" : ":ro"}`,
       REVIEWER_IMAGE,
-      "src/evidence-cli.ts",
+      "/app/packages/agent-runtime/src/evidence-cli.ts",
       ...args,
     ],
     { cwd: ctx.root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },

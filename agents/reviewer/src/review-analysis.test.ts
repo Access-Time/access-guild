@@ -1,10 +1,10 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { eveSessions } from "@access-guild/agent-runtime/eve-session";
 import type { ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { eveSessions } from "./eve-session.ts";
 import { RepositoryAccessUnconfigured } from "./repository-access.ts";
 import {
   RepositoryAccessRefused,
@@ -191,7 +191,11 @@ async function analyze(
     ...(options.droppedStreams ? { droppedStreams: options.droppedStreams } : {}),
   });
   const analysis = reviewAnalysis({
-    sessions: eveSessions({ baseUrl: eve.url, keyFile: options.keyFile ?? eve.keyFile }),
+    sessions: eveSessions({
+      baseUrl: eve.url,
+      keyFile: options.keyFile ?? eve.keyFile,
+      agent: "reviewer",
+    }),
     workspace: repositoryWorkspace(root),
     sourceFor: () => options.source ?? localSource(fixture),
     explain: options.explain ?? false,

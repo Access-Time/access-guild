@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { MODEL_KEY_FIX, ModelCheckRefused } from "@access-guild/agent-runtime/model-endpoint";
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
 import {
   formatReviewResult,
@@ -10,7 +11,6 @@ import {
 } from "@access-guild/contracts/review-report";
 import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
 import { ZodError } from "zod";
-import { MODEL_KEY_FIX, ModelCheckRefused } from "./model-endpoint.ts";
 import {
   type AttemptRun,
   attemptEnd,

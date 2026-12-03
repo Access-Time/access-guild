@@ -1,3 +1,10 @@
+import {
+  type EveCall,
+  EveConfigError,
+  type EveSessions,
+  EveSessionUnavailable,
+  type EveTurn,
+} from "@access-guild/agent-runtime/eve-session";
 import type { ReviewRequest } from "@access-guild/contracts";
 import {
   REVIEW_REPORT_SCHEMA,
@@ -10,13 +17,6 @@ import {
 } from "@access-guild/contracts/review-report";
 import { z } from "zod";
 import { attemptRecords } from "./attempt-records.ts";
-import {
-  type EveCall,
-  EveConfigError,
-  type EveSessions,
-  EveSessionUnavailable,
-  type EveTurn,
-} from "./eve-session.ts";
 import {
   EXPLAINER_OUTPUT_SCHEMA,
   explainerBrief,

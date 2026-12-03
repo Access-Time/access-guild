@@ -26,7 +26,7 @@ export interface FailureSummary {
 /** What an operator needs to trace a session and decide whether its evidence is still needed. */
 export interface SessionReference {
   sessionId: string;
-  /** Review-attempt reference supplied by the caller that started the session, if any. */
+  /** Attempt reference supplied by the caller that started the session, if any. */
   attempt: string | null;
   startedAt: string;
   lastActivityAt: string;
@@ -181,8 +181,8 @@ export class EvidenceStore {
   }
 
   /**
-   * Sessions matching a session id, or every session linked to a review-attempt reference
-   * (a review attempt can span several sessions), oldest first.
+   * Sessions matching a session id, or every session linked to an attempt reference
+   * (an attempt can span several sessions), oldest first.
    */
   find(reference: string): SessionReference[] {
     return this.sessions().filter(

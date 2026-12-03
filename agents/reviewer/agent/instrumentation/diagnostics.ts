@@ -1,9 +1,13 @@
+import { createDiagnostics } from "@access-guild/agent-runtime/diagnostics";
+import {
+  configuredRetentionDays,
+  openEvidenceStore,
+} from "@access-guild/agent-runtime/evidence-runtime";
 import { defineInstrumentation } from "eve/instrumentation";
-import { createDiagnostics } from "../../src/diagnostics.ts";
-import { configuredRetentionDays, openEvidenceStore } from "../../src/evidence-runtime.ts";
+import { evidenceSecretFiles } from "../../src/credentials.ts";
 
 const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
-const store = openEvidenceStore();
+const store = openEvidenceStore(evidenceSecretFiles());
 
 /**
  * Durable local diagnostic evidence for every reviewer session: lifecycle, model runs,
