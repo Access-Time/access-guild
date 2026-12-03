@@ -4,7 +4,7 @@ This guide takes you from nothing to a working PR reviewer. Do the steps in orde
 
 Steps 2–4 are one-time manual steps outside this repository: the model endpoint, the GitHub App and the bridge's Vercel project. Step 5 is one command, `pnpm factory setup`, which does the local setup and starts the reviewer.
 
-The [README](../README.md) is the full reference for each command. This guide gives the order, the checks, and what is proven.
+This guide gives the order, the checks and what is proven. `pnpm factory --help` lists every command and its options.
 
 ## What you set up
 
@@ -174,7 +174,7 @@ vercel link --scope <team> --project <project name> --yes
 In the GitHub App, open **General**:
 
 1. Turn **Webhook → Active** on.
-2. Set the webhook URL to `https://<production domain>/api/github/webhook`. Check that the secret is still there.
+2. Set the webhook URL to `https://<production domain>/api/github/webhook`. Use the production domain, never a per-deployment URL: Standard Protection protects those, and GitHub cannot log in. Check that the secret is still there.
 3. Under **Permissions & events → Subscribe to events**, tick **Pull request**.
 4. Save.
 
@@ -208,6 +208,17 @@ printf '%s' 'vercel:project:<project id>:production+reviewer' | vercel env add B
 | `CRON_SECRET`                 | secret: 16+ random letters and digits                  |
 | `BOARD_REVIEWER_ACTOR`        | `vercel:project:<project id>:production+reviewer`      |
 | `REVIEWER_ACCESS_KEY`         | secret: Step 5 makes it and shows the command          |
+
+Optional variables:
+
+| Variable                    | Value                                                                                                                                        |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BOARD_NAME`                | a named team board instead of the default one (it must exist)                                                                                |
+| `BOARD_PRODUCER_PROFILE`    | the profile the bridge creates tasks as, default `github-bridge`. Do not change it once tasks exist: a profile can cancel only its own tasks |
+| `GITHUB_API_URL`            | the GitHub API base, default `https://api.github.com`                                                                                        |
+| `BOARD_PUBLICATION_WATCHER` | `paused` only for `publication-verify --recovery`                                                                                            |
+
+A deployment keeps the values it was built with. Redeploy after you change a variable.
 
 `owner/*` enables every repository of that account. The App installation decides which ones: with **All repositories**, every repository of the account is reviewed; with **Only select repositories**, only those you select. Archived repositories are skipped. Example: `access-time/*, partner/one-repo`.
 
@@ -301,7 +312,7 @@ Run these in order. Each one adds to the one before. Keep `--evidence` on each r
 | 7   | `board-verify`                        | the reviewer's Board lifecycle on the hosted Board                           | not run |
 | 8   | `journey-verify`                      | the full path, GitHub to Board to reviewer to GitHub                         | not run |
 
-The full options for each command are in the README: [Hosted acceptance](../README.md#hosted-acceptance), [Hosted publication acceptance](../README.md#hosted-publication-acceptance) and [Deployed review journey](../README.md#deployed-review-journey).
+`pnpm factory --help` gives the options of each command.
 
 ## Step 7: First real review
 
@@ -312,6 +323,20 @@ The full options for each command are in the README: [Hosted acceptance](../READ
 5. On the task, see the `publication=published` label.
 
 If a review fails, close and reopen the PR to retry it. Nothing else retries it. A new commit on the PR gets a new review and supersedes the old task.
+
+## When something goes wrong
+
+- **See the review channel:** `pnpm factory board` (open tasks), `board read` (threads and labels), `board tail` (live events). When `review` is closed to everyone but the bridge, give yourself read access first: `npx @vercel/board@0.54.0 grants create --user <your Vercel email> --can 'review=read'`.
+- **A PR has no review task:** run `pnpm factory bridge-reconcile` (Step 4). It admits every eligible open PR that has no task, and duplicates nothing.
+- **A review was not published:** recover now instead of waiting for the five-minute schedule:
+
+  ```sh
+  curl -X POST -H "Authorization: Bearer $(cat ~/.access-guild/cron-secret)" \
+    https://<production domain>/api/github/publication-recovery
+  ```
+
+  A `failed` delivery is never retried on schedule. Its `publication` record names the cause (`permission`, `config`, `github` or `unavailable`). Fix the cause, then add `?task=<task id>&redeliver=1` to the same request. This does not reopen the task or run the review again.
+- **The reviewer stopped claiming work:** a configuration or login failure stops the worker. Its log names the fix. Fix it, then run `pnpm factory up`.
 
 ## Known gaps
 
