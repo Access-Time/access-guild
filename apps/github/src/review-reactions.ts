@@ -1,14 +1,17 @@
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
+import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
 import type { Board, MessageView } from "@vercel/board";
 import type { BridgeConfig } from "./admission.ts";
 import { GitHubApp, type ReactionContent } from "./github-app.ts";
 
 /**
- * PR reactions show a review's progress on GitHub: 👀 while the reviewer holds the task, then the
- * verdict's reaction once its review is published. Each one replaces the bridge's others, so the
- * PR shows one at a time, for its latest review. They are a courtesy, not a record: Board's
- * publication record and the GitHub review are the record. Every reaction call is best effort,
- * and a failure is logged, never a failed claim or publication.
+ * PR reactions show a review's progress on GitHub: 👀 from the task's first claim while its review
+ * is under way (a release for another claim, as when the model endpoint is unavailable, keeps
+ * it), then the verdict's reaction once its review is published; a failed task loses its 👀. Each
+ * one replaces the bridge's others, so the PR shows one at a time, for its latest review. They
+ * are a courtesy, not a record: Board's publication record and the GitHub review are the record.
+ * Every reaction call is best effort, and a failure is logged, never a failed claim or
+ * publication.
  */
 export const REVIEWING_REACTION: ReactionContent = "eyes";
 
@@ -59,10 +62,13 @@ export interface ReactionOptions {
   deadlineMs?: number;
 }
 
-/** One reaction change on a PR, with its own installation token; throws what GitHub answered. */
+/**
+ * One reaction change on a PR, with its own installation token: removes the App's own reactions
+ * of the kinds named, then adds one when asked. Throws what GitHub answered.
+ */
 export async function changePullRequestReactions(
   request: Pick<ReviewRequest, "repository" | "pullRequest">,
-  change: { remove?: readonly ReactionContent[]; add: ReactionContent },
+  change: { remove?: readonly ReactionContent[]; add?: ReactionContent },
   config: BridgeConfig,
   options: Pick<ReactionOptions, "githubFetch" | "deadlineMs">,
 ): Promise<void> {
@@ -89,20 +95,70 @@ export async function changePullRequestReactions(
       for (const id of own) await github.deletePullRequestReaction(token, repository, number, id);
     }
   }
-  await github.addPullRequestReaction(token, repository, number, change.add);
+  if (change.add) await github.addPullRequestReaction(token, repository, number, change.add);
 }
 
 /**
- * Puts 👀 on the PR of a review task the reviewer just claimed. Only a review task this bridge's
- * producer admitted, and still claimed, gets one; anything else is ignored. Never throws.
+ * Puts 👀 on the PR of a review task the reviewer claimed for the first time (`epoch` 1). Only a
+ * review task this bridge's producer admitted, still claimed or released for another claim, gets
+ * one; anything else is ignored. A later claim of the same task makes no GitHub call: its first
+ * claim put 👀 there, and nothing but its end removes it. Never throws.
  */
 export async function reactToClaim(
   taskId: string,
+  epoch: number,
   context: ReactionOptions & { board: Board },
 ): Promise<"reacted" | "ignored" | "failed"> {
   const log = context.log ?? ((entry) => console.info(JSON.stringify(entry)));
   const note = (
     outcome: "reacted" | "ignored" | "failed",
+    details: Record<string, unknown> = {},
+  ) => {
+    log({ event: "review-reaction", reaction: REVIEWING_REACTION, outcome, taskId, ...details });
+    return outcome;
+  };
+  if (epoch > 1) {
+    return note("ignored", { reason: `claim ${epoch} of the task; its first claim put 👀` });
+  }
+  try {
+    const [producer, { message: root }] = await Promise.all([
+      context.producerActor(),
+      context.board.thread(taskId, { limit: 1 }),
+    ]);
+    if (!isBridgeReviewTask(root, context.channel, producer)) {
+      return note("ignored", { reason: "not a review task this bridge admitted" });
+    }
+    if (root.task?.state !== "claimed" && root.task?.state !== "ready") {
+      return note("ignored", { reason: `task is ${root.task?.state}, not under review` });
+    }
+    const request = parseReviewTaskText(root.text);
+    await changePullRequestReactions(
+      request,
+      { remove: REVIEW_REACTIONS, add: REVIEWING_REACTION },
+      context.config(),
+      context,
+    );
+    return note("reacted", {
+      repository: request.repository.fullName,
+      pullRequest: request.pullRequest.number,
+    });
+  } catch (error) {
+    return note("failed", { reason: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/**
+ * Takes 👀 off the PR of a review task that failed: no review of it will be published. Only a
+ * review task this bridge's producer admitted, still failed and not superseded, loses it; a
+ * superseded task's PR shows the newer head's progress instead. Never throws.
+ */
+export async function withdrawClaimReaction(
+  taskId: string,
+  context: ReactionOptions & { board: Board },
+): Promise<"withdrawn" | "ignored" | "failed"> {
+  const log = context.log ?? ((entry) => console.info(JSON.stringify(entry)));
+  const note = (
+    outcome: "withdrawn" | "ignored" | "failed",
     details: Record<string, unknown> = {},
   ) => {
     log({ event: "review-reaction", reaction: REVIEWING_REACTION, outcome, taskId, ...details });
@@ -116,17 +172,20 @@ export async function reactToClaim(
     if (!isBridgeReviewTask(root, context.channel, producer)) {
       return note("ignored", { reason: "not a review task this bridge admitted" });
     }
-    if (root.task?.state !== "claimed") {
-      return note("ignored", { reason: `task is ${root.task?.state}, not claimed` });
+    if (root.task?.state !== "failed") {
+      return note("ignored", { reason: `task is ${root.task?.state}, not failed` });
+    }
+    if (root.labels[SUPERSEDED_BY_LABEL] !== undefined) {
+      return note("ignored", { reason: "task was superseded; the newer head's review shows" });
     }
     const request = parseReviewTaskText(root.text);
     await changePullRequestReactions(
       request,
-      { remove: REVIEW_REACTIONS, add: REVIEWING_REACTION },
+      { remove: [REVIEWING_REACTION] },
       context.config(),
       context,
     );
-    return note("reacted", {
+    return note("withdrawn", {
       repository: request.repository.fullName,
       pullRequest: request.pullRequest.number,
     });

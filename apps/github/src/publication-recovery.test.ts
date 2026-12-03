@@ -17,6 +17,7 @@ import {
   CHANNEL,
   type Completion,
   completedReview as completed,
+  failingReport,
   HEAD,
   NEW_HEAD,
   REVIEWER_ACTOR,
@@ -423,6 +424,52 @@ describe("interrupted delivery", () => {
     });
     expect((await thread(taskId)).root.labels.publication).toBe("published");
     expect(await reviewWork(taskId)).toEqual(work);
+  });
+
+  it("records a recovered review without undoing the newer review published since", async () => {
+    wakeups = "missed";
+    const approving = (changed: string) => (id: string) => ({
+      ...failingReport(id),
+      verdict: "PASS" as const,
+      findings: [],
+      walkthrough: { changed, works: "It works." },
+    });
+    const first = await completedReview({ report: approving("First review.") });
+    const { root } = await thread(first);
+    await expect(
+      publishCompletedReview(
+        {
+          taskId: first,
+          epoch: root.task?.epoch ?? 0,
+          result: root.task?.result ?? null,
+          completedBy: REVIEWER_ACTOR,
+        },
+        { ...options(), board: dyingBefore(":published", await publisherBoard()) },
+      ),
+    ).rejects.toThrow("process killed");
+    const second = await completedReview({
+      report: approving("Second review."),
+      labels: { trigger: "manual" },
+    });
+    expect(await deliverCompletion(second)).toBe("published");
+    const [earlier, newer] = reviewsOnPr();
+    expect([earlier?.state, newer?.state]).toEqual(["DISMISSED", "APPROVED"]);
+    const reactionsBefore = github.calls.filter((call) => call.path.includes("/reactions"));
+
+    const { body } = await recover(scheduledRun(), 121_000);
+
+    expect(body.tasks).toEqual([expect.objectContaining({ taskId: first, outcome: "published" })]);
+    expect((await records(first)).at(-1)).toMatchObject({
+      status: "published",
+      review: { id: earlier?.id },
+    });
+    expect(reviewsOnPr().map((review) => review.state)).toEqual(["DISMISSED", "APPROVED"]);
+    const comments = github.issueComments(WEB.fullName, 12);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain("Second review.");
+    expect(github.calls.filter((call) => call.path.includes("/reactions"))).toEqual(
+      reactionsBefore,
+    );
   });
 
   it("gives up as failed after its delivery attempts, keeping the task completed", async () => {
