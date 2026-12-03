@@ -23,6 +23,9 @@ importers:
 
   agents/reviewer:
     dependencies:
+      '@access-guild/board-worker':
+        specifier: workspace:*
+        version: link:../../packages/board-worker
       '@access-guild/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -77,6 +80,12 @@ importers:
       '@access-guild/reviewer':
         specifier: workspace:*
         version: link:../agents/reviewer
+
+  packages/board-worker:
+    dependencies:
+      '@vercel/board':
+        specifier: 0.54.0
+        version: 0.54.0
 
   packages/contracts:
     dependencies:

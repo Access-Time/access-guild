@@ -9,10 +9,13 @@ RUN apt-get update \
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY agents/reviewer/package.json agents/reviewer/
-# Shared exchange contracts (review request and report), a workspace dependency.
+# Workspace dependencies: shared exchange contracts (review request and report) and the Board
+# task lifecycle (board-worker).
 COPY packages/contracts/package.json packages/contracts/
+COPY packages/board-worker/package.json packages/board-worker/
 RUN pnpm install --frozen-lockfile --prod --filter "@access-guild/reviewer..."
 COPY packages/contracts/src packages/contracts/src
+COPY packages/board-worker/src packages/board-worker/src
 COPY agents/reviewer/agent agents/reviewer/agent
 COPY agents/reviewer/src agents/reviewer/src
 WORKDIR /app/agents/reviewer

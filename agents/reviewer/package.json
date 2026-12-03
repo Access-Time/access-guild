@@ -19,6 +19,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@access-guild/board-worker": "workspace:*",
     "@access-guild/contracts": "workspace:*",
     "@ai-sdk/openai-compatible": "3.0.94",
     "@vercel/board": "0.54.0",
