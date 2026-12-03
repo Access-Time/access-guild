@@ -128,14 +128,14 @@ export function composeVolumeName(ctx: DockerContext, volume: string): string {
   return name;
 }
 
-/** Volumes the reviewer writes to as its own uid: Eve history, evidence, repository caches. */
-const REVIEWER_WRITABLE_VOLUMES = ["reviewer-data", "reviewer-evidence", "reviewer-repos"];
+/** Volumes the reviewer writes to as its own uid: its repository caches. */
+const REVIEWER_WRITABLE_VOLUMES = ["reviewer-repos"];
 
 /**
  * Preflight: existing reviewer volumes must be owned by the uid the reviewer runs as.
  * Docker copies the image's ownership into a named volume only when it is first created,
  * so after a uid change (e.g. bootstrap re-run as another Linux user) old contents keep
- * the old owner and the reviewer cannot write its history or evidence. Read-only check:
+ * the old owner and the reviewer cannot write its caches. Read-only check:
  * it never changes ownership or contents; the error names the explicit operator fix.
  */
 export function checkReviewerVolumeOwnership(ctx: DockerContext, uid: string, gid: string): void {
@@ -180,7 +180,7 @@ export function checkReviewerVolumeOwnership(ctx: DockerContext, uid: string, gi
         "These volumes were created under a different REVIEWER_UID. Run `pnpm factory bootstrap` as the user they belong to, " +
         `or, to keep their contents and hand them to uid ${uid}, run for each volume: ` +
         `docker run --rm --volume=<volume>:/volume ${REVIEWER_BASE_IMAGE} chown -R ${uid}:${gid} /volume. ` +
-        "Never remove these volumes: they hold Eve history and diagnostic evidence.",
+        "The volume holds only repository caches, so removing it instead only means cloning again.",
     );
   }
 }

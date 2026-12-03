@@ -26,7 +26,11 @@ services:
     restart: unless-stopped
     user: node
     read_only: true
-    tmpfs: [/tmp]
+    # Eve's session store lives in memory: every container start begins with an empty store,
+    # and retention deletes each session's content when it ends.
+    tmpfs:
+      - /tmp
+      - /app/agents/reviewer/.eve/.workflow-data:uid=${REVIEWER_UID:-1000},gid=${REVIEWER_GID:-1000},mode=0700
     # Loopback only: the operator API is never exposed beyond this host.
     ports:
       - "127.0.0.1:${REVIEWER_PORT:-3002}:3000"
@@ -35,9 +39,6 @@ services:
       MODEL_ENDPOINT_URL: ${MODEL_ENDPOINT_URL:-}
       MODEL_KEY_FILE: /run/secrets/reviewer_model_key
       EVE_KEY_FILE: /run/secrets/reviewer_eve_key
-      EVIDENCE_DIR: /var/lib/reviewer/evidence
-      # Local diagnostic evidence retention; Board and provider retention are separate.
-      DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-30}
       # Board review work (set by `pnpm factory board-setup`); no channel leaves the worker off.
       # The reviewer holds no Board credential: it reaches Board through the bridge's Board
       # gateway (<GITHUB_BRIDGE_URL origin>/api/board-gateway) with its reviewer access key.
@@ -60,8 +61,6 @@ services:
     # Docker Desktop defines this name; the entry also defines it on Linux.
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
-      - reviewer-data:/app/agents/reviewer/.eve/.workflow-data
-      - reviewer-evidence:/var/lib/reviewer/evidence
       - reviewer-repos:/var/lib/reviewer/repos
     mem_limit: 2g
     cpus: 2
@@ -79,10 +78,5 @@ secrets:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/bridge-key
 
 volumes:
-  # Eve session/workflow storage, kept across container replacement.
-  reviewer-data:
-  # Local diagnostic evidence (session references, tool/report events, failures).
-  # Pruned only by the reviewer's configured retention, never by Compose.
-  reviewer-evidence:
   # Disposable repository caches and attempt snapshot bindings: losing it only means cloning again.
   reviewer-repos:

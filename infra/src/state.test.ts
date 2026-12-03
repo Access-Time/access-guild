@@ -79,7 +79,6 @@ describe("credential bootstrap", () => {
       FACTORY_STATE_DIR: stateDir,
       REVIEWER_MODEL: "gpt-6.1-sol",
       REVIEWER_PORT: "3002",
-      DIAGNOSTIC_RETENTION_DAYS: "30",
       REVIEWER_UID: "1000",
       REVIEWER_GID: "1000",
     });
@@ -103,31 +102,17 @@ describe("credential bootstrap", () => {
     expect(result.created).toBe(false);
   });
 
-  it("drops the model endpoint login volume and network settings an older bootstrap wrote", () => {
+  it("drops the retired settings an older bootstrap wrote", () => {
     writeFileSync(
       envFile,
-      `FACTORY_STATE_DIR=${stateDir}\nPROXY_AUTH_VOLUME=old-auth\nMODEL_NETWORK=old-network\n`,
+      `FACTORY_STATE_DIR=${stateDir}\nPROXY_AUTH_VOLUME=old-auth\nMODEL_NETWORK=old-network\nDIAGNOSTIC_RETENTION_DAYS=30\n`,
     );
 
     bootstrapState({ stateDir, envFile, host: mac });
 
     expect(readComposeSettings(envFile)).not.toHaveProperty("PROXY_AUTH_VOLUME");
     expect(readComposeSettings(envFile)).not.toHaveProperty("MODEL_NETWORK");
-  });
-
-  it("records a configured local diagnostic retention and keeps it on later runs", () => {
-    bootstrapState({ stateDir, envFile, retentionDays: "14" });
-    bootstrapState({ stateDir, envFile });
-
-    expect(readComposeSettings(envFile).DIAGNOSTIC_RETENTION_DAYS).toBe("14");
-  });
-
-  it("rejects a retention that is not a positive whole number of days", () => {
-    for (const retentionDays of ["0", "01", "-1", "2.5", "month"]) {
-      expect(() => bootstrapState({ stateDir, envFile, retentionDays })).toThrow(
-        /retention .*whole number of days/i,
-      );
-    }
+    expect(readComposeSettings(envFile)).not.toHaveProperty("DIAGNOSTIC_RETENTION_DAYS");
   });
 
   it("runs the reviewer as the Linux operator's uid/gid so it can read the 0400 secrets", () => {
@@ -189,11 +174,11 @@ describe("loading Compose settings", () => {
     const load = () =>
       loadComposeSettings(envFile, {
         REVIEWER_UID: "0",
-        DIAGNOSTIC_RETENTION_DAYS: "1",
+        REVIEWER_PORT: "4000",
         REVIEWER_MODEL: "gpt-6.2-sol",
       });
     expect(load).toThrow(/REVIEWER_UID=0 \(\.env: 1000\)/);
-    expect(load).toThrow(/DIAGNOSTIC_RETENTION_DAYS=1 \(\.env: 30\)/);
+    expect(load).toThrow(/REVIEWER_PORT=4000 \(\.env: 3002\)/);
     expect(load).toThrow(/unset/);
     expect(load).not.toThrow(/REVIEWER_MODEL/);
     // Exported values that agree with .env change nothing and are accepted.
@@ -209,13 +194,6 @@ describe("loading Compose settings", () => {
 
       expect(() => loadComposeSettings(envFile, {}), edit).toThrow(/never run as root/);
     }
-  });
-
-  it("refuses a hand-edited retention that is not a positive whole number of days", () => {
-    bootstrapState({ stateDir, envFile, host: mac });
-    appendFileSync(envFile, "DIAGNOSTIC_RETENTION_DAYS=0\n");
-
-    expect(() => loadComposeSettings(envFile, {})).toThrow(/retention .*whole number of days/i);
   });
 });
 

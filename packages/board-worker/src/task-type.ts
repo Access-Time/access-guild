@@ -10,8 +10,7 @@ export type Binding<S extends Subject> = S & { attemptId: string };
 
 /**
  * What makes two attempts work the same thing (the reviewer: request id, head and base commit).
- * Plain JSON, compared by value; an attempt only resumes, and a stored result only counts, for
- * the same snapshot.
+ * Plain JSON, compared by value; a stored result only counts for the same snapshot.
  */
 export type Snapshot = Record<string, unknown>;
 

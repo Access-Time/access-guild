@@ -58,7 +58,6 @@ describe("the reviewer's Board records", () => {
     expect({
       attempt: records.attemptRecord(binding, run, budget, claim, { endedBy: records.settledKind }),
       session: records.sessionRecord(binding.attemptId, "ses_1"),
-      resumed: records.resumeRecord(binding, run, claim),
       stored: records.storedResultRecord(binding.attemptId, "f".repeat(64), claim),
       confirmed: records.confirmedResultRecord(binding.attemptId, "msg_report", claim),
       reconciled: records.reconciledRecord(stored, claim),

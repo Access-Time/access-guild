@@ -20,8 +20,6 @@ export interface ComposeSettings {
   MODEL_ENDPOINT_URL?: string;
   REVIEWER_MODEL: string;
   REVIEWER_PORT: string;
-  /** Local diagnostic evidence retention in days. Board and provider retention are separate. */
-  DIAGNOSTIC_RETENTION_DAYS: string;
   /** Host uid/gid the reviewer's `node` user is built with, so it can read its 0400 secrets. */
   REVIEWER_UID: string;
   REVIEWER_GID: string;
@@ -47,28 +45,20 @@ const BOARD_SETTINGS = ["BOARD_REVIEW_CHANNEL", "BOARD_TRUSTED_PRODUCER"] as con
 /**
  * Settings older setups wrote and nothing reads now: the Board team and name (the Board gateway
  * fixes them), a login volume and a Docker network for the model endpoint (the endpoint is now
- * only a URL and a client key).
+ * only a URL and a client key), and the retention of local diagnostic evidence (removed).
  */
 const RETIRED_SETTINGS = [
   "BOARD_TEAM",
   "BOARD_NAME",
   "PROXY_AUTH_VOLUME",
   "MODEL_NETWORK",
+  "DIAGNOSTIC_RETENTION_DAYS",
 ] as const;
 
-export const DEFAULT_RETENTION_DAYS = "30";
 /** The `node` user's ids in the reviewer base image. */
 export const IMAGE_NODE_ID = "1000";
 
 const POSITIVE_WHOLE_NUMBER = /^[1-9]\d*$/;
-
-function checkRetentionDays(days: string): void {
-  if (!POSITIVE_WHOLE_NUMBER.test(days)) {
-    throw new Error(
-      `Diagnostic retention must be a positive whole number of days (got "${days}").`,
-    );
-  }
-}
 
 /** The reviewer is built and run with these ids; 0 (root) or anything non-numeric is refused. */
 function checkReviewerIds(uid: string, gid: string): void {
@@ -153,7 +143,6 @@ export interface BootstrapOptions {
   envFile: string;
   reviewerModel?: string;
   reviewerPort?: string;
-  retentionDays?: string;
   /** Defaults to the current process's host account. */
   host?: HostUser;
 }
@@ -238,7 +227,7 @@ export function readComposeSettings(envFile: string): Partial<ComposeSettings> {
  * The settings Compose will use: the generated `.env`, with defaults for keys added after
  * older bootstraps. Compose prefers shell-exported variables over `.env`, so any exported
  * value that disagrees is refused: it would build or run the reviewer with settings the
- * factory's own checks, retention and preflights never saw.
+ * factory's own checks and preflights never saw.
  */
 export function loadComposeSettings(
   envFile: string,
@@ -249,7 +238,6 @@ export function loadComposeSettings(
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
   }
   const settings = {
-    DIAGNOSTIC_RETENTION_DAYS: DEFAULT_RETENTION_DAYS,
     REVIEWER_UID: IMAGE_NODE_ID,
     REVIEWER_GID: IMAGE_NODE_ID,
     ...values,
@@ -264,7 +252,6 @@ export function loadComposeSettings(
     );
   }
   checkReviewerIds(settings.REVIEWER_UID, settings.REVIEWER_GID);
-  checkRetentionDays(settings.DIAGNOSTIC_RETENTION_DAYS);
   return settings;
 }
 
@@ -286,7 +273,6 @@ function writeComposeSettings(envFile: string, settings: ComposeSettings): void 
 export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   const { stateDir, envFile } = options;
   const ids = reviewerIds(options.host ?? currentHost());
-  if (options.retentionDays !== undefined) checkRetentionDays(options.retentionDays);
   ensurePrivateDir(stateDir);
   ensurePrivateDir(join(stateDir, "reviewer"));
 
@@ -310,8 +296,6 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
     FACTORY_STATE_DIR: stateDir,
     REVIEWER_MODEL: options.reviewerModel ?? previous.REVIEWER_MODEL ?? "gpt-6.2-sol",
     REVIEWER_PORT: options.reviewerPort ?? previous.REVIEWER_PORT ?? "3002",
-    DIAGNOSTIC_RETENTION_DAYS:
-      options.retentionDays ?? previous.DIAGNOSTIC_RETENTION_DAYS ?? DEFAULT_RETENTION_DAYS,
     REVIEWER_UID: ids.uid,
     REVIEWER_GID: ids.gid,
   };
@@ -382,7 +366,7 @@ export function checkReviewerStartable(settings: ComposeSettings): void {
   }
   if (modelProblems.length > 0) {
     throw new Error(
-      `Cannot start the reviewer: ${modelProblems.join(" and ")}. Run \`pnpm factory model-endpoint --url <endpoint URL> --key-file <client key file>\` (see README), then \`pnpm factory up\`.`,
+      `Cannot start the reviewer: ${modelProblems.join(" and ")}. Run \`pnpm factory model-endpoint --url <endpoint URL> --key-file <client key file>\` (docs/setup.md), then \`pnpm factory up\`.`,
     );
   }
   const problems: string[] = [];
@@ -393,7 +377,7 @@ export function checkReviewerStartable(settings: ComposeSettings): void {
   }
   if (problems.length > 0) {
     throw new Error(
-      `Cannot start the reviewer: ${problems.join(" and ")}. Run \`pnpm factory bridge-access --url https://<bridge production domain>\` (see README), then \`pnpm factory up\`.`,
+      `Cannot start the reviewer: ${problems.join(" and ")}. Run \`pnpm factory bridge-access --url https://<bridge production domain>\` (docs/setup.md), then \`pnpm factory up\`.`,
     );
   }
   const tokenPath = join(settings.FACTORY_STATE_DIR, RETIRED_BOARD_TOKEN_FILE);

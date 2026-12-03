@@ -59,7 +59,7 @@ The validated, platform-neutral result of a review attempt, bound to its task, a
 _Avoid_: Review comment
 
 **Review attempt**:
-One execution of a review task under a valid claim, linked to its review sessions and evidence. An attempt interrupted by a crash, restart or lost lease is resumed, not repeated, when a new valid claim of the same task finds its recorded Eve session for the same snapshot still available; otherwise recovery, or an authorized manual re-review, starts a fresh attempt with fresh context even when the PR head has not changed. It is the reviewer's attempt.
+One execution of a review task under a valid claim, linked to its review sessions and evidence. An attempt is never continued. After a crash, restart or lost lease, the next valid claim starts a fresh attempt with fresh sessions, and the interrupted attempt counts as one attempt. An authorized manual re-review also starts a fresh attempt, even when the PR head has not changed. It is the reviewer's attempt.
 
 **Board worker**:
 An agent's deterministic Board task lifecycle (`@access-guild/board-worker`) for one channel and task type: claim-and-wait, the trust re-check, lease renewal and fencing, attempts within an execution budget, the model check, recovery and settlement. The agent supplies only its task type and how one attempt runs. The reviewer's Board worker works review tasks.
@@ -69,7 +69,7 @@ _Avoid_: Runner, job queue
 What a Board worker needs from its agent: the task kind (the `kind` label, and the prefix of attempt ids and of the records the worker writes, such as `review-attempt`), how a task's text becomes a request, what attempts are bound to and which snapshot they share, the result's contract and completion, and the words its replies use. Records on Board are read by other capabilities and by recovery of tasks already there, so a task type's kind and words never change once its tasks exist.
 
 **Attempt**:
-One execution of a Board worker's task under a valid claim, with the same resume, retry and budget rules as a review attempt, which is the reviewer's kind of attempt.
+One execution of a Board worker's task under a valid claim, with the same retry and budget rules as a review attempt, which is the reviewer's kind of attempt.
 
 **Execution budget**:
 The bounds on performing one review task: the review deadline (20 minutes by default) and two transient retries, each in a fresh attempt. It runs from the first attempt that reached the model (an attempt released because the model endpoint could not serve the model spends nothing of it, nor does the time the task then waits released) and spans every attempt and reviewer process since the task was last settled unfinished, as recorded on the task, so recovery continues it rather than resetting it. A spent budget fails the task as an incomplete review; a person reopening or unblocking the task starts a new one.

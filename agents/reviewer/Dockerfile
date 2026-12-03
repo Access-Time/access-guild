@@ -10,7 +10,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY agents/reviewer/package.json agents/reviewer/
 # Workspace dependencies: shared exchange contracts (review request and report), the agent
-# runtime (credentials, Eve sessions, model endpoint, session evidence), the repository
+# runtime (credentials, Eve sessions, model endpoint), the repository
 # snapshot library (pinned commits read from bare caches, requirement sources) and the Board
 # task lifecycle (board-worker).
 COPY packages/contracts/package.json packages/contracts/
@@ -41,14 +41,13 @@ RUN case "$REVIEWER_UID:$REVIEWER_GID" in \
   esac \
   && if [ "$REVIEWER_GID" != 1000 ]; then groupmod -o -g "$REVIEWER_GID" node; fi \
   && if [ "$REVIEWER_UID" != 1000 ]; then usermod -o -u "$REVIEWER_UID" -g "$REVIEWER_GID" node; fi
-# Mount points for the persistent volumes: Eve workflow storage, diagnostic evidence and
-# repository caches.
+# Mount points: Eve's session store (tmpfs in Compose) and the repository cache volume.
 RUN pnpm build \
-  && mkdir -p .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/repos \
-  && chown node:node .eve/.workflow-data /var/lib/reviewer/evidence /var/lib/reviewer/repos
+  && mkdir -p .eve/.workflow-data /var/lib/reviewer/repos \
+  && chown node:node .eve/.workflow-data /var/lib/reviewer/repos
 USER node
 ENV NODE_ENV=production PORT=3000 WORKFLOW_LOCAL_BASE_URL=http://127.0.0.1:3000 \
-  EVIDENCE_DIR=/var/lib/reviewer/evidence REVIEW_WORKSPACE_DIR=/var/lib/reviewer/repos
+  REVIEW_WORKSPACE_DIR=/var/lib/reviewer/repos
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3000/eve/v1/health').then(r=>r.json()).then(b=>process.exit(b.status==='ready'?0:1),()=>process.exit(1))"]

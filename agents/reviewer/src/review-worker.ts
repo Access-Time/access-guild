@@ -22,13 +22,9 @@ export {
   AttemptStopped,
   type Consideration,
   ModelCallFailed,
-  SessionUnavailable as ReviewSessionUnavailable,
 } from "@access-guild/board-worker";
 
-/**
- * What review analysis gets: a verified review request, under a claim the runtime holds. A
- * resumed attempt reattaches to its recorded Eve sessions or throws `ReviewSessionUnavailable`.
- */
+/** What review analysis gets: a verified review request, under a claim the runtime holds. */
 export type ReviewAnalysisInput = AttemptInput<ReviewRequest>;
 
 /** The report analysis produces; the runtime binds it to the task, attempt and snapshot. */

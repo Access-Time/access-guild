@@ -9,9 +9,7 @@
   "exports": {
     "./bearer-auth": "./src/bearer-auth.ts",
     "./credentials": "./src/credentials.ts",
-    "./diagnostics": "./src/diagnostics.ts",
     "./eve-session": "./src/eve-session.ts",
-    "./evidence-runtime": "./src/evidence-runtime.ts",
     "./model-endpoint": "./src/model-endpoint.ts"
   },
   "scripts": {

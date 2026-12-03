@@ -27,7 +27,7 @@ export function snapshotStore(root: string) {
   };
 }
 
-/** An attempt's retrieved requirements, kept beside its snapshot so a resumed attempt reads the same versions. */
+/** An attempt's retrieved requirements, kept beside its snapshot for the requirement tool to read. */
 export function requirementStore(root: string) {
   return attemptRecords<RetrievedRequirements>(root, ".requirements.json");
 }

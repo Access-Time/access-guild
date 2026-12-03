@@ -98,13 +98,11 @@ const specReview: ReviewAnalysisResult = {
 
 let rehearsal: Rehearsal;
 let worker: ReviewWorker | undefined;
-const sessions = new Map<string, string[]>();
 
 /** The deterministic stand-in for Eve analysis, by seeded PR. */
 async function analysis(input: ReviewAnalysisInput): Promise<ReviewAnalysisResult> {
   const session = `ses_${input.attemptId}`;
   input.recordSession(session);
-  sessions.set(input.attemptId, [session]);
   const pr = input.request.pullRequest.number;
   if (pr === INCOMPLETE.number) throw new Error("the changed code could not be read");
   return { ...(pr === SPEC.number ? specReview : generalReview), sessions: [session] };
@@ -156,7 +154,6 @@ function dependencies(
       GITHUB_BRIDGE_URL: `${new URL(rehearsal.webhookUrl).origin}/api/github/repository-access`,
     }),
     composeServices: () => ["reviewer"],
-    sessionsForAttempt: (attempt) => sessions.get(attempt) ?? [],
     readEvidence: () => ({ checks: [{ name: "recorded", status: "PASS" }] }),
     registeredWatchers: async () => ["github-publisher"],
     // The double serves reads only to its own installation tokens: the latest one stands in for
@@ -247,7 +244,7 @@ describe("journey-verify rehearsal", () => {
     const names = evidence.checks.map((check: { name: string }) => check.name).join("\n");
     expect(names).toContain("no accessible spec makes a disclosed general review");
     expect(names).toContain("the seeded Standards and Spec defects are blocking findings");
-    expect(names).toContain("task → attempt → local sessions → report → GitHub review trace");
+    expect(names).toContain("task → attempt → Eve sessions → report → GitHub review trace");
     expect(outcome).toBe("BLOCKED");
     expect(evidence).toMatchObject({ kind: "rehearsal", outcome: "BLOCKED" });
     expect(evidence.note).toContain("Not deployed acceptance");

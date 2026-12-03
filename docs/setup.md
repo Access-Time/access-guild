@@ -26,13 +26,13 @@ flowchart LR
     B -- review, reactions --> GH
 ```
 
-| Part           | Where               | Holds                                              |
-| -------------- | ------------------- | -------------------------------------------------- |
-| model endpoint | outside the factory | the provider login, the client key it issued       |
-| reviewer       | your machine        | Eve history and evidence, the two keys it is given |
-| GitHub bridge  | Vercel project      | GitHub App key, webhook secret, Board access       |
-| Board          | Vercel team         | review tasks, reports, publication records         |
-| GitHub App     | GitHub owner        | the permissions on the enabled repositories        |
+| Part           | Where               | Holds                                        |
+| -------------- | ------------------- | -------------------------------------------- |
+| model endpoint | outside the factory | the provider login, the client key it issued |
+| reviewer       | your machine        | repository caches, the two keys it is given  |
+| GitHub bridge  | Vercel project      | GitHub App key, webhook secret, Board access |
+| Board          | Vercel team         | review tasks, reports, publication records   |
+| GitHub App     | GitHub owner        | the permissions on the enabled repositories  |
 
 ## Before you start
 
@@ -274,7 +274,6 @@ The wizard never prints a secret. The `verify` step proves that:
 
 - the model endpoint and the reviewer refuse missing or bad keys;
 - one real, authenticated Eve turn works through the model endpoint;
-- the turn leaves session history and evidence;
 - the container is hardened, and no secret is in the image, the logs or the reviewer's environment.
 
 Check: the wizard ends with "Setup done". The reviewer log shows `[board-worker] Board identity <project principal>+reviewer`.
@@ -291,16 +290,16 @@ Check: the fixture reviews come back with the expected verdicts (FAIL, INCOMPLET
 
 Run these in order. Each one adds to the one before. Keep `--evidence` on each run. `journey-verify` reads that evidence.
 
-| #   | Command                                           | Proves                                                                       | Status  |
-| --- | ------------------------------------------------- | ---------------------------------------------------------------------------- | ------- |
-| 1   | `bridge-verify` (reviewer stopped)                | signed intake, refused unsigned and tampered deliveries, no duplicates       | not run |
-| 2   | `bridge-verify --repository-access`               | the reviewer's key gets a read-only token for the task's repository only     | not run |
-| 3   | `bridge-verify --missed-pr`                       | the cron job admits a PR whose webhook was missed                            | not run |
-| 4   | `publication-verify`                              | a completed review is published once (APPROVE for PASS); forged ones are not | not run |
-| 5   | `publication-verify --recovery`                   | the cron job publishes a completion whose wake-up was missed                 | not run |
-| 6   | `verify --restart --provider-failure --retention` | history survives restarts; a model failure is visible; retention works       | not run |
-| 7   | `board-verify`                                    | the reviewer's Board lifecycle on the hosted Board                           | not run |
-| 8   | `journey-verify`                                  | the full path, GitHub to Board to reviewer to GitHub                         | not run |
+| #   | Command                               | Proves                                                                       | Status  |
+| --- | ------------------------------------- | ---------------------------------------------------------------------------- | ------- |
+| 1   | `bridge-verify` (reviewer stopped)    | signed intake, refused unsigned and tampered deliveries, no duplicates       | not run |
+| 2   | `bridge-verify --repository-access`   | the reviewer's key gets a read-only token for the task's repository only     | not run |
+| 3   | `bridge-verify --missed-pr`           | the cron job admits a PR whose webhook was missed                            | not run |
+| 4   | `publication-verify`                  | a completed review is published once (APPROVE for PASS); forged ones are not | not run |
+| 5   | `publication-verify --recovery`       | the cron job publishes a completion whose wake-up was missed                 | not run |
+| 6   | `verify --restart --provider-failure` | the reviewer starts clean after restarts; a model failure is visible         | not run |
+| 7   | `board-verify`                        | the reviewer's Board lifecycle on the hosted Board                           | not run |
+| 8   | `journey-verify`                      | the full path, GitHub to Board to reviewer to GitHub                         | not run |
 
 The full options for each command are in the README: [Hosted acceptance](../README.md#hosted-acceptance), [Hosted publication acceptance](../README.md#hosted-publication-acceptance) and [Deployed review journey](../README.md#deployed-review-journey).
 

@@ -77,9 +77,9 @@ export const COMPANION_RUNS: CompanionRun[] = [
     evidence: "docs/evidence/pr-review-analysis/review-fixes/acceptance.json",
   },
   {
-    covers: "session and evidence persistence across restarts and local retention",
+    covers: "a clean start after restart and container replacement, and a visible provider failure",
     command:
-      "pnpm factory verify --restart --provider-failure --retention --evidence docs/evidence/factory-foundation",
+      "pnpm factory verify --restart --provider-failure --evidence docs/evidence/factory-foundation",
     evidence: "docs/evidence/factory-foundation/acceptance.json",
   },
   {
@@ -151,8 +151,6 @@ export interface JourneyAcceptanceDependencies {
   reviewerSettings: () => Record<string, string | undefined>;
   /** Services the self-hosted Compose project defines, or null when unreadable. */
   composeServices: () => string[] | null;
-  /** Local diagnostic sessions recorded for a review attempt, or null when unreadable. */
-  sessionsForAttempt: (attemptId: string) => string[] | null;
   /** A recorded evidence file (repository-relative path), parsed, or null when absent. */
   readEvidence: (path: string) => unknown;
   deployedCrons?: () => Promise<{ path: string; schedule: string }[] | null>;
@@ -431,7 +429,7 @@ export async function journeyAcceptance(
         (entry) => entry.status === "published",
       );
       if (publication?.review) reviewIds.add(publication.review.id);
-      const sessions = deps.sessionsForAttempt(result.attemptId);
+      const sessions = report.sessions;
       const trace = {
         pr,
         taskId: task.id,
@@ -460,8 +458,8 @@ export async function journeyAcceptance(
           { externalEvidence: report.externalEvidence?.length ?? 0 },
         );
         record(
-          `${where}: task → attempt → local sessions → report → GitHub review trace`,
-          sessions !== null && sessions.length > 0 && publication?.review !== undefined,
+          `${where}: task → attempt → Eve sessions → report → GitHub review trace`,
+          sessions.length > 0 && publication?.review !== undefined,
           trace,
         );
       }

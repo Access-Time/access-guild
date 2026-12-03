@@ -24,13 +24,6 @@ import {
   runningReviewerSetting,
 } from "./docker.ts";
 import { EveClient } from "./eve-client.ts";
-import {
-  applyRetention,
-  describeEvent,
-  describeSession,
-  listSessions,
-  showSessions,
-} from "./evidence.ts";
 import { journeyAcceptance } from "./journey-acceptance.ts";
 import { publicationAcceptance } from "./publication-acceptance.ts";
 import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptance.ts";
@@ -62,9 +55,8 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  reviewer access key, starts the reviewer and offers \`verify\`. Needs the GitHub
                  App and the bridge's Vercel project (docs/setup.md). Skips what is done and
                  asks only what it cannot find; safe to run again. Never prints a secret.
-  bootstrap [--model ID] [--port N] [--state-dir DIR] [--retention-days N]
+  bootstrap [--model ID] [--port N] [--state-dir DIR]
                  Provision local credentials and Compose settings (idempotent).
-                 Local diagnostic retention defaults to 30 days.
   model-endpoint --url URL --key-file PATH
                  Points the reviewer at an OpenAI-compatible model endpoint that runs outside
                  this project and copies the client key it issued into the state directory.
@@ -75,22 +67,16 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  \`pnpm factory model-endpoint\` and \`pnpm factory bridge-access\` first.
   status         Show service state and reviewer health.
   down           Stop services. Never removes volumes or credentials.
-  sessions [--attempt REF]
-                 List reviewer sessions from local diagnostic evidence.
-  inspect <session-or-attempt> [--json] [--stream]
-                 Show the evidence of a session, or of every session linked to a
-                 review attempt (lifecycle, model runs, tool calls, replies,
-                 classified failures). --stream also replays Eve's own stored
-                 session event stream (needs the running reviewer).
-  prune          Apply the configured local diagnostic retention now.
-                 sessions, inspect and prune work while the reviewer is stopped.
-  verify [--restart] [--provider-failure] [--retention] [--review [--review-set all|general|spec]]
+  verify [--restart] [--provider-failure] [--review [--review-set all|general|spec]]
          [--evidence DIR]
                  Real acceptance: rejected credentials, authenticated Eve turn
-                 through the model endpoint, diagnostic evidence, hardening and secret checks.
+                 through the model endpoint, hardening and secret checks.
+                 --restart: the reviewer starts clean (empty Eve store) after a restart and
+                 after container replacement, and serves new turns.
+                 --provider-failure: an unserved model fails visibly, without fallback.
                  --review: real-model general review of synthetic fixture PRs (known
                  defects found, unreadable code INCOMPLETE, fresh attempts), the resolved
-                 and offered tool inventory, and denied capabilities; then Spec review
+                 tool inventory, and denied capabilities; then Spec review
                  evaluations against a broad two-phase spec (Standards PASS/Spec FAIL and
                  the reverse, narrow scope with notes only, unusable sources, a truncated
                  spec), each with contract checks and a semantic evaluation recorded apart.
@@ -136,7 +122,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  its Board gateway (/api/board-gateway), both from this one URL. Generates the
                  reviewer access key in the state directory once (--rotate replaces it).
                  The key is never printed: store the same file as the bridge project's
-                 sensitive REVIEWER_ACCESS_KEY (see README), then \`pnpm factory up\`.
+                 sensitive REVIEWER_ACCESS_KEY (docs/setup.md), then \`pnpm factory up\`.
   board-verify --team SLUG [--board-name NAME] --repo OWNER/NAME
                [--idle SECONDS] [--wait SECONDS] [--evidence DIR]
   board-verify --fixture-repository DIR
@@ -368,13 +354,9 @@ async function main(argv: string[]): Promise<number> {
       "state-dir": { type: "string" },
       restart: { type: "boolean", default: false },
       "provider-failure": { type: "boolean", default: false },
-      retention: { type: "boolean", default: false },
       review: { type: "boolean", default: false },
       "review-set": { type: "string" },
-      "retention-days": { type: "string" },
-      attempt: { type: "string" },
       json: { type: "boolean", default: false },
-      stream: { type: "boolean", default: false },
       evidence: { type: "string" },
       url: { type: "string" },
       repo: { type: "string" },
@@ -445,7 +427,6 @@ async function main(argv: string[]): Promise<number> {
             verify(ctx, settings(), {
               restart: false,
               providerFailure: false,
-              retention: false,
               review: false,
               reviewSet: "all",
               evidenceDir: undefined,
@@ -465,16 +446,13 @@ async function main(argv: string[]): Promise<number> {
         envFile: ENV_FILE,
         ...(values.model ? { reviewerModel: values.model } : {}),
         ...(values.port ? { reviewerPort: values.port } : {}),
-        ...(values["retention-days"] ? { retentionDays: values["retention-days"] } : {}),
       });
       checkReviewerSecretAccess(result.settings, currentHost());
       checkReviewerVolumeOwnership(ctx, result.settings.REVIEWER_UID, result.settings.REVIEWER_GID);
       console.log(
         `${result.created ? "Created" : "Kept existing"} credentials in ${result.stateDir} (values not shown).`,
       );
-      console.log(
-        `Settings written to ${result.envFile} (local diagnostic retention ${result.settings.DIAGNOSTIC_RETENTION_DAYS} days).`,
-      );
+      console.log(`Settings written to ${result.envFile}.`);
       console.log(
         result.settings.MODEL_ENDPOINT_URL
           ? "Next: `pnpm factory up`, then `pnpm factory verify`."
@@ -519,56 +497,6 @@ async function main(argv: string[]): Promise<number> {
       settings();
       await composeInteractive(ctx, ["down"]);
       return 0;
-    case "sessions": {
-      settings();
-      const sessions = listSessions(ctx).filter(
-        (session) => values.attempt === undefined || session.attempt === values.attempt,
-      );
-      if (values.json) console.log(JSON.stringify(sessions, null, 2));
-      else for (const session of sessions) console.log(describeSession(session));
-      if (!values.json) console.log(`${sessions.length} session(s) with local evidence.`);
-      return 0;
-    }
-    case "inspect": {
-      const current = settings();
-      if (!argument) throw new Error("Usage: pnpm factory inspect <session-or-attempt>");
-      const found = showSessions(ctx, argument);
-      if (values.json) console.log(JSON.stringify(found, null, 2));
-      else if (found.length > 1) console.log(`${found.length} sessions linked to ${argument}.`);
-      for (const { session, events } of found) {
-        if (!values.json) {
-          console.log(describeSession(session));
-          for (const failure of session.failures) {
-            console.log(`failure  ${failure.category}  ${failure.name}: ${failure.message}`);
-          }
-          for (const event of events) console.log(describeEvent(event));
-        }
-        if (values.stream) {
-          const key = readFileSync(
-            join(current.FACTORY_STATE_DIR, SECRET_FILES.reviewerEveKey),
-            "utf8",
-          ).trim();
-          console.log(`--- Eve session stream ${session.sessionId}`);
-          await new EveClient(`http://127.0.0.1:${current.REVIEWER_PORT}`, `Bearer ${key}`).replay(
-            session.sessionId,
-            (line) => console.log(line),
-          );
-        }
-      }
-      return 0;
-    }
-    case "prune": {
-      const report = applyRetention(ctx, settings().DIAGNOSTIC_RETENTION_DAYS);
-      console.log(
-        `Local diagnostic retention ${report.retentionDays} days: removed ${report.removed.length} expired session(s) (${report.abandoned.length} abandoned unsettled), kept ${report.kept}.`,
-      );
-      for (const sessionId of report.removed) {
-        console.log(
-          `removed ${sessionId}${report.abandoned.includes(sessionId) ? " (abandoned)" : ""}`,
-        );
-      }
-      return 0;
-    }
     case "verify": {
       const reviewSet = values["review-set"] ?? "all";
       if (!["all", "general", "spec"].includes(reviewSet)) {
@@ -578,7 +506,6 @@ async function main(argv: string[]): Promise<number> {
       return (await verify(ctx, settings(), {
         restart: values.restart,
         providerFailure: values["provider-failure"],
-        retention: values.retention,
         review: values.review,
         reviewSet: reviewSet as "all" | "general" | "spec",
         evidenceDir: values.evidence ? resolve(values.evidence) : undefined,
@@ -969,15 +896,6 @@ async function main(argv: string[]): Promise<number> {
           composeServices: () => {
             try {
               return compose(ctx, ["config", "--services"]).split("\n").filter(Boolean);
-            } catch {
-              return null;
-            }
-          },
-          sessionsForAttempt: (attempt) => {
-            try {
-              return listSessions(ctx)
-                .filter((session) => session.attempt === attempt)
-                .map((session) => session.sessionId);
             } catch {
               return null;
             }

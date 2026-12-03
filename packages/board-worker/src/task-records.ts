@@ -3,8 +3,8 @@ import type { Binding, Snapshot, Subject, TaskType } from "./task-type.ts";
 
 /**
  * How an attempt ended. `interrupted`: no end was recorded (its process stopped, crashed or lost
- * the claim). `transient`: the attempt failed in a way a fresh attempt may not repeat.
- * `unresumable`: recovery could not continue its recorded sessions. `deadline`: the execution
+ * the claim); the next claim starts a fresh attempt. `transient`: the attempt failed in a way a
+ * fresh attempt may not repeat. `deadline`: the execution
  * budget ran out during it. `auth`/`config`: the operator must act. `access-refused`: the task's
  * own input was refused. `needs-input`: a person must decide. `model-unavailable`: the model
  * endpoint could not serve the model, so the task was released for any worker; it does not count
@@ -13,7 +13,6 @@ import type { Binding, Snapshot, Subject, TaskType } from "./task-type.ts";
  */
 export type AttemptOutcome =
   | "interrupted"
-  | "unresumable"
   | "transient"
   | "deadline"
   | "auth"
@@ -70,7 +69,7 @@ export interface AttemptHistory {
   attempts: AttemptRun[];
   /**
    * When the task was released because the model endpoint could not serve the model, in epoch
-   * milliseconds, until the next attempt started or resumed (`to`), or still waiting (`to` null).
+   * milliseconds, until the next attempt started (`to`), or still waiting (`to` null).
    */
   released: { from: number; to: number | null }[];
   /**
@@ -201,7 +200,6 @@ export function taskRecords<S extends Subject>(type: RecordWords<S>) {
   const k = {
     attempt: `${kind}-attempt`,
     ended: `${kind}-attempt-ended`,
-    resumed: `${kind}-attempt-resumed`,
     released: `${kind}-released`,
     session: `${kind}-session`,
     stored: `${kind}-${result}-stored`,
@@ -220,7 +218,6 @@ export function taskRecords<S extends Subject>(type: RecordWords<S>) {
     `(?:^|\\n)\`\`\`(${[
       k.attempt,
       k.ended,
-      k.resumed,
       k.released,
       k.session,
       k.stored,
@@ -363,11 +360,6 @@ export function taskRecords<S extends Subject>(type: RecordWords<S>) {
           if (kind === k.session) {
             const session = text(data.sessionId);
             if (session && !run.sessions.includes(session)) run.sessions.push(session);
-          } else if (kind === k.resumed) {
-            // Continued under a later claim: open again until an end is recorded.
-            workedAgain(Date.parse(text(data.resumedAt) ?? reply.createdAt));
-            run.outcome = "interrupted";
-            run.cause = null;
           } else if (kind === k.ended) {
             run.outcome = (text(data.outcome) as AttemptOutcome | null) ?? run.outcome;
             run.cause = text(data.cause);
@@ -490,32 +482,6 @@ export function taskRecords<S extends Subject>(type: RecordWords<S>) {
         "",
         fenced(k.session, { attemptId, sessionId }),
       ].join("\n");
-    },
-
-    /**
-     * An interrupted attempt continued under a new claim of the same task and snapshot,
-     * reattaching to its recorded sessions rather than working again. Not a new attempt: no retry
-     * is spent.
-     */
-    resumeRecord(
-      binding: Binding<S>,
-      run: AttemptRun,
-      claim: Pick<ClaimedTask, "epoch" | "until">,
-      resumedAt = new Date().toISOString(),
-    ): string {
-      return withRecord(
-        [
-          `${Kind} attempt ${binding.attemptId} resumed for ${target(binding)} under claim epoch ${claim.epoch} (lease until ${claim.until}), continuing Eve session(s) ${run.sessions.join(", ")}.`,
-        ],
-        k.resumed,
-        {
-          attemptId: binding.attemptId,
-          resumedAt,
-          sessions: run.sessions,
-          claimEpoch: claim.epoch,
-          leaseUntil: claim.until,
-        },
-      );
     },
 
     /**

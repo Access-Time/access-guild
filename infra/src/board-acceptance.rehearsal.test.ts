@@ -18,7 +18,6 @@ import {
   type BoardVerifyReviewer,
   boardAcceptance,
 } from "./board-acceptance.ts";
-import type { SessionReference } from "./evidence.ts";
 import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptance.ts";
 
 /**
@@ -92,34 +91,9 @@ function rehearsalReviewer(
     process.exitCode !== null || process.signalCode !== null
       ? Promise.resolve()
       : new Promise<void>((resolve) => process.once("exit", () => resolve()));
-  const sessionsOf = () =>
-    eve.sessions.map((sessionId): SessionReference => {
-      const messages = eve.messages.filter((message) => message.sessionId === sessionId);
-      return {
-        sessionId,
-        attempt: messages[0]?.attempt ?? null,
-        startedAt: messages[0]?.at ?? "",
-        lastActivityAt: messages.at(-1)?.at ?? "",
-        turns: messages.length,
-        openTurns: 0,
-        outcome: "completed",
-        models: ["scripted"],
-        calls: 0,
-        failures: [],
-      };
-    });
   return {
     running: () => child !== undefined && child.exitCode === null && child.signalCode === null,
     logs: () => output,
-    sessions: sessionsOf,
-    sessionEvidence: (sessionId) => {
-      const session = sessionsOf().find((s) => s.sessionId === sessionId);
-      if (!session) return [];
-      const events = eve.messages
-        .filter((message) => message.sessionId === sessionId)
-        .map((message) => ({ at: message.at, type: "model.started", sessionId }));
-      return [{ session, events }];
-    },
     async stage(fixtures) {
       for (const fixture of fixtures) await acceptanceFixtures(workspace).stage(fixture);
     },

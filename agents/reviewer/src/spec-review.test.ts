@@ -176,7 +176,6 @@ async function analyze(
     request?: ReviewRequest;
     github?: GitHubReader;
     pages?: Record<string, PublicPage | SourceUnavailable>;
-    resume?: { sessions: string[] };
     attemptId?: string;
   } = {},
 ): Promise<{ result: ReviewAnalysisResult; input: ReviewAnalysisInput; recorded: string[] }> {
@@ -203,7 +202,6 @@ async function analyze(
     attemptId: options.attemptId ?? "review-812-e1-a1",
     signal: AbortSignal.timeout(30_000),
     recordSession: (sessionId) => recorded.push(sessionId),
-    ...(options.resume ? { resume: options.resume } : {}),
   };
   return { result: await analysis(input), input, recorded };
 }
@@ -704,21 +702,6 @@ describe("review against linked requirements", () => {
     expect(report.assessments?.spec?.verdict).toBe("INCOMPLETE");
     expect(report.specification?.sources[0]?.version?.truncated).toBe(true);
     expect(report.limitations.join("\n")).toMatch(/R1.*truncated/);
-  });
-
-  it("reattaches each pass of a recovered attempt to its own recorded session", async () => {
-    repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    const script = {
-      standards: () => ({ calls: readCode, result: standardsPass }),
-      spec: () => ({ calls: [...readRequirements("R1"), ...readCode], result: specFail }),
-      synthesis: () => ({ result: synthesis }),
-    };
-    const first = await analyze(repo, script);
-    const again = await analyze(repo, script, { resume: { sessions: first.recorded } });
-
-    expect(eve?.sessions).toHaveLength(3);
-    expect(again.result.sessions).toEqual(first.result.sessions);
-    expect(again.result.verdict).toBe("FAIL");
   });
 
   it("reads linked GitHub files and issues only through the grant, and no other GitHub content", async () => {

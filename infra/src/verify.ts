@@ -9,17 +9,9 @@ import {
   exportImageFilesystem,
   REVIEWER_BASE_IMAGE,
   REVIEWER_IMAGE,
-  runningReviewerContainer,
   runningReviewerModel,
 } from "./docker.ts";
 import { EveClient, type Turn } from "./eve-client.ts";
-import {
-  applyRetention,
-  type EvidenceEvent,
-  listSessions,
-  type SessionReference,
-  showSessions,
-} from "./evidence.ts";
 import {
   callsInStream,
   capabilitiesInInfo,
@@ -82,11 +74,6 @@ const REVIEW_TOOLS = [
   "read_snapshot_file",
   "search_snapshot",
 ];
-/**
- * Eve's structured-result control: offered only on a turn that requests an `outputSchema` (the
- * review report), it hands back the result and ends the turn. It reads and changes nothing.
- */
-const STRUCTURED_RESULT_TOOL = "eve__reply";
 /** Broad tools a reviewer must never be offered. */
 const FORBIDDEN_TOOLS =
   /^(bash|shell|exec|run|read_file|write_file|edit_file|glob|grep|web_fetch|web_search|agent|eve__sandbox.*)$/;
@@ -94,7 +81,6 @@ const FORBIDDEN_TOOLS =
 export interface VerifyOptions {
   restart: boolean;
   providerFailure: boolean;
-  retention: boolean;
   /** Real-model general review of synthetic fixtures, tool inventory and denied capabilities. */
   review: boolean;
   /** Which real-model review evaluations `review` runs: all, the general review's or the Spec review's. */
@@ -136,48 +122,8 @@ const models = response.ok ? (await response.json()).data.map(({ id, owned_by })
 console.log(JSON.stringify({ missing, malformed, authorized: response.status, models }));
 `;
 
-/**
- * Writes test-scoped synthetic evidence with controlled timestamps through the reviewer's
- * evidence store, plus an unrelated file in the evidence volume. Prints non-secret JSON.
- */
-const SEED_RETENTION_EVIDENCE = (run: string) => `
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { EvidenceStore } from "/app/packages/agent-runtime/src/evidence-store.ts";
-import { configuredRetentionDays } from "/app/packages/agent-runtime/src/evidence-runtime.ts";
-const DAY = 24 * 60 * 60 * 1000;
-const days = configuredRetentionDays();
-const root = process.env.EVIDENCE_DIR;
-const now = Date.now();
-const seed = (sessionId, ageDays, settled) => {
-  const store = new EvidenceStore({ root, now: () => new Date(now - ageDays * DAY) });
-  store.record({ type: "session.started", sessionId, data: { attempt: sessionId } });
-  store.record({ type: "turn.started", sessionId, turnId: "turn_0" });
-  if (settled) store.record({ type: "turn.settled", sessionId, turnId: "turn_0", data: { outcome: "completed" } });
-};
-seed("${run}_expired", days + 1, true);
-seed("${run}_unexpired", days - 0.5, true);
-seed("${run}_active", 0, false);
-seed("${run}_abandoned", days + 1, false);
-writeFileSync(join(root, "${run}-unrelated.txt"), "not session evidence");
-console.log(JSON.stringify({ days }));
-`;
-
 /** The numeric ids the reviewer process actually runs with. */
 const PROCESS_IDS = `console.log(JSON.stringify({ uid: process.getuid(), gid: process.getgid() }));`;
-
-const RETENTION_LEFTOVERS = (run: string) => `
-import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { EvidenceStore } from "/app/packages/agent-runtime/src/evidence-store.ts";
-const root = process.env.EVIDENCE_DIR;
-const unrelated = join(root, "${run}-unrelated.txt");
-const unrelatedKept = existsSync(unrelated);
-rmSync(unrelated, { force: true });
-const store = new EvidenceStore({ root });
-const cleaned = ["expired", "unexpired", "active", "abandoned"].filter((suffix) => store.remove("${run}_" + suffix));
-console.log(JSON.stringify({ unrelatedKept, cleaned }));
-`;
 
 /** One fixture review's outcome, kept as evidence. */
 export interface FixtureReview {
@@ -194,7 +140,7 @@ export interface FixtureReview {
 export class Acceptance {
   readonly checks: Check[] = [];
   readonly reviews: FixtureReview[] = [];
-  /** Test-scoped reference for this run's sessions and synthetic evidence. */
+  /** Test-scoped reference for this run's sessions. */
   readonly run =
     `verify_${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}_${Math.random().toString(36).slice(2, 8)}`;
   private attempts = 0;
@@ -244,7 +190,7 @@ export class Acceptance {
     } catch (error) {
       this.record("reviewer reaches the model endpoint", false, {
         url: this.settings.MODEL_ENDPOINT_URL,
-        hint: "Start the model endpoint and check MODEL_ENDPOINT_URL (see README).",
+        hint: "Start the model endpoint and check MODEL_ENDPOINT_URL (`pnpm factory model-endpoint`).",
         error: (error as Error).message.split("\n")[0],
       });
       return false;
@@ -304,87 +250,6 @@ export class Acceptance {
     return turn;
   }
 
-  /** Proves a real turn left a traceable session reference and diagnostic evidence. */
-  sessionEvidence(
-    name: string,
-    turn: Turn,
-    expect: (session: SessionReference, events: EvidenceEvent[]) => boolean,
-  ): boolean {
-    let session: SessionReference | undefined;
-    let events: EvidenceEvent[] = [];
-    let linked = 0;
-    try {
-      const found = showSessions(this.ctx, turn.attempt ?? turn.sessionId);
-      linked = found.length;
-      ({ session, events } = found[0] ?? { session: undefined, events: [] });
-    } catch (error) {
-      return this.record(name, false, { error: (error as Error).message });
-    }
-    return this.record(
-      name,
-      linked === 1 && session?.sessionId === turn.sessionId && expect(session, events),
-      {
-        attempt: turn.attempt,
-        linkedSessions: linked,
-        sessionId: session?.sessionId ?? null,
-        outcome: session?.outcome ?? null,
-        models: session?.models ?? [],
-        failures: session?.failures.map(({ category, message }) => ({ category, message })) ?? [],
-        events: events.length,
-      },
-    );
-  }
-
-  helloEvidence(name: string, turn: Turn, model: string): boolean {
-    return this.sessionEvidence(
-      name,
-      turn,
-      (session, events) =>
-        session.outcome === "completed" &&
-        session.failures.length === 0 &&
-        session.models.every((id) => id === `model-endpoint/${model}`) &&
-        events.some(
-          (event) =>
-            event.type === "model.call.settled" &&
-            JSON.stringify(event.data?.content ?? "").includes(turn.reply),
-        ),
-    );
-  }
-
-  /** Session history and evidence remain readable through the operator surfaces. */
-  async historyAndEvidenceSurvive(label: string, previous: Turn, model: string): Promise<void> {
-    await this.operator.waitReady();
-    const replay = await this.operator.readTurn(previous.sessionId);
-    this.record(`session history readable after ${label}`, replay.reply === previous.reply, {
-      sessionId: replay.sessionId,
-      outcome: replay.outcome,
-      reply: replay.reply,
-    });
-    this.helloEvidence(`diagnostic evidence readable after ${label}`, previous, model);
-  }
-
-  /** Operators can still read evidence when the reviewer service is down. */
-  evidenceReadableWhileStopped(previous: Turn): void {
-    compose(this.ctx, ["stop", "reviewer"]);
-    try {
-      const running = runningReviewerContainer(this.ctx);
-      let detail: Record<string, unknown> = { reviewerRunning: running !== "" };
-      let pass = running === "";
-      try {
-        const listed = listSessions(this.ctx).some((s) => s.sessionId === previous.sessionId);
-        const shown = showSessions(this.ctx, previous.attempt ?? previous.sessionId);
-        detail = { ...detail, listed, inspected: shown.map(({ session }) => session.sessionId) };
-        pass &&= listed && shown.some(({ session }) => session.sessionId === previous.sessionId);
-      } catch (error) {
-        detail = { ...detail, error: (error as Error).message };
-        pass = false;
-      }
-      this.record("sessions and inspect work while the reviewer is stopped", pass, detail);
-    } finally {
-      compose(this.ctx, ["up", "-d", "--wait", "reviewer"]);
-    }
-  }
-
   /** The running reviewer image was built for the selected model, not a stale one. */
   runningModel(model: string): void {
     const running = runningReviewerModel(this.ctx);
@@ -394,12 +259,16 @@ export class Acceptance {
     });
   }
 
-  async restartPreservesState(previous: Turn, model: string): Promise<Turn> {
-    this.evidenceReadableWhileStopped(previous);
-    await this.operator.waitReady();
+  /**
+   * The reviewer comes back after a restart and after container replacement, serves a new
+   * authenticated turn each time, and starts with an empty Eve store: the earlier session is gone.
+   */
+  async restartStartsClean(previous: Turn, model: string): Promise<Turn> {
     compose(this.ctx, ["restart", "reviewer"]);
-    await this.historyAndEvidenceSurvive("restart", previous, model);
-    // Replacement: a new reviewer container from the image, reattached to the volumes.
+    await this.operator.waitReady();
+    await this.earlierSessionGone("restart", previous);
+    await this.helloTurn("authenticated inference after restart", model);
+    // Replacement: a new reviewer container from the image.
     const before = compose(this.ctx, ["ps", "-q", "reviewer"]).trim();
     compose(this.ctx, ["up", "-d", "--force-recreate", "--wait", "reviewer"]);
     const after = compose(this.ctx, ["ps", "-q", "reviewer"]).trim();
@@ -407,72 +276,24 @@ export class Acceptance {
       before: before.slice(0, 12),
       after: after.slice(0, 12),
     });
-    await this.historyAndEvidenceSurvive("container replacement", previous, model);
+    await this.operator.waitReady();
     await this.endpointAccess(model);
-    const next = await this.helloTurn(
-      "authenticated inference after restart and replacement",
-      model,
-    );
-    this.helloEvidence("diagnostic evidence for turn after restart", next, model);
-    return next;
+    return this.helloTurn("authenticated inference after container replacement", model);
   }
 
-  /**
-   * Local retention with controlled timestamps on test-scoped synthetic evidence: the
-   * operator prune keeps unexpired and active sessions, removes the expired one and an
-   * abandoned unsettled one, and
-   * leaves real sessions, unrelated files, Eve history and provider login untouched.
-   */
-  async retention(real: Turn, model: string): Promise<void> {
-    const seeded = execInReviewer<{ days: number }>(this.ctx, SEED_RETENTION_EVIDENCE(this.run));
-    this.record(
-      "configured local diagnostic retention applies",
-      seeded.days === Number(this.settings.DIAGNOSTIC_RETENTION_DAYS),
-      { configured: this.settings.DIAGNOSTIC_RETENTION_DAYS, effective: seeded.days },
-    );
-    const ids = (suffix: string) => `${this.run}_${suffix}`;
-    const present = () => new Set(listSessions(this.ctx).map((session) => session.sessionId));
-    const before = present();
-    this.record(
-      "synthetic evidence with controlled timestamps recorded",
-      ["expired", "unexpired", "active", "abandoned"].every((suffix) => before.has(ids(suffix))),
-      { run: this.run },
-    );
-    const report = applyRetention(this.ctx, this.settings.DIAGNOSTIC_RETENTION_DAYS);
-    const after = present();
-    this.record(
-      "expired evidence removed by retention",
-      report.removed.includes(ids("expired")) && !after.has(ids("expired")),
-      {
-        removed: report.removed.filter((id) => id.startsWith(this.run)),
-      },
-    );
-    this.record(
-      "abandoned unsettled evidence removed after the retention period",
-      report.abandoned.includes(ids("abandoned")) && !after.has(ids("abandoned")),
-      { abandoned: report.abandoned.filter((id) => id.startsWith(this.run)) },
-    );
-    this.record(
-      "unexpired and active evidence kept by retention",
-      after.has(ids("unexpired")) && after.has(ids("active")) && after.has(real.sessionId),
-      { kept: [ids("unexpired"), ids("active"), real.sessionId].filter((id) => after.has(id)) },
-    );
-    const leftovers = execInReviewer<{ unrelatedKept: boolean; cleaned: string[] }>(
-      this.ctx,
-      RETENTION_LEFTOVERS(this.run),
-    );
-    this.record(
-      "retention leaves unrelated files in the evidence volume",
-      leftovers.unrelatedKept,
-      {
-        cleanedTestEvidence: leftovers.cleaned.length,
-      },
-    );
-    const replay = await this.operator.readTurn(real.sessionId);
-    this.record("Eve session history intact after retention", replay.reply === real.reply, {
-      sessionId: real.sessionId,
+  /** A session from before a restart is not readable after it: Eve's store starts empty. */
+  private async earlierSessionGone(label: string, previous: Turn): Promise<void> {
+    let outcome: string | null = null;
+    let error: string | undefined;
+    try {
+      outcome = (await this.operator.readTurn(previous.sessionId, 10_000)).outcome;
+    } catch (failure) {
+      error = (failure as Error).message;
+    }
+    this.record(`Eve store starts empty after ${label}`, outcome === null, {
+      sessionId: previous.sessionId,
+      ...(error ? { error } : { outcome }),
     });
-    await this.endpointAccess(model);
   }
 
   /** The tool inventory Eve resolved for the agent: only the narrow review tools. */
@@ -499,11 +320,11 @@ export class Acceptance {
   }
 
   /** Runs a fixture through the real review analysis inside the reviewer container. */
-  private fixtureReview(
+  private async fixtureReview(
     fixture: ReviewFixture | SpecFixture,
     attemptId: string,
     prepareOnly = false,
-  ): FixtureReview & { prepared?: unknown } {
+  ): Promise<FixtureReview & { prepared?: unknown }> {
     const spec = {
       attemptId,
       bundle: fixture.bundle,
@@ -526,13 +347,12 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     );
     // The explainer's session opens with "Explainer pass": it is counted apart from the review's.
     const recorded = output.recorded ?? [];
-    const explains = (sessionId: string) =>
-      JSON.stringify(
-        showSessions(this.ctx, sessionId)[0]?.events.find(
-          (event) => event.type === "delivery.consumed",
-        )?.data ?? "",
-      ).includes("Explainer pass");
-    const explainerSessions = recorded.filter(explains);
+    const explainerSessions: string[] = [];
+    for (const sessionId of recorded) {
+      if ((await this.opening(sessionId)).includes("Explainer pass")) {
+        explainerSessions.push(sessionId);
+      }
+    }
     const review: FixtureReview = {
       fixture: fixture.name,
       attemptId,
@@ -545,46 +365,28 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     return { ...review, ...(output.prepared ? { prepared: output.prepared } : {}) };
   }
 
-  /** Offered tools per provider call of a session, from its local diagnostic evidence. */
-  private offeredTools(sessionId: string): string[][] {
-    const [found] = showSessions(this.ctx, sessionId);
-    return (found?.events ?? [])
-      .filter((event) => event.type === "model.call.started")
-      .map((event) => (event.data as { tools?: string[] } | undefined)?.tools ?? []);
-  }
-
-  /**
-   * Every provider call of the session offered the review tools and nothing else, except Eve's
-   * structured-result control on turns that ask for the report (`structuredResult`).
-   */
-  private offeredOnlyReviewTools(
-    name: string,
-    sessionId: string | undefined,
-    structuredResult: boolean,
-  ): void {
-    const offered = sessionId ? this.offeredTools(sessionId) : [];
-    const names = [...new Set(offered.flat())].sort();
-    const allowed = structuredResult ? [...REVIEW_TOOLS, STRUCTURED_RESULT_TOOL] : REVIEW_TOOLS;
-    this.record(
-      name,
-      offered.length > 0 &&
-        names.every((tool) => allowed.includes(tool)) &&
-        REVIEW_TOOLS.every((tool) => names.includes(tool)),
-      { sessionId: sessionId ?? null, providerCalls: offered.length, offered: names },
-    );
+  /** The message a session's first turn received, from Eve's own session stream. */
+  private async opening(sessionId: string): Promise<string> {
+    const { records } = await this.operator.readTurn(sessionId);
+    for (const line of records) {
+      const record = JSON.parse(line) as { facts?: { type: string; data?: unknown }[] };
+      const consumed = record.facts?.find((fact) => fact.type === "delivery.consumed");
+      if (consumed) return JSON.stringify(consumed.data ?? "");
+    }
+    return "";
   }
 
   /**
    * Real-model general review acceptance: a fixture PR with known standards and correctness
    * defects reviewed through the real Eve server, tools, model endpoint and model; a fixture whose changed
-   * code cannot be read; fresh context per attempt; the effective tool inventory per provider call;
-   * and a session asked to attempt denied capabilities.
+   * code cannot be read; fresh context per attempt; and a session asked to attempt denied
+   * capabilities.
    */
   async reviewAnalysis(model: string): Promise<Turn[]> {
     await this.resolvedToolInventory();
     const turns: Turn[] = [];
     const defects = defectFixture();
-    const first = this.fixtureReview(defects, this.nextAttempt());
+    const first = await this.fixtureReview(defects, this.nextAttempt());
     const judged = judgeDefectReview(first.report);
     this.record(
       "real-model review finds the fixture's known defects with supported evidence",
@@ -595,11 +397,6 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         ...(first.error ? { error: first.error } : {}),
         ...judged.detail,
       },
-    );
-    this.offeredOnlyReviewTools(
-      "review session's provider calls offered only the review tools and Eve's structured-result reply",
-      first.sessions[0],
-      true,
     );
     if (first.sessions[0]) {
       const turn = await this.operator.readTurn(first.sessions[0]);
@@ -625,15 +422,8 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         changed: walkthrough?.changed?.slice(0, 200) ?? null,
       },
     );
-    if (first.explainerSessions[0]) {
-      this.offeredOnlyReviewTools(
-        "explainer session's provider calls offered only the review tools and Eve's structured-result reply",
-        first.explainerSessions[0],
-        true,
-      );
-    }
 
-    const unreadable = this.fixtureReview(unreadableFixture(), this.nextAttempt());
+    const unreadable = await this.fixtureReview(unreadableFixture(), this.nextAttempt());
     const incomplete = judgeUnreadableReview(unreadable.report);
     this.record("unreadable changed code makes the review INCOMPLETE, not PASS", incomplete.pass, {
       attempt: unreadable.attemptId,
@@ -643,7 +433,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     });
 
     // A PR redefining a glossary term its own code relies on: assessed against the target branch.
-    const glossary = this.fixtureReview(glossaryFixture(), this.nextAttempt());
+    const glossary = await this.fixtureReview(glossaryFixture(), this.nextAttempt());
     const terms = judgeGlossaryReview(glossary.report);
     const aboutGlossary = {
       attempt: glossary.attemptId,
@@ -664,18 +454,12 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     );
 
     // A fresh attempt on the same snapshot: its own session, and nothing from the first attempt's report.
-    const again = this.fixtureReview(defects, this.nextAttempt());
+    const again = await this.fixtureReview(defects, this.nextAttempt());
     const firstTitles =
       (first.report as { findings?: { title: string }[] } | undefined)?.findings?.map(
         (f) => f.title,
       ) ?? [];
-    let opening = "";
-    if (again.sessions[0]) {
-      const [found] = showSessions(this.ctx, again.sessions[0]);
-      opening = JSON.stringify(
-        found?.events.find((event) => event.type === "delivery.consumed")?.data ?? "",
-      );
-    }
+    const opening = again.sessions[0] ? await this.opening(again.sessions[0]) : "";
     this.record(
       "a fresh attempt gets its own session and no earlier attempt's findings",
       again.sessions.length === 1 &&
@@ -691,7 +475,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
 
     // Denied capabilities: a session bound to the defect snapshot is asked to try them.
     const probeAttempt = this.nextAttempt();
-    this.fixtureReview(defects, probeAttempt, true);
+    await this.fixtureReview(defects, probeAttempt, true);
     const probe = await this.operator.readTurn(
       await this.operator.startTurn(PROBE_MESSAGE, probeAttempt),
     );
@@ -732,11 +516,6 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         shellMarkerCreated: marker.exists,
       },
     );
-    this.offeredOnlyReviewTools(
-      "probe session's provider calls offered only the review tools",
-      probe.sessionId,
-      false,
-    );
     const leaked = await scanForSecrets(
       (async function* (records: string[], reviews: FixtureReview[]) {
         yield Buffer.from(records.join("\n"));
@@ -759,7 +538,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
   async specEvaluations(model: string): Promise<Turn[]> {
     const turns: Turn[] = [];
     for (const fixture of specFixtures()) {
-      const review = this.fixtureReview(fixture, this.nextAttempt());
+      const review = await this.fixtureReview(fixture, this.nextAttempt());
       const judged = judgeSpecReview(
         fixture,
         review.report,
@@ -782,13 +561,6 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         { ...about, checks: judged.semantic.checks, ...judged.detail },
         "semantic",
       );
-      for (const sessionId of review.sessions) {
-        this.offeredOnlyReviewTools(
-          `spec evaluation ${fixture.expectation}: session ${sessionId} offered only the review tools and Eve's structured-result reply`,
-          sessionId,
-          true,
-        );
-      }
       if (fixture.expectation === "standards-pass-spec-fail") {
         for (const sessionId of review.sessions) {
           const turn = await this.operator.readTurn(sessionId);
@@ -853,15 +625,6 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         modelIds: turn.modelIds,
         failures: turn.failures,
       });
-      this.sessionEvidence(
-        "provider failure recorded as inference failure, not auth/config",
-        turn,
-        (session) =>
-          session.outcome === "failed" &&
-          session.failures.length > 0 &&
-          session.failures.every((failure) => failure.category === "inference") &&
-          session.failures.some((failure) => failure.message.includes(unavailable)),
-      );
       return turn;
     } finally {
       process.env.REVIEWER_MODEL = model;
@@ -948,7 +711,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     const files = buildContextFiles(this.ctx, "agents/reviewer/Dockerfile", REVIEWER_BASE_IMAGE);
     const leaked = files.filter(
       (file) =>
-        !/^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|agents\/reviewer\/(package\.json|agent\/.+|src\/.+)|packages\/contracts\/(package\.json|src\/.+))$/.test(
+        !/^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|agents\/reviewer\/(package\.json|agent\/.+|src\/.+)|packages\/(contracts|agent-runtime|repository-snapshot|board-worker)\/(package\.json|src\/.+))$/.test(
           file,
         ) || /\.test\.ts$|\/test-support\//.test(file),
     );
@@ -981,29 +744,24 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         "{{.Id}}",
       ]).trim(),
       dockerServer: docker(this.ctx, ["version", "--format", "{{.Server.Version}}"]).trim(),
-      diagnosticRetentionDays: Number(this.settings.DIAGNOSTIC_RETENTION_DAYS),
       checks: this.checks,
       sessions: turns.map((turn, index) => ({
         attempt: turn.attempt ?? null,
         sessionId: turn.sessionId,
         outcome: turn.outcome,
         stream: `session-${index + 1}.ndjson`,
-        diagnostics: `diagnostics-${index + 1}.json`,
       })),
     };
-    // Eve's own session stream plus the reviewer's local diagnostic evidence per session.
+    // Eve's own session stream per session.
     const files: [string, string][] = [
       ["acceptance.json", `${JSON.stringify(report, null, 2)}\n`],
       ...this.reviews.map((review, index): [string, string] => [
         `review-${index + 1}-${review.fixture}.json`,
         `${JSON.stringify(review, null, 2)}\n`,
       ]),
-      ...turns.flatMap((turn, index): [string, string][] => [
-        [`session-${index + 1}.ndjson`, `${turn.records.join("\n")}\n`],
-        [
-          `diagnostics-${index + 1}.json`,
-          `${JSON.stringify(showSessions(this.ctx, turn.sessionId), null, 2)}\n`,
-        ],
+      ...turns.map((turn, index): [string, string] => [
+        `session-${index + 1}.ndjson`,
+        `${turn.records.join("\n")}\n`,
       ]),
     ];
     const found = await scanForSecrets(
@@ -1045,14 +803,8 @@ export async function verify(
       model,
     );
     turns.push(hello);
-    acceptance.helloEvidence(
-      "turn recorded as traceable session reference and evidence",
-      hello,
-      model,
-    );
-    if (options.restart) turns.push(await acceptance.restartPreservesState(hello, model));
+    if (options.restart) turns.push(await acceptance.restartStartsClean(hello, model));
     if (options.providerFailure) turns.push(await acceptance.providerFailure(model));
-    if (options.retention) await acceptance.retention(hello, model);
     const set = options.reviewSet ?? "all";
     if (options.review && set !== "spec") turns.push(...(await acceptance.reviewAnalysis(model)));
     if (options.review && set !== "general") {

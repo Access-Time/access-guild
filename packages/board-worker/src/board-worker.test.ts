@@ -323,7 +323,7 @@ describe("a Board worker for another task type", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("resumes an interrupted attempt from its recorded sessions under a new claim", async () => {
+  it("starts a fresh attempt with fresh sessions after an interrupted one", async () => {
     const id = await admit();
     const first = await start(async ({ recordSession, signal }) => {
       recordSession("ses_interrupted");
@@ -335,17 +335,16 @@ describe("a Board worker for another task type", () => {
     await first.worker.stop();
     expect((await working).outcome).toBe("claim-lost");
 
-    const resumed: AttemptInput<BuildRequest>[] = [];
+    const fresh: AttemptInput<BuildRequest>[] = [];
     const { worker } = await start(async (input) => {
-      resumed.push(input);
-      return { text: "built from the resumed session" };
+      fresh.push(input);
+      return { text: "built again" };
     });
-    expect(await worker.consider(id)).toEqual({
-      outcome: "completed",
-      attemptId: `build-${id}-e1-a1`,
-    });
-    expect(resumed[0]?.resume).toEqual({ sessions: ["ses_interrupted"] });
-    expect(await recordKinds(id)).toContain("build-attempt-resumed");
+    const done = await worker.consider(id);
+    expect(done).toMatchObject({ outcome: "completed" });
+    expect(done).not.toMatchObject({ attemptId: `build-${id}-e1-a1` });
+    expect(fresh[0]?.attemptId).toMatch(new RegExp(`^build-${id}-e\\d+-a2$`));
+    expect(await recordKinds(id)).not.toContain("build-attempt-resumed");
   });
 
   it("accepts a result an earlier claim stored but never completed, without working again", async () => {

@@ -8,12 +8,3 @@ export const DEFAULT_SECRET_FILES = {
    */
   bridgeKey: "/run/secrets/reviewer_bridge_key",
 } as const;
-
-/** Runtime secrets the reviewer's evidence store redacts, by label, with their mounted files. */
-export function evidenceSecretFiles(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  return {
-    "model endpoint key": env.MODEL_KEY_FILE ?? DEFAULT_SECRET_FILES.modelKey,
-    "reviewer operator key": env.EVE_KEY_FILE ?? DEFAULT_SECRET_FILES.operatorKey,
-    "reviewer access key": env.BRIDGE_KEY_FILE ?? DEFAULT_SECRET_FILES.bridgeKey,
-  };
-}

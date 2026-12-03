@@ -40,12 +40,6 @@ export interface AttemptInput<Request> {
    * can find it however the attempt ends.
    */
   recordSession(sessionId: string): void;
-  /**
-   * Present when this attempt was interrupted and continues under a new valid claim of the same
-   * task and snapshot: the Eve sessions it recorded. Reattach to them rather than reason again,
-   * or throw {@link SessionUnavailable} so a fresh attempt starts with fresh context.
-   */
-  resume?: { sessions: string[] };
 }
 
 /**
@@ -75,17 +69,6 @@ export class AttemptError extends Error {
     this.name = "AttemptError";
     this.kind = kind;
     this.fix = fix;
-  }
-}
-
-/**
- * An interrupted attempt's sessions cannot be continued (gone, ended, stranded by an Eve upgrade
- * or settled without a reply). Recovery records it and starts a fresh attempt with fresh context.
- */
-export class SessionUnavailable extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SessionUnavailable";
   }
 }
 
@@ -584,7 +567,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
     };
     /**
      * Records how an attempt ended, as the claim's owner: a stale owner must not end an attempt
-     * a new owner would resume. False when the claim is lost.
+     * of a new owner's. False when the claim is lost.
      */
     const endAttempt = async (run: AttemptRun, next: string): Promise<boolean> => {
       if (!(await stillOwner(claim, asOwner))) return false;
@@ -642,17 +625,8 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
       }
       if (check) return release(`the model endpoint cannot serve the model: ${check.unavailable}`);
 
-      // An attempt cut short (crash, restart, lost lease) of this same snapshot, with recorded
-      // sessions, is continued rather than started over. Anything else gets a fresh attempt.
-      const last = attempts.at(-1);
-      let resumable =
-        last?.outcome === "interrupted" &&
-        last.sessions.length > 0 &&
-        snapshot !== null &&
-        sameValue(last.snapshot, snapshot)
-          ? last
-          : null;
-
+      // An attempt cut short (crash, restart, lost lease) is not continued: it counts as one
+      // attempt, and the task goes on with a fresh attempt and fresh sessions.
       for (;;) {
         const previous = attempts.at(-1);
         if (signal.aborted && stopOf(signal).why !== "deadline") {
@@ -664,15 +638,13 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
             `${kind} deadline of ${deadlineMs / 60_000} minutes passed after ${counted()} attempt(s); ${kind} INCOMPLETE`,
           );
         }
-        const resumed = resumable;
-        resumable = null;
-        if (!resumed && counted() >= maxAttempts) {
+        if (counted() >= maxAttempts) {
           return exhaust(
             "retries",
             `${counted()} attempts did not finish (${maxAttempts - 1} transient retries allowed); last: ${previous?.cause ?? previous?.outcome}; ${kind} INCOMPLETE`,
           );
         }
-        const run: AttemptRun = resumed ?? {
+        const run: AttemptRun = {
           attemptId: `${kind}-${taskId}-e${claim.epoch}-a${attempts.length + 1}`,
           // A released attempt was no retry: its successor takes its number.
           attempt: counted() + 1,
@@ -683,24 +655,14 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
           snapshot,
         };
         const binding = { ...subject, attemptId: run.attemptId } as Binding<S>;
-        if (resumed) {
-          await board.reply(taskId, {
-            text: records.resumeRecord(binding, run, claim),
-            noSync: true,
-          });
-          log(
-            `task ${taskId} ${run.attemptId} resumed (attempt ${run.attempt} of up to ${maxAttempts}, sessions ${run.sessions.join(", ")})`,
-          );
-        } else {
-          attempts.push(run);
-          await board.reply(taskId, {
-            text: records.attemptRecord(binding, run, budget, claim, history.previousBudget),
-            noSync: true,
-          });
-          log(
-            `task ${taskId} ${run.attemptId} started (attempt ${run.attempt} of up to ${maxAttempts})`,
-          );
-        }
+        attempts.push(run);
+        await board.reply(taskId, {
+          text: records.attemptRecord(binding, run, budget, claim, history.previousBudget),
+          noSync: true,
+        });
+        log(
+          `task ${taskId} ${run.attemptId} started (attempt ${run.attempt} of up to ${maxAttempts})`,
+        );
 
         let output: Output | null = null;
         // Session records land on the task in order, before anything else of the attempt.
@@ -728,13 +690,9 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
             attemptId: run.attemptId,
             signal,
             recordSession,
-            ...(resumed ? { resume: { sessions: [...run.sessions] } } : {}),
           });
         } catch (error) {
-          if (!signal.aborted && error instanceof SessionUnavailable) {
-            run.outcome = "unresumable";
-            run.cause = `could not resume: ${errorText(error)}`;
-          } else if (!signal.aborted) {
+          if (!signal.aborted) {
             if (error instanceof AttemptError && error.kind === "needs-input") {
               run.outcome = "needs-input";
               run.cause = error.message.slice(0, 500);
@@ -797,8 +755,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
           const retrying = counted() < maxAttempts && Date.now() < deadlineAt;
           const next = retrying ? "Retrying in a fresh attempt." : "No retry left.";
           if (!(await endAttempt(run, next))) return lost(run.attemptId);
-          // Nothing failed transiently when only resuming did: the fresh attempt starts at once.
-          if (retrying && retryDelayMs > 0 && run.outcome !== "unresumable") {
+          if (retrying && retryDelayMs > 0) {
             await pause(retryDelayMs, signal);
           }
           continue;
@@ -932,7 +889,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
 
   /**
    * Holds the task for a person with the question and the attempts' evidence; nothing is guessed.
-   * The attempt is ended first, so it is never resumed as interrupted, whatever follows.
+   * The attempt is ended first, so it never counts as interrupted, whatever follows.
    */
   async function block(
     claim: ClaimedTask,

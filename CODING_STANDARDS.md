@@ -29,9 +29,8 @@ Project-specific judgment rules. Formatting, lint and type rules are enforced by
 
 ## Diagnostics
 
-- Local evidence goes through the reviewer's evidence store, which redacts runtime secrets and bounds size. Do not write evidence files directly or log raw error objects: they can carry request bodies and headers.
-- Classify failures so operators can tell auth/config (needs login or bootstrap) from inference, tool and persistence failures.
-- Local retention only removes session evidence. It never touches Eve history, provider credentials, Board data or unrelated files.
+- Do not log raw error objects: they can carry request bodies and headers.
+- Classify failures so operators can tell auth/config (needs login or bootstrap) from inference and tool failures.
 
 ## Tests
 

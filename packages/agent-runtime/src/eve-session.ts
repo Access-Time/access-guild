@@ -53,13 +53,6 @@ export interface EveSessions {
     signal: AbortSignal,
     options?: TurnOptions,
   ): Promise<EveTurn>;
-  /**
-   * Reattaches to a session an interrupted attempt started and awaits its first turn: the settled
-   * turn when Eve already finished it (Eve resumes interrupted runs itself after a restart), or
-   * the running one until it settles. Starts no new turn. Throws {@link EveSessionUnavailable}
-   * when Eve no longer has the session or cannot continue it.
-   */
-  resume(sessionId: string, signal: AbortSignal): Promise<EveTurn>;
   /** Cancels the session's running turn, so obsolete work stops spending inference. */
   cancel(sessionId: string): Promise<void>;
 }
@@ -69,14 +62,6 @@ export class EveConfigError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "EveConfigError";
-  }
-}
-
-/** Eve no longer has a session, or it was stranded by an Eve upgrade or expired. */
-export class EveSessionUnavailable extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "EveSessionUnavailable";
   }
 }
 
@@ -215,9 +200,8 @@ async function turnAt(
 
 /**
  * Sessions through the agent's own Eve HTTP API, the same authenticated route operators use.
- * `start` always creates a new session, so a fresh attempt never inherits another conversation;
- * only `resume` returns to an existing one. The attempt reference becomes the session title,
- * which diagnostic evidence records.
+ * `start` always creates a new session, so an attempt never inherits another conversation. The
+ * attempt reference becomes the session title.
  */
 export function eveSessions(config: EveSessionsConfig): EveSessions {
   const label = operatorKeyLabel(config.agent);
@@ -262,9 +246,7 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
       });
       if (sent.status === 401 || sent.status === 403) throw refused(config.agent, sent.status);
       if ([404, 409, 410].includes(sent.status)) {
-        throw new EveSessionUnavailable(
-          `Eve session ${sessionId} cannot continue (HTTP ${sent.status})`,
-        );
+        throw new Error(`Eve session ${sessionId} cannot continue (HTTP ${sent.status})`);
       }
       if (!sent.ok) throw new Error(`Eve follow-up failed: HTTP ${sent.status}`);
       const stream = await fetch(`${session(sessionId)}/stream?startIndex=0`, {
@@ -275,28 +257,6 @@ export function eveSessions(config: EveSessionsConfig): EveSessions {
         throw new Error(`Eve session ${sessionId} stream failed: HTTP ${stream.status}`);
       }
       return turnAt(sessionId, stream, turn, reopen(sessionId, signal), signal);
-    },
-    async resume(sessionId, signal) {
-      // From the first line: the session's whole first turn, settled or still running.
-      const stream = await fetch(`${session(sessionId)}/stream?startIndex=0`, {
-        headers: headers(),
-        signal,
-      });
-      if (stream.status === 401 || stream.status === 403)
-        throw refused(config.agent, stream.status);
-      if ([404, 409, 410].includes(stream.status)) {
-        throw new EveSessionUnavailable(
-          `Eve session ${sessionId} cannot be resumed (HTTP ${stream.status})`,
-        );
-      }
-      if (!stream.ok || !stream.body) {
-        throw new Error(`Eve session ${sessionId} stream failed: HTTP ${stream.status}`);
-      }
-      const turn = await turnAt(sessionId, stream, 0, reopen(sessionId, signal), signal);
-      if (turn.outcome === null) {
-        throw new EveSessionUnavailable(`Eve session ${sessionId} ended without a settled turn`);
-      }
-      return turn;
     },
     async cancel(sessionId) {
       await fetch(`${session(sessionId)}/cancel`, {

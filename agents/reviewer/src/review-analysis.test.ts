@@ -17,7 +17,6 @@ import {
   ReviewAnalysisError,
   type ReviewAnalysisInput,
   type ReviewAnalysisResult,
-  ReviewSessionUnavailable,
 } from "./review-worker.ts";
 import {
   createFixtureRepository,
@@ -173,8 +172,6 @@ async function analyze(
     request?: ReviewRequest;
     source?: RepositorySource;
     attemptId?: string;
-    resume?: { sessions: string[] };
-    existing?: string[];
     hang?: boolean;
     droppedStreams?: number;
     keyFile?: string;
@@ -186,7 +183,6 @@ async function analyze(
   } = {},
 ): Promise<{ result: ReviewAnalysisResult; recorded: string[]; input: ReviewAnalysisInput }> {
   eve ??= await startScriptedEve(root, script, {
-    ...(options.existing ? { existing: options.existing } : {}),
     ...(options.hang ? { hang: true } : {}),
     ...(options.droppedStreams ? { droppedStreams: options.droppedStreams } : {}),
   });
@@ -210,7 +206,6 @@ async function analyze(
     attemptId: options.attemptId ?? "review-812-e1-a1",
     signal: options.signal ?? AbortSignal.timeout(30_000),
     recordSession: (sessionId) => recorded.push(sessionId),
-    ...(options.resume ? { resume: options.resume } : {}),
   };
   return { result: await analysis(input), recorded, input };
 }
@@ -603,23 +598,9 @@ describe("general review of a pinned PR snapshot", () => {
       first?.message.replaceAll("review-812-e1-a1", ""),
     );
   });
-
-  it("reattaches a recovered attempt to its recorded session instead of starting another", async () => {
-    repo = createFixtureRepository();
-    await analyze(repo, () => ({ calls: thoroughReading(), result: failingResult }));
-    const { result } = await analyze(
-      repo,
-      () => ({ calls: thoroughReading(), result: failingResult }),
-      { resume: { sessions: ["ses_1"] } },
-    );
-
-    expect(eve?.sessions).toEqual(["ses_1"]);
-    expect(result.verdict).toBe("FAIL");
-    expect(result.sessions).toEqual(["ses_1"]);
-  });
 });
 
-describe("general review when its Eve session fails or is recovered", () => {
+describe("general review when its Eve session fails", () => {
   it("keeps reading a turn whose event stream ended before it settled", async () => {
     repo = createFixtureRepository();
     const { result } = await analyze(
@@ -669,17 +650,6 @@ describe("general review when its Eve session fails or is recovered", () => {
 
     expect(failure).toMatchObject({ kind: "config" });
     expect(String(failure)).not.toContain("stale-operator-key");
-    expect(eve?.sessions).toEqual([]);
-  });
-
-  it("says the session is unavailable, without starting one, when Eve no longer has it", async () => {
-    repo = createFixtureRepository();
-    const failure = await analyze(repo, () => ({ result: failingResult }), {
-      resume: { sessions: ["ses_gone"] },
-    }).catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(ReviewSessionUnavailable);
-    expect(String(failure)).toMatch(/ses_gone/);
     expect(eve?.sessions).toEqual([]);
   });
 

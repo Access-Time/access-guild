@@ -21,12 +21,6 @@ import {
 import { wholeThread } from "./board-thread.ts";
 import { compose, type DockerContext, execInReviewer, runningReviewerContainer } from "./docker.ts";
 import {
-  listSessions,
-  type SessionEvidence,
-  type SessionReference,
-  showSessions,
-} from "./evidence.ts";
-import {
   BOARD_VERIFY_BRANCHES,
   type BoardVerifyRepository,
   boardVerifyRepository,
@@ -55,14 +49,12 @@ export interface BoardVerifyReviewer {
   running(): boolean;
   /** Everything the reviewer logged, across restarts. */
   logs(): string;
-  sessions(): SessionReference[];
-  sessionEvidence(sessionId: string): SessionEvidence[];
   /** Stages fixtures in the reviewer's workspace, keyed by the bridge's request id. */
   stage(fixtures: StagedFixture[]): void | Promise<void>;
   clearFixtures(): void | Promise<void>;
   /** A graceful stop, as `docker compose stop` does. */
   stop(): void | Promise<void>;
-  /** Starts the stopped or killed reviewer again on the same workspace and evidence. */
+  /** Starts the stopped or killed reviewer again on the same workspace. */
   start(): void | Promise<void>;
 }
 
@@ -348,7 +340,6 @@ export async function boardAcceptance(
     const hold = await claimShort(gateway, created.id, timing.shortLeases);
     await startReviewer();
     await reviewer.stage([fixture]);
-    const sessionsBefore = new Set(reviewer.sessions().map((session) => session.sessionId));
     // Work the reviewer must leave alone: valid review requests with the bridge's labels, made by
     // another principal (your login), one of them under the bridge producer's profile name.
     const untrustedTask = async (name: string, as: Board) => {
@@ -394,19 +385,8 @@ export async function boardAcceptance(
         held.replies.length === 0,
       { task: created.id, state: held.message.task?.state, epoch: held.message.task?.epoch },
     );
-    const idleSessions = reviewer.sessions().filter((s) => !sessionsBefore.has(s.sessionId));
-    record(
-      "no model sessions while idle or offered only untrusted work",
-      idleSessions.length === 0,
-      {
-        newSessions: idleSessions.map((s) => s.sessionId),
-        idleSeconds: options.idleSeconds,
-      },
-    );
-
-    // The trusted task: claimed, reviewed in a fresh session and completed with an accepted report.
+    // The trusted task: claimed, reviewed and completed with an accepted report.
     await hold.release();
-    const admittedAt = Date.now();
     console.log(`Trusted task ${created.id} released; waiting up to ${options.waitSeconds}s…`);
     let task: MessageView | undefined;
     for (const deadline = Date.now() + options.waitSeconds * 1000; Date.now() < deadline; ) {
@@ -496,32 +476,6 @@ export async function boardAcceptance(
         findings: report?.findings.map((finding) => `${finding.severity}: ${finding.title}`),
       },
     );
-    const sessions = reviewer.sessions();
-    const attemptSessions = sessions.filter((s) => s.attempt === result?.attemptId);
-    const fresh = attemptSessions.every(
-      (s) => !sessionsBefore.has(s.sessionId) && Date.parse(s.startedAt) >= admittedAt - 5_000,
-    );
-    record(
-      "a fresh Eve session tagged with the attempt ran real inference after the claim",
-      attemptSessions.length > 0 &&
-        fresh &&
-        report?.sessions.every((id) => attemptSessions.some((s) => s.sessionId === id)) === true &&
-        attemptSessions.every((s) => s.outcome === "completed" && s.models.length > 0),
-      {
-        sessions: attemptSessions.map(({ sessionId, startedAt, outcome, models }) => ({
-          sessionId,
-          startedAt,
-          outcome,
-          models,
-        })),
-      },
-    );
-    const unrelated = sessions.filter(
-      (s) => !sessionsBefore.has(s.sessionId) && s.attempt !== result?.attemptId,
-    );
-    record("no other model sessions during the run", unrelated.length === 0, {
-      unrelated: unrelated.map((s) => s.sessionId),
-    });
     const logsAfter = reviewer.logs();
     record(
       "reviewer logs the claim, a lease renewal before storing the report and the completion, without claim loss",
@@ -610,7 +564,6 @@ export async function boardAcceptance(
       result,
       report,
       replies,
-      attemptSessions,
     });
   } catch (error) {
     record("board-verify ran to the end", false, { error: (error as Error).message });
@@ -645,7 +598,6 @@ export async function boardAcceptance(
     result: ReviewResult;
     report: ReviewReport | undefined;
     replies: MessageView[];
-    attemptSessions: SessionReference[];
   }): Promise<boolean> {
     const passed = checks.length > 0 && checks.every((check) => check.status === "PASS");
     if (options.evidenceDir) {
@@ -685,12 +637,6 @@ export async function boardAcceptance(
       ];
       if (evidence?.report)
         files.push(["review-report.json", `${JSON.stringify(evidence.report, null, 2)}\n`]);
-      for (const session of evidence?.attemptSessions ?? []) {
-        files.push([
-          `diagnostics-${session.sessionId}.json`,
-          `${JSON.stringify(reviewer.sessionEvidence(session.sessionId), null, 2)}\n`,
-        ]);
-      }
       const leaked = await scanForSecrets(
         (async function* () {
           for (const [, contents] of files) yield Buffer.from(`${contents}\0`);
@@ -724,8 +670,6 @@ console.log(JSON.stringify(await boardVerifyFixtures(${JSON.stringify(change)}))
   return {
     running: () => runningReviewerContainer(ctx) !== "",
     logs: () => compose(ctx, ["logs", "--no-color", "reviewer"]),
-    sessions: () => listSessions(ctx),
-    sessionEvidence: (sessionId) => showSessions(ctx, sessionId),
     stage: (staged) => void fixtures({ stage: staged }),
     clearFixtures: () => void fixtures({ clear: true }),
     stop: () => void compose(ctx, ["stop", "reviewer"]),

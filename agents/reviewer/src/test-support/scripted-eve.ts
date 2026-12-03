@@ -50,7 +50,6 @@ export async function startScriptedEve(
   workspaceRoot: string,
   script: (message: ScriptedMessage) => ScriptedTurn,
   options: {
-    existing?: string[];
     hang?: boolean;
     /** Stream reads that end before the session's last turn settled, as a dropped connection does. */
     droppedStreams?: number;
@@ -76,7 +75,6 @@ export async function startScriptedEve(
     }
   >();
   let dropped = options.droppedStreams ?? 0;
-  for (const id of options.existing ?? []) state.set(id, { facts: [], turns: 0 });
 
   /** Runs a turn: at once, or in the background after `turnMs`, which stream reads wait for. */
   async function startTurn(sessionId: string, message: ScriptedMessage): Promise<void> {

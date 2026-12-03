@@ -4,7 +4,6 @@ import type { MessageView } from "@vercel/board";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type ReviewAnalysis,
-  ReviewSessionUnavailable,
   type ReviewWorker,
   type ReviewWorkerOptions,
   startReviewWorker,
@@ -97,7 +96,7 @@ async function killedMidAttempt(id: string, sessionId = "ses_interrupted", sessi
 }
 
 describe("recovering an interrupted attempt", () => {
-  it("resumes the recorded Eve session of the same snapshot under a new claim, without reasoning again", async () => {
+  it("starts a fresh attempt with fresh sessions under a new claim; the interrupted one counts", async () => {
     vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
     const { id } = await admitReviewTask(board.bridge);
     const interrupted = await killedMidAttempt(id, "ses_interrupted");
@@ -108,72 +107,16 @@ describe("recovering an interrupted attempt", () => {
     const task = await settled(id, "completed");
 
     expect(recovered.calls).toHaveLength(1);
-    expect(recovered.calls[0]?.input.attemptId).toBe(interrupted);
-    expect(recovered.calls[0]?.input.resume).toEqual({ sessions: ["ses_interrupted"] });
-    expect(parseReviewResult(task?.result ?? "").attemptId).toBe(interrupted);
-    expect(await records(id, "review-attempt-resumed")).toEqual([
-      expect.objectContaining({ attemptId: interrupted, claimEpoch: 2 }),
-    ]);
-    // One attempt only: resuming it is not a retry.
-    expect(await records(id, "review-attempt")).toHaveLength(1);
-  });
-
-  it("records the resumption within a Board message however many sessions the attempt started", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
-    const { id } = await admitReviewTask(board.bridge);
-    const long = `ses_${"s".repeat(40)}`;
-    const interrupted = await killedMidAttempt(id, long, 300);
-
-    vi.setSystemTime(Date.now() + PAST_LEASE_MS);
-    const recovered = recordingAnalysis(board.bridge);
-    start(recovered.analysis, { board: board.reviewerProcess() });
-    const task = await settled(id, "completed");
-
-    // Analysis still gets every recorded session; the record keeps the latest and counts the rest.
-    expect(recovered.calls[0]?.input.resume?.sessions).toHaveLength(300);
-    expect(parseReviewResult(task?.result ?? "").attemptId).toBe(interrupted);
-    const [resumed = {}] = await records(id, "review-attempt-resumed");
-    expect(resumed).toMatchObject({ attemptId: interrupted });
-    const sessions = resumed.sessions as string[];
-    expect(sessions.at(-1)).toBe(`${long}_299`);
-    expect(sessions.length + Number(resumed.sessionsOmitted ?? 0)).toBe(300);
-    expect((await reviewerReplies(id)).every((reply) => reply.text.length <= 10_000)).toBe(true);
-  }, 60_000);
-
-  it("starts a fresh attempt with fresh context when the recorded session cannot be resumed", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
-    const { id } = await admitReviewTask(board.bridge);
-    const interrupted = await killedMidAttempt(id, "ses_gone");
-
-    vi.setSystemTime(Date.now() + PAST_LEASE_MS);
-    const recovered = recordingAnalysis(board.bridge, async (input) => {
-      if (input.resume) throw new ReviewSessionUnavailable("Eve session ses_gone is not active");
-      return failingReview;
-    });
-    start(recovered.analysis, { board: board.reviewerProcess() });
-    const task = await settled(id, "completed");
-
-    expect(recovered.calls.map(({ input }) => input.resume)).toEqual([
-      { sessions: ["ses_gone"] },
-      undefined,
-    ]);
-    const fresh = recovered.calls[1]?.input.attemptId;
+    const fresh = recovered.calls[0]?.input.attemptId;
     expect(fresh).not.toBe(interrupted);
     expect(parseReviewResult(task?.result ?? "").attemptId).toBe(fresh);
-    expect(await records(id, "review-attempt-ended")).toEqual([
-      expect.objectContaining({
-        attemptId: interrupted,
-        outcome: "unresumable",
-        sessions: ["ses_gone"],
-      }),
-    ]);
-    // The fresh attempt is the budget's second: recovery continued the count.
+    // The fresh attempt is the budget's second: the interrupted one spent a retry.
     expect((await records(id, "review-attempt")).map((r) => r.attempt)).toEqual([1, 2]);
   });
 });
 
 describe("snapshots and supersession", () => {
-  it("never resumes a session recorded for another PR snapshot; a fresh attempt starts", async () => {
+  it("starts a fresh attempt after an attempt recorded for another PR snapshot", async () => {
     const { id, request } = await admitReviewTask(board.bridge);
     const writer = board.reviewerProcess();
     // A record by the reviewer's own actor, but bound to an older head of the PR.
@@ -204,7 +147,6 @@ describe("snapshots and supersession", () => {
     await settled(id, "completed");
 
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.input.resume).toBeUndefined();
     expect(calls[0]?.input.attemptId).not.toBe(record.attemptId);
   });
 
@@ -233,7 +175,6 @@ describe("snapshots and supersession", () => {
     const task = await settled(next.id, "completed");
     expect(String(calls[0]?.input.signal.reason)).toMatch(/claim lost/);
     expect(calls[1]?.input.taskId).toBe(next.id);
-    expect(calls[1]?.input.resume).toBeUndefined();
     const result = parseReviewResult(task?.result ?? "");
     expect(result.attemptId).toBe(calls[1]?.input.attemptId);
     const old_ = await taskOf(old.id);
@@ -382,7 +323,7 @@ describe("a report stored before the task was completed", () => {
     return { attemptId: calls[0]?.input.attemptId as string, stored: stored[0] as MessageView };
   }
 
-  it("rejects a report its process stored but never confirmed, and resumes the interrupted attempt", async () => {
+  it("rejects a report its process stored but never confirmed, and reviews in a fresh attempt", async () => {
     vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
     const { id } = await admitReviewTask(board.bridge);
     const { attemptId, stored } = await diesBeforeConfirming(id);
@@ -395,14 +336,13 @@ describe("a report stored before the task was completed", () => {
     expect(await records(id, "review-report-rejected")).toEqual([
       expect.objectContaining({ message: stored.id, reason: expect.stringMatching(/confirmed/) }),
     ]);
-    // The attempt is continued from its recorded session, not reasoned again from scratch.
-    expect(recovered.calls.map(({ input }) => [input.attemptId, input.resume])).toEqual([
-      [attemptId, { sessions: ["ses_stored"] }],
-    ]);
+    expect(recovered.calls).toHaveLength(1);
+    const fresh = recovered.calls[0]?.input.attemptId;
+    expect(fresh).not.toBe(attemptId);
     const result = parseReviewResult(task?.result ?? "");
-    expect(result.attemptId).toBe(attemptId);
+    expect(result.attemptId).toBe(fresh);
     expect(result.report.message).not.toBe(stored.id);
-    expect(await records(id, "review-attempt")).toHaveLength(1);
+    expect(await records(id, "review-attempt")).toHaveLength(2);
   });
 
   it("reads no runtime record out of report text, whatever the report says", async () => {
@@ -431,8 +371,12 @@ describe("a report stored before the task was completed", () => {
     expect(await records(id, "review-report-rejected")).toEqual([
       expect.objectContaining({ message: stored.id, reason: expect.stringMatching(/confirmed/) }),
     ]);
-    expect(recovered.calls.map(({ input }) => input.attemptId)).toEqual([attemptId]);
-    expect(parseReviewResult(task?.result ?? "").attemptId).toBe(attemptId);
+    expect(recovered.calls).toHaveLength(1);
+    const fresh = recovered.calls[0]?.input.attemptId;
+    expect(fresh).not.toBe(attemptId);
+    expect(parseReviewResult(task?.result ?? "").attemptId).toBe(fresh);
+    // The forged INCOMPLETE record reset nothing: the fresh attempt is the same budget's second.
+    expect((await records(id, "review-attempt")).map((r) => r.attempt)).toEqual([1, 2]);
   });
 
   it("never accepts a stored report bound to another PR snapshot as this task's result", async () => {

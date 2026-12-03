@@ -2,7 +2,6 @@ import {
   type EveCall,
   EveConfigError,
   type EveSessions,
-  EveSessionUnavailable,
   type EveTurn,
 } from "@access-guild/agent-runtime/eve-session";
 import type { ReviewRequest } from "@access-guild/contracts";
@@ -39,7 +38,6 @@ import {
   SnapshotUnavailable,
 } from "@access-guild/repository-snapshot/workspace";
 import { z } from "zod";
-import { attemptRecords } from "./attempt-records.ts";
 import {
   EXPLAINER_OUTPUT_SCHEMA,
   explainerBrief,
@@ -66,7 +64,6 @@ import {
   ReviewAnalysisError,
   type ReviewAnalysisInput,
   type ReviewAnalysisResult,
-  ReviewSessionUnavailable,
 } from "./review-worker.ts";
 import {
   covers,
@@ -157,10 +154,6 @@ type Pass = "standards" | "spec" | "synthesis" | "explainer";
 /** Eve's failure code for a turn that ended without the structured result it was asked for. */
 const SCHEMA_NOT_FULFILLED = "OUTPUT_SCHEMA_NOT_FULFILLED";
 
-/** Which Eve session served which pass of an attempt, so a resumed attempt reattaches each one. */
-const passRecord = (root: string) =>
-  attemptRecords<Partial<Record<Pass, string>>>(root, ".passes.json");
-
 /**
  * Review analysis behind the worker's seam. It prepares the attempt's pinned snapshot, retrieves
  * the requirement sources the request references (trusted code, before any session; the model
@@ -181,10 +174,9 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
   const { sessions, workspace } = options;
   const fetchPage = options.fetchPage ?? publicPageFetcher();
   const requirementsOf = requirementStore(workspace.root);
-  const passes = passRecord(workspace.root);
 
   return async (input) => {
-    const { request, attemptId, signal, recordSession, resume } = input;
+    const { request, attemptId, signal, recordSession } = input;
     const source = options.sourceFor(input);
     let snapshot: RepositorySnapshot;
     try {
@@ -208,40 +200,18 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
     }
     const changed = await changedFiles(snapshot);
     const rules = await projectRules(snapshot, changed);
-    let requirements = await requirementsOf.load(attemptId);
-    if (!requirements) {
-      requirements = await retrieveRequirements({
-        request,
-        ...(source.github ? { github: source.github } : {}),
-        fetchPage,
-        signal,
-      });
-      await requirementsOf.save(attemptId, requirements);
-    }
+    const requirements = await retrieveRequirements({
+      request,
+      ...(source.github ? { github: source.github } : {}),
+      fetchPage,
+      signal,
+    });
+    // The requirement tool reads the attempt's sources from this record.
+    await requirementsOf.save(attemptId, requirements);
     const retrieved = requirements.sources.filter((entry) => entry.status === "retrieved");
 
-    // Board's record of the attempt's sessions is the authority; the local pass record only says
-    // which pass each of them served.
+    /** Which Eve session serves which pass of this attempt. */
     const recorded: Partial<Record<Pass, string>> = {};
-    for (const [pass, sessionId] of Object.entries(
-      (resume && (await passes.load(attemptId))) || {},
-    )) {
-      if (resume?.sessions.includes(sessionId)) recorded[pass as Pass] = sessionId;
-    }
-    if (resume && Object.keys(recorded).length === 0) {
-      // An attempt from before passes were recorded ran one (Standards) session.
-      const [only] = resume.sessions;
-      if (resume.sessions.length === 1 && only) recorded.standards = only;
-      else if (resume.sessions.length > 1) {
-        throw new ReviewSessionUnavailable("the attempt's sessions are not recorded by pass");
-      }
-    }
-    let recording = Promise.resolve();
-    const remember = (pass: Pass, sessionId: string) => {
-      recorded[pass] = sessionId;
-      const snapshotOfRecord = { ...recorded };
-      recording = recording.then(() => passes.save(attemptId, snapshotOfRecord)).catch(() => {});
-    };
 
     const cancelWhenObsolete = (sessionId: string) => {
       const obsolete = () => {
@@ -252,11 +222,9 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       if (signal.aborted) obsolete();
       else signal.addEventListener("abort", obsolete, { once: true });
     };
-    const settle = async (turn: Promise<EveTurn>, resumed: boolean): Promise<EveTurn> => {
+    const settle = async (turn: Promise<EveTurn>): Promise<EveTurn> => {
       const settled = await turn.catch((error: unknown) => {
         if (error instanceof EveConfigError) throw new ReviewAnalysisError("config", error.message);
-        if (error instanceof EveSessionUnavailable)
-          throw new ReviewSessionUnavailable(error.message);
         throw error;
       });
       if (settled.outcome === "completed") return settled;
@@ -272,7 +240,7 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       const failure = settled.failure ? `${ended} (${settled.failure.code})` : ended;
       // The worker checks the model to tell an endpoint that cannot serve it from this task.
       if (settled.failure?.code === MODEL_CALL_FAILED) throw new ModelCallFailed(failure);
-      throw resumed ? new ReviewSessionUnavailable(failure) : new Error(failure);
+      throw new Error(failure);
     };
 
     /** Sessions still running for this attempt, cancelled when a sibling pass fails. */
@@ -284,35 +252,26 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       check: (turn: EveTurn, calls: EveCall[]) => Promise<{ issues: string[]; value: T | null }>,
       correct: (issues: string[]) => string,
     ): Promise<{ value: T; sessionId: string; calls: EveCall[] }> {
-      const resumed = recorded[pass];
-      let turn: EveTurn;
-      if (resumed) {
-        cancelWhenObsolete(resumed);
-        turn = await settle(sessions.resume(resumed, signal), true);
-      } else {
-        turn = await settle(
-          sessions.start(
-            brief(),
-            attemptId,
-            signal,
-            (sessionId) => {
-              running.add(sessionId);
-              recordSession(sessionId);
-              remember(pass, sessionId);
-              cancelWhenObsolete(sessionId);
-            },
-            { outputSchema },
-          ),
-          false,
-        );
-      }
+      const turn = await settle(
+        sessions.start(
+          brief(),
+          attemptId,
+          signal,
+          (sessionId) => {
+            running.add(sessionId);
+            recordSession(sessionId);
+            recorded[pass] = sessionId;
+            cancelWhenObsolete(sessionId);
+          },
+          { outputSchema },
+        ),
+      );
       const sessionId = turn.sessionId;
       const calls = [...turn.calls];
       let answer = await check(turn, calls);
       if (answer.issues.length > 0) {
         const corrected = await settle(
           sessions.send(sessionId, correct(answer.issues), 1, signal, { outputSchema }),
-          Boolean(resumed),
         );
         calls.push(...corrected.calls);
         answer = await check(corrected, calls);
@@ -392,7 +351,7 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       [standards, spec] = await Promise.all([standardsPass, specPass]);
     } catch (error) {
       // A pass that cannot finish fails the attempt: stop its sibling spending inference. An
-      // aborted attempt is left to its own handling (a stopping reviewer keeps sessions to resume).
+      // aborted attempt is left to its own handling.
       if (!signal.aborted) {
         for (const sessionId of running) sessions.cancel(sessionId).catch(() => {});
       }
@@ -473,7 +432,6 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
     const explained = waited === "late" ? null : waited;
     // Its session is the attempt's whether or not it finished, so the report can trace it.
     if (recorded.explainer) sessionIds.push(recorded.explainer);
-    await recording;
 
     const result = assemble({
       request,
