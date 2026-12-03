@@ -1,6 +1,6 @@
 # Access Guild factory
 
-A self-hosted AI development factory. Its first agent is a pull request reviewer.
+A self-hosted AI development factory.
 
 When someone opens a PR in an enabled repository, the reviewer reads the change against the repository's own rules and against the requirements the PR links. Then it posts one review on GitHub. The reviewer only reads. It never runs, builds or installs the code it reviews.
 
