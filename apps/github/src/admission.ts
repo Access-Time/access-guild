@@ -11,6 +11,7 @@ import {
   GitHubUnavailable,
   type PullRequestState,
 } from "./github-app.ts";
+import { dismissObsoleteApprovals } from "./obsolete-approvals.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
 import { requirementReferences } from "./requirements.ts";
 import {
@@ -135,7 +136,8 @@ export interface AdmissionContext {
 
 /**
  * Admission of one PR: applies repository policy and installation access, reads current PR state, admits a review task for the current head to Board under its
- * semantic key and supersedes the PR's tasks for older heads. Webhook deliveries and
+ * semantic key and supersedes the PR's tasks for older heads, dismissing the App's approvals of
+ * the heads it superseded. Webhook deliveries and
  * reconciliation both admit through it. It reports `admitted` only after Board confirmed the
  * task and the supersession.
  */
@@ -325,8 +327,36 @@ export async function admitPullRequest(
   }
   const superseded = supersession.superseded;
 
+  // The App's approval of an older head must not outlive it: the new head's review may fail or be
+  // withheld and never replace it. Best effort, like the review's own dismissals: the admission
+  // stands whatever GitHub answers, and the outcome goes into the delivery's details.
+  let approvals: Record<string, unknown> = {};
+  if (superseded.length > 0 && supersession.head !== null) {
+    try {
+      const dismissed = await dismissObsoleteApprovals(
+        github,
+        {
+          installationId: intake.installationId,
+          repository: { id: repository.id, fullName: repository.full_name },
+          number: pr.number,
+          readToken: token,
+        },
+        supersession.head,
+      );
+      if (dismissed.length > 0) approvals = { approvalsDismissed: dismissed };
+    } catch (error) {
+      approvals = {
+        approvalDismissal: `failed: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+
   if (!admitted) {
-    return result(200, "ignored", { reason: "draft deferred until ready", superseded });
+    return result(200, "ignored", {
+      reason: "draft deferred until ready",
+      superseded,
+      ...approvals,
+    });
   }
   const { task, requestId } = admitted;
   if (superseded.includes(task.id)) {
@@ -335,6 +365,7 @@ export async function admitPullRequest(
       taskId: task.id,
       requestId,
       supersededBy: supersession.head,
+      ...approvals,
     });
   }
   if (task.task?.state === "canceled") {
@@ -343,6 +374,7 @@ export async function admitPullRequest(
       reason: "automatic review of this head was canceled earlier; a new push requests another",
       taskId: task.id,
       requestId,
+      ...approvals,
     });
   }
   if (task.task?.state === "failed") {
@@ -351,7 +383,8 @@ export async function admitPullRequest(
       reason: "automatic review of this head failed; close and reopen the pull request to retry",
       taskId: task.id,
       requestId,
+      ...approvals,
     });
   }
-  return result(202, "admitted", { taskId: task.id, requestId, superseded });
+  return result(202, "admitted", { taskId: task.id, requestId, superseded, ...approvals });
 }

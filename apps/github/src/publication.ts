@@ -34,6 +34,7 @@ import {
   REVIEW_REACTIONS,
   reactToClaim,
   verdictReaction,
+  withdrawClaimReaction,
 } from "./review-reactions.ts";
 
 /**
@@ -129,15 +130,24 @@ export function publicationMarker(taskId: string, attemptId: string, reportSha25
  * The hosted Board watcher that publishes accepted review results. Board wakes the bridge
  * deployment when an event in the review channel matches, and the board pulls what matched with
  * the deployment's own credentials, so nothing in the wake-up itself is trusted. A
- * `task.completed` event starts a publication; a `task.claimed` event puts 👀 on the task's PR.
- * Every other event, the publisher's own records included, is ignored.
+ * `task.completed` event starts a publication; a task's first `task.claimed` event puts 👀 on its
+ * PR, and a `task.failed` event takes it off. Every other event, the publisher's own records
+ * included, is ignored.
  */
 export function publicationWatcher(options: PublicationOptions): Watcher {
   return {
     tail: `${options.channel} --label kind=review`,
     run: async ({ event, board }) => {
       if (event.type === "task.claimed") {
-        await reactToClaim(String((event.payload as { id: string }).id), { ...options, board });
+        const claimed = event.payload as { id: string; epoch: number };
+        await reactToClaim(String(claimed.id), claimed.epoch, { ...options, board });
+        return;
+      }
+      if (event.type === "task.failed") {
+        await withdrawClaimReaction(String((event.payload as { id: string }).id), {
+          ...options,
+          board,
+        });
         return;
       }
       if (event.type !== "task.completed") return;
@@ -322,24 +332,34 @@ export async function publishCompletedReview(
       context,
     );
     // 👀 and any earlier verdict give way to this verdict's reaction; a failure leaves the
-    // published review as it is.
+    // published review as it is. A recovered review a newer one replaced keeps the newer one's.
     const reaction = verdictReaction(accepted.report.verdict);
-    try {
-      await changePullRequestReactions(
-        accepted.request,
-        { remove: REVIEW_REACTIONS, add: reaction },
-        config,
-        context,
-      );
-      log({ event: "review-reaction", reaction, outcome: "reacted", taskId });
-    } catch (error) {
+    if (!published.current) {
       log({
         event: "review-reaction",
         reaction,
-        outcome: "failed",
+        outcome: "ignored",
         taskId,
-        reason: error instanceof Error ? error.message : String(error),
+        reason: "a newer review of the App is on the PR",
       });
+    } else {
+      try {
+        await changePullRequestReactions(
+          accepted.request,
+          { remove: REVIEW_REACTIONS, add: reaction },
+          config,
+          context,
+        );
+        log({ event: "review-reaction", reaction, outcome: "reacted", taskId });
+      } catch (error) {
+        log({
+          event: "review-reaction",
+          reaction,
+          outcome: "failed",
+          taskId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     await record(
       "published",
@@ -547,7 +567,8 @@ async function acceptedReport(
 
 /**
  * Finds a review this publication already made by its marker, which an earlier attempt may have
- * written before it could record it, whatever the PR's head is now. Otherwise checks the task
+ * written before it could record it, whatever the PR's head is now, and answers it without a
+ * walkthrough and without touching newer reviews. Otherwise checks the task
  * was not superseded and the PR is still open at the reviewed head, and submits one review:
  * an approval for a PASS, a comment otherwise. Answers the review as GitHub confirms it on a read of its own: a write's answer alone
  * is no proof the review exists.
@@ -559,7 +580,14 @@ async function deliver(
   config: BridgeConfig,
   deadline: AbortSignal,
   context: PublicationOptions,
-): Promise<{ review: PullRequestReview; inline: number; summaryOnly: number; recovered: boolean }> {
+): Promise<{
+  review: PullRequestReview;
+  inline: number;
+  summaryOnly: number;
+  recovered: boolean;
+  /** Whether the review is still the App's latest on the PR, so its reaction may show. */
+  current: boolean;
+}> {
   const { request, report } = accepted;
   const repository = request.repository.fullName;
   const number = request.pullRequest.number;
@@ -587,11 +615,13 @@ async function deliver(
       PUBLICATION_PERMISSIONS,
     );
     const bot = await github.botLogin();
-    const ours = async () =>
-      (await github.pullRequestReviews(token, repository, number)).find(
-        (review) => review.author?.login === bot && review.body.includes(marker),
+    const ownReviews = async () =>
+      (await github.pullRequestReviews(token, repository, number)).filter(
+        (review) => review.author?.login === bot,
       );
-    const existing = await ours();
+    const ours = async () => (await ownReviews()).find((review) => review.body.includes(marker));
+    const listed = await ownReviews();
+    const existing = listed.find((review) => review.body.includes(marker));
     const { files, truncated } = await github.pullRequestFiles(token, repository, number);
     // The PR's one walkthrough comment goes before the review, updated for each new head. It is a
     // courtesy like the reactions: a failure is logged and the review still goes out.
@@ -621,14 +651,16 @@ async function deliver(
       }
     };
     // A submitted review cannot change, so the App's earlier approvals are dismissed once a newer
-    // review is out: the PR then shows only the latest verdict as an approval. Best effort, like
+    // review is out: the PR then shows only the latest verdict as an approval. Only approvals
+    // GitHub lists before `latest` are earlier; a newer one is never touched. Best effort, like
     // the reactions; a person's approval is never touched.
     const dismissEarlier = async (latest: PullRequestReview) => {
       const log = context.log ?? ((entry) => console.info(JSON.stringify(entry)));
       try {
-        const earlier = (await github.pullRequestReviews(token, repository, number)).filter(
-          (review) =>
-            review.author?.login === bot && review.state === "APPROVED" && review.id !== latest.id,
+        const own = await ownReviews();
+        const position = own.findIndex((review) => review.id === latest.id);
+        const earlier = (position === -1 ? own : own.slice(0, position)).filter(
+          (review) => review.state === "APPROVED" && review.id !== latest.id,
         );
         for (const review of earlier) {
           await github.dismissReview(
@@ -663,14 +695,19 @@ async function deliver(
         inline,
       });
     if (existing) {
-      await explain();
-      await dismissEarlier(existing);
+      // An earlier attempt made this review and could not record it. Only the record is missing:
+      // the walkthrough went out before the review. A newer review of the App may stand since
+      // (a later head, or a later task at this head), so nothing else on the PR changes unless
+      // this review is still the App's latest.
+      const current = listed.at(-1)?.id === existing.id;
+      if (current) await dismissEarlier(existing);
       const rendered = render(true);
       return {
         review: existing,
         inline: rendered.comments.length,
         summaryOnly: rendered.summaryOnly,
         recovered: true,
+        current,
       };
     }
     const superseded = root.labels[SUPERSEDED_BY_LABEL];
@@ -720,6 +757,7 @@ async function deliver(
       inline: rendered.comments.length,
       summaryOnly: rendered.summaryOnly,
       recovered: false,
+      current: true,
     };
 
     async function submit(

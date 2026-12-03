@@ -707,6 +707,57 @@ describe("showing review progress as PR reactions", () => {
     expect(reviewsOnPr()).toEqual([]);
   });
 
+  it("keeps 👀 through a release and makes no GitHub call when the task is claimed again", async () => {
+    const taskId = await openTask(bridge);
+    const first = await reviewer.tasks.claim(taskId, { lease: 300 });
+    expect(await reactionsBecome(["eyes"])).toEqual(["eyes"]);
+    await reactionsSettle();
+    await first.release();
+    const calls = github.calls.length;
+
+    await reviewer.tasks.claim(taskId, { lease: 300 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(reactionsOnPr()).toEqual(["eyes"]);
+    expect(github.calls.length).toBe(calls);
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "review-reaction",
+        outcome: "ignored",
+        taskId,
+        reason: expect.stringContaining("claim 2"),
+      }),
+    );
+  });
+
+  it("takes 👀 off the PR when the review task fails", async () => {
+    const taskId = await openTask(bridge);
+    const claim = await reviewer.tasks.claim(taskId, { lease: 300 });
+    expect(await reactionsBecome(["eyes"])).toEqual(["eyes"]);
+    await reactionsSettle();
+
+    await claim.fail("review attempts exhausted");
+
+    expect(await reactionsBecome([])).toEqual([]);
+    expect(reviewsOnPr()).toEqual([]);
+  });
+
+  it("leaves 👀 alone when a superseded task fails: it shows the newer head's review", async () => {
+    const taskId = await openTask(bridge);
+    const claim = await reviewer.tasks.claim(taskId, { lease: 300 });
+    expect(await reactionsBecome(["eyes"])).toEqual(["eyes"]);
+    await reactionsSettle();
+    await bridge.label(taskId, { set: { "superseded-by": NEW_HEAD } });
+
+    await claim.fail("review attempts exhausted");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(reactionsOnPr()).toEqual(["eyes"]);
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "review-reaction", outcome: "ignored", taskId }),
+    );
+  });
+
   it("puts no reaction on the PR of a task another producer made", async () => {
     const taskId = await openTask(other);
     await reviewer.tasks.claim(taskId, { lease: 300 });
