@@ -87,6 +87,20 @@ export function runningReviewerContainer(ctx: DockerContext): string {
   return compose(ctx, ["ps", "-q", "--status", "running", "reviewer"]).trim();
 }
 
+/**
+ * One environment value of the running reviewer container, as Compose started it: undefined when
+ * no reviewer container runs or it has no such value. Only for non-secret settings.
+ */
+export function runningReviewerSetting(ctx: DockerContext, name: string): string | undefined {
+  const id = runningReviewerContainer(ctx);
+  if (!id) return undefined;
+  const env = JSON.parse(docker(ctx, ["inspect", id, "--format", "{{json .Config.Env}}"])) as
+    | string[]
+    | null;
+  const entry = env?.find((line) => line.startsWith(`${name}=`));
+  return entry === undefined ? undefined : entry.slice(name.length + 1);
+}
+
 /** Image label holding the model the reviewer image was built with. */
 const MODEL_LABEL = "io.access-guild.reviewer.model";
 

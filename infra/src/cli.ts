@@ -5,7 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
-import { boardAcceptance, dockerReviewer } from "./board-acceptance.ts";
+import { acceptanceFixturesProblem, boardAcceptance, dockerReviewer } from "./board-acceptance.ts";
 import { boardViewCommand, canReadChannel, selectTasks } from "./board-view.ts";
 import { bridgeAcceptance, reconcileOnDemand } from "./bridge-acceptance.ts";
 import {
@@ -15,6 +15,7 @@ import {
   type DockerContext,
   docker,
   runningReviewerModel,
+  runningReviewerSetting,
 } from "./docker.ts";
 import { EveClient } from "./eve-client.ts";
 import {
@@ -142,7 +143,9 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  other principals and held work left alone, the completed task and its accepted
                  report from real analysis of the staged fixture, and the Board gateway's
                  refusals (task creation, top-level post, edit, label change, another channel).
-                 Your Vercel login observes and cancels. --wait defaults to 600.
+                 Your Vercel login observes and cancels. --wait defaults to 600. Needs
+                 REVIEW_ACCEPTANCE_FIXTURES=on in .env and \`pnpm factory up\` first (the
+                 reviewer reads staged fixtures only then); remove it and run \`up\` after.
   publication-verify --url https://<bridge production domain> --repo OWNER/NAME --pr N
                 --producer PRINCIPAL --reviewer-actor ACTOR [--channel NAME] [--board-name NAME]
                 [--team SLUG] [--wait SECONDS] [--denied-wait SECONDS]
@@ -788,6 +791,11 @@ async function main(argv: string[]): Promise<number> {
           "The reviewer is not set up for Board; run `pnpm factory bridge-access` and `pnpm factory board-setup` first.",
         );
       }
+      const fixturesProblem = acceptanceFixturesProblem(
+        current.REVIEW_ACCEPTANCE_FIXTURES,
+        runningReviewerSetting(ctx, "REVIEW_ACCEPTANCE_FIXTURES"),
+      );
+      if (fixturesProblem) throw new Error(fixturesProblem);
       const stateFile = (file: string) => join(current.FACTORY_STATE_DIR, file);
       const reviewerKey = secretFile(
         stateFile(BRIDGE_KEY_FILE),

@@ -188,6 +188,7 @@ beforeAll(async () => {
     GITHUB_BRIDGE_URL: origin,
     BRIDGE_KEY_FILE: keyFile,
     REVIEW_WORKSPACE_DIR: workspace,
+    REVIEW_ACCEPTANCE_FIXTURES: "on",
     PORT: new URL(eve.url).port,
     EVE_KEY_FILE: eve.keyFile,
     REHEARSAL_LEASE_SECONDS: String(REVIEWER_LEASE_SECONDS),

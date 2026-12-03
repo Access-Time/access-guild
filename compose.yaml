@@ -52,6 +52,9 @@ services:
       BRIDGE_KEY_FILE: /run/secrets/reviewer_bridge_key
       # Repository caches and per-attempt snapshot bindings (never checked out or executed).
       REVIEW_WORKSPACE_DIR: /var/lib/reviewer/repos
+      # Off unless `on`: lets fixtures that `pnpm factory board-verify` stages in reviewer-repos
+      # serve the bridge's review tasks for that run. Turn it on only for board-verify.
+      REVIEW_ACCEPTANCE_FIXTURES: ${REVIEW_ACCEPTANCE_FIXTURES:-off}
     secrets: [reviewer_model_key, reviewer_eve_key, reviewer_bridge_key]
     # A model endpoint on the same machine is reached at http://host.docker.internal:<port>.
     # Docker Desktop defines this name; the entry also defines it on Linux.

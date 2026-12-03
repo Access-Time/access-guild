@@ -5,6 +5,7 @@ import type { ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport, parseReviewResult } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acceptanceFixtures } from "./acceptance-fixtures.ts";
+import { boardVerifyFixtures } from "./acceptance-review.ts";
 import { runtimeAnalysis } from "./board-runtime.ts";
 import { eveSessions } from "./eve-session.ts";
 import { type ReviewWorker, startReviewWorker } from "./review-worker.ts";
@@ -115,15 +116,18 @@ const review = {
   limitations: [],
 };
 
-/** The reviewer's Board worker with the analysis its runtime builds; no bridge is configured. */
-async function startReviewer() {
+/**
+ * The reviewer's Board worker with the analysis its runtime builds; no bridge is configured.
+ * Acceptance fixtures are on, as `board-verify` needs, unless `fixtures` is false.
+ */
+async function startReviewer({ fixtures = true }: { fixtures?: boolean } = {}) {
   eve = await startScriptedEve(root, () => ({ calls: reading, result: review }));
   worker = startReviewWorker({
     board: board.reviewer,
     channel: "review",
     trustedProducer: board.trustedProducer,
     analysis: runtimeAnalysis(
-      { REVIEW_WORKSPACE_DIR: root },
+      { REVIEW_WORKSPACE_DIR: root, ...(fixtures ? { REVIEW_ACCEPTANCE_FIXTURES: "on" } : {}) },
       eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile }),
     ),
     log: (line) => logs.push(line),
@@ -148,6 +152,35 @@ describe("staged acceptance fixtures", () => {
       JSON.stringify({ requestId: request.requestId }),
     );
     expect(fixtures.sourceFor(request)).toBeNull();
+  });
+
+  it("refuses to stage while the reviewer runs with acceptance fixtures off", async () => {
+    const request = requestOf(retryId(5));
+    const fixture = {
+      requestId: request.requestId,
+      bundle: "",
+      repository: { id: request.repository.id, fullName: request.repository.fullName },
+      pullRequest: { number: PR, baseRef: "main", baseSha: repo.baseSha, headSha: repo.headSha },
+    };
+    for (const value of [undefined, "", "off", "true", "ON"]) {
+      await expect(
+        boardVerifyFixtures(
+          { stage: [fixture] },
+          { REVIEW_WORKSPACE_DIR: root, REVIEW_ACCEPTANCE_FIXTURES: value },
+        ),
+      ).rejects.toThrow(/REVIEW_ACCEPTANCE_FIXTURES=on/);
+    }
+    expect(readdirSync(root)).not.toContain("acceptance-fixtures");
+    await expect(
+      boardVerifyFixtures(
+        { stage: [fixture] },
+        { REVIEW_WORKSPACE_DIR: root, REVIEW_ACCEPTANCE_FIXTURES: "on" },
+      ),
+    ).resolves.toEqual({ staged: 1 });
+    await expect(
+      boardVerifyFixtures({ clear: true }, { REVIEW_WORKSPACE_DIR: root }),
+    ).resolves.toEqual({ cleared: true });
+    expect(readdirSync(root)).not.toContain("acceptance-fixtures");
   });
 });
 
@@ -212,6 +245,21 @@ describe("review tasks worked through the reviewer's real analysis", () => {
       5_000,
     );
     expect(log).toMatch(/halted: .*bridge-access/);
+  }, 30_000);
+
+  it("serves a staged bridge request through the bridge while acceptance fixtures are off", async () => {
+    const request = requestOf(retryId(6));
+    await stage(request.requestId, request);
+    await startReviewer({ fixtures: false });
+    const { id } = await admitReviewTask(board.bridge, request);
+
+    const task = await until(
+      () => taskOf(id),
+      (state) => state?.state === "failed",
+      20_000,
+    );
+    expect(task?.reason).toMatch(/GITHUB_BRIDGE_URL/);
+    expect(eve?.sessions).toEqual([]);
   }, 30_000);
 
   it("does not serve a bridge request whose staged fixture names other commits", async () => {

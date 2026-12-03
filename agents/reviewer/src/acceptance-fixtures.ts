@@ -15,6 +15,17 @@ import type { GitHubReader, RepositorySource } from "./repository-workspace.ts";
 const BRIDGE_REQUEST =
   /^github:\d{1,20}:pr:\d{1,10}:head:[0-9a-f]{40}:automatic(?::retry-\d{1,6})?$/;
 
+/**
+ * The reviewer setting that lets staged acceptance fixtures serve review tasks. It is off unless
+ * set to exactly `on`: then the operator turned it on for `pnpm factory board-verify`.
+ */
+export const ACCEPTANCE_FIXTURES_SETTING = "REVIEW_ACCEPTANCE_FIXTURES";
+
+/** Whether staged acceptance fixtures may serve review tasks in this reviewer. */
+export function acceptanceFixturesEnabled(env: NodeJS.ProcessEnv): boolean {
+  return env[ACCEPTANCE_FIXTURES_SETTING] === "on";
+}
+
 /** A fixture repository's GitHub content, standing in for what a repository access grant reads. */
 export interface FixtureGitHubContent {
   issues?: Record<string, { title: string; body: string; state?: string | undefined }> | undefined;
@@ -111,7 +122,8 @@ export function fixtureSource(
  * request: the bridge's request id it was staged for, with the same repository, PR and pinned
  * commits. Every other request is served through the bridge's repository access. Only the
  * operator stages fixtures (through `docker compose exec`); the model's tools cannot write, and
- * nothing is staged outside an acceptance run.
+ * nothing is staged outside an acceptance run. The reviewer reads staged fixtures only while
+ * `REVIEW_ACCEPTANCE_FIXTURES=on` (see `acceptanceFixturesEnabled`).
  */
 export function acceptanceFixtures(root: string) {
   const dir = join(root, "acceptance-fixtures");

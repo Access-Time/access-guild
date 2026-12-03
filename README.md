@@ -116,6 +116,11 @@ Before the first run, push the fixture once:
 1. Write the fixture repository: `pnpm factory board-verify --fixture-repository /tmp/board-verify-fixture`.
 2. Push its two branches to an enabled acceptance repository (one in `GITHUB_ALLOWED_REPOSITORIES` with the App installed). The command prints the `git push` line. The fixture's commits are the same on every run.
 
+The reviewer reads staged fixtures only while acceptance fixtures are on. Turn them on for the run, and off after it:
+
+1. Add `REVIEW_ACCEPTANCE_FIXTURES=on` to `.env` and run `pnpm factory up`. `board-verify` refuses to start without it.
+2. After the run, remove the line and run `pnpm factory up` again. While it is on, a fixture staged in the `reviewer-repos` volume for a bridge request id replaces that PR's content in its review.
+
 Then run, with the reviewer up (`pnpm factory up`) and no acceptance PR open:
 
 ```sh
