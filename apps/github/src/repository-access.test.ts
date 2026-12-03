@@ -7,12 +7,14 @@ import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BridgeConfig } from "./admission.ts";
+import { issueSessionToken } from "./agent-credentials.ts";
 import { createRepositoryAccessHandler } from "./repository-access.ts";
 import { WEBHOOK_SECRET } from "./test-support/deliveries.ts";
 import { type GitHubDouble, startGitHubDouble } from "./test-support/github-double.ts";
 
 const CHANNEL = "review";
 const ACCESS_KEY = "reviewer-access-key-for-tests-0123456789abcdef";
+const ADMIN_SECRET = "agent-admin-secret-for-tests-0123456789abcdef";
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
 const WEB = { id: 1001, fullName: "acme/web" };
@@ -165,6 +167,24 @@ describe("repository access for a claimed review task", () => {
       outcome: "granted",
       taskId: id,
     });
+  });
+
+  it("grants to a paired reviewer's session token and logs the machine's name", async () => {
+    const id = await claimedTask();
+    const { token } = issueSessionToken(ADMIN_SECRET, {
+      name: "laptop",
+      role: "reviewer",
+      fingerprint: "0123456789abcdef",
+    });
+    const paired = handler({ agentAdminSecret: ADMIN_SECRET, reviewerAccessKey: undefined });
+
+    const response = await paired(request(id, `Bearer ${token}`));
+
+    expect(response.status).toBe(200);
+    expect(logs.at(-1)).toMatchObject({ outcome: "granted", agent: "laptop" });
+    expect(JSON.stringify(logs)).not.toContain(token);
+    // The legacy key is refused once it is no longer set.
+    expect((await paired(request(id))).status).toBe(401);
   });
 
   it("asks only for the read permissions the installation accepted, and always Contents", async () => {

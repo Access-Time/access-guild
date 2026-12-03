@@ -306,7 +306,9 @@ describe("Board gateway", () => {
     expect(gateway.board.requests).toEqual([]);
   });
 
-  it("refuses every request while the reviewer access key is unset or too short, naming it", async () => {
+  it("refuses every request while no agent credential is usable, naming the settings", async () => {
+    // Without AGENT_ADMIN_SECRET, the legacy key alone decides; a short one is a misconfiguration.
+    delete gateway.config.agentAdminSecret;
     for (const key of [undefined, "short"]) {
       if (key === undefined) delete gateway.config.reviewerAccessKey;
       else gateway.config.reviewerAccessKey = key;

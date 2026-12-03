@@ -1,10 +1,13 @@
+import { generateKeyPairSync, sign as signWith } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseReviewTaskText } from "@access-guild/contracts";
+import { agentKeyFingerprint, sessionChallenge } from "@access-guild/contracts/agent-pairing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { publicationRecords } from "./publication-record.ts";
 import { pullRequestEvent, sign } from "./test-support/deliveries.ts";
 import {
+  AGENT_ADMIN_SECRET,
   BRIDGE_PRINCIPAL,
   CRON_SECRET,
   REVIEWER_ACCESS_KEY,
@@ -376,8 +379,55 @@ describe("built bridge function", () => {
     expect(output.routes).toEqual([
       { handle: "filesystem" },
       { src: "^/api/board-gateway/(.*)$", dest: "/api/board-gateway?board-path=$1" },
+      { src: "^/api/agents/(.*)$", dest: "/api/agents?agents-path=$1" },
       { src: "^/api/board/(.*)$", dest: "/api/board" },
     ]);
+  });
+
+  it("pairs a machine through the built agents function, whose session token the built gateway accepts", async () => {
+    const config = readFileSync(join(rehearsal.agentsFunctionDir, ".vc-config.json"), "utf8");
+    expect(JSON.parse(config)).toMatchObject({ runtime: "nodejs24.x", maxDuration: 15 });
+    // As the deployment's rewrite delivers each path below /api/agents.
+    const agents = (path: string, body: unknown, authorization?: string) =>
+      fetch(`${rehearsal.agentsUrl}?agents-path=${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(authorization ? { authorization } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const { code } = (await (
+      await agents(
+        "pairing-codes",
+        { name: "rehearsal", roles: ["reviewer"] },
+        `Bearer ${AGENT_ADMIN_SECRET}`,
+      )
+    ).json()) as { code: string };
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const raw = publicKey.export({ format: "jwk" }).x as string;
+    expect((await agents("pair", { code, name: "rehearsal", publicKey: raw })).status).toBe(201);
+    const challenge = {
+      fingerprint: agentKeyFingerprint(raw),
+      role: "reviewer" as const,
+      timestamp: Math.floor(Date.now() / 1000),
+      nonce: "rehearsal-nonce-0123456789",
+    };
+    const session = await agents("session", {
+      ...challenge,
+      signature: signWith(null, Buffer.from(sessionChallenge(challenge)), privateKey).toString(
+        "base64url",
+      ),
+    });
+    expect(session.status).toBe(200);
+    const { token } = (await session.json()) as { token: string };
+
+    const me = await fetch(`${rehearsal.boardGatewayUrl}/me`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    expect(me.status).toBe(200);
+    expect(((await me.json()) as { actor: string }).actor).toBe(REVIEWER_ACTOR);
   });
 
   it("claims and completes an admitted review task through the built Board gateway as the reviewer", async () => {

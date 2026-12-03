@@ -1,6 +1,6 @@
 import { type Board, BoardError } from "@vercel/board";
 import { BridgeConfigError } from "./admission.ts";
-import { reviewerAccessRefusal } from "./reviewer-access-key.ts";
+import { type AgentAccessConfig, authenticateAgent } from "./agent-access.ts";
 
 /** Where the gateway serves Board's HTTP API: the reviewer's `BOARD_URL` is `<bridge>/api/board-gateway`. */
 export const BOARD_GATEWAY_PREFIX = "/api/board-gateway";
@@ -9,8 +9,11 @@ export const BOARD_GATEWAY_PREFIX = "/api/board-gateway";
  * the rewritten URL rather than the one the caller sent.
  */
 export const BOARD_PATH_PARAM = "board-path";
-/** The profile every forwarded call writes as: `<bridge principal>+reviewer`. */
-const PROFILE = "reviewer";
+/**
+ * The Board profile each agent role writes as through the gateway, so trust rules stay per role:
+ * a `reviewer` session writes as `<bridge principal>+reviewer`. A role absent here is refused.
+ */
+const ROLE_PROFILES: Partial<Record<string, string>> = { reviewer: "reviewer" };
 /** Claim-and-wait never holds longer than this, so a request fits the function's time limit. */
 const CLAIM_WAIT_CAP_S = 25;
 /** Request headers Board needs from the caller; everything else, credentials included, is dropped. */
@@ -24,10 +27,9 @@ const RETURNED_RESPONSE_HEADERS = [
   "retry-after",
 ];
 
-export interface BoardGatewayConfig {
+export interface BoardGatewayConfig extends AgentAccessConfig {
   /** The one channel the gateway narrows every call to. */
   reviewChannel: string;
-  reviewerAccessKey?: string;
 }
 
 /** The bridge's own Board handle; the gateway acts only through its `reviewer` profile. */
@@ -86,12 +88,13 @@ const ROUTES: Route[] = [
 
 /**
  * The Board gateway: Board's HTTP API under `/api/board-gateway`, for the reviewer. The caller
- * authenticates with `REVIEWER_ACCESS_KEY` and holds no Board credential; the gateway forwards an
- * allowlist of the reviewer's own task work with the bridge's Board handle (deployment OIDC on
- * Vercel), as the profile `reviewer`, narrowed to `<review channel>=read,post,label`. Whatever
- * profile, narrowing or credential the caller sent is dropped. Anything off the allowlist is
- * refused with 403 before Board is called. Board's answers and errors pass through unchanged.
- * One log line per request carries its route and outcome, never credentials, claim tokens or
+ * authenticates with a session token of a paired machine (or the legacy `REVIEWER_ACCESS_KEY`)
+ * and holds no Board credential; the gateway forwards an allowlist of the reviewer's own task work
+ * with the bridge's Board handle (deployment OIDC on Vercel), as the profile its role names
+ * (`reviewer`), narrowed to `<review channel>=read,post,label`. Whatever profile, narrowing or
+ * credential the caller sent is dropped. Anything off the allowlist is refused with 403 before
+ * Board is called. Board's answers and errors pass through unchanged. One log line per request
+ * carries its route, the machine's name and the outcome, never credentials, claim tokens or
  * message text.
  */
 export function createBoardGatewayHandler(
@@ -104,7 +107,7 @@ export function createBoardGatewayHandler(
     const { path, query } = boardPath(url);
     const route = ROUTES.find((r) => r.method === request.method && r.path.test(path));
     const id = route?.path.exec(path)?.[1];
-    const entry = {
+    const entry: Record<string, unknown> = {
       event: "board-gateway",
       method: request.method,
       route: route?.name ?? "unknown",
@@ -128,16 +131,20 @@ export function createBoardGatewayHandler(
       }
       throw error;
     }
-    const unauthorized = reviewerAccessRefusal(
-      config.reviewerAccessKey,
-      request.headers.get("authorization"),
-    );
-    if (unauthorized) {
-      const code = unauthorized.status === 401 ? "unauthorized" : "gateway_misconfigured";
-      return refuse(
-        { status: unauthorized.status, code, reason: unauthorized.reason },
-        unauthorized.outcome,
-      );
+    const authenticated = authenticateAgent(config, request.headers.get("authorization"));
+    if ("refusal" in authenticated) {
+      const { status, code, reason, outcome } = authenticated.refusal;
+      return refuse({ status, code, reason }, outcome);
+    }
+    const { caller } = authenticated;
+    entry.agent = caller.name;
+    const profile = ROLE_PROFILES[caller.role];
+    if (!profile) {
+      return refuse({
+        status: 403,
+        code: "forbidden",
+        reason: `the Board gateway serves no ${caller.role} sessions`,
+      });
     }
     if (!route) {
       return refuse({
@@ -159,7 +166,7 @@ export function createBoardGatewayHandler(
     let answer: Response;
     try {
       answer = await options.board
-        .as(PROFILE, { can: `${config.reviewChannel}=read,post,label` })
+        .as(profile, { can: `${config.reviewChannel}=read,post,label` })
         .request(`${path}${search}`, {
           method: request.method,
           headers,

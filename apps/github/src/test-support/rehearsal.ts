@@ -14,6 +14,7 @@ import {
 } from "@access-guild/contracts/review-report";
 import { type Board, board } from "@vercel/board";
 import {
+  AGENTS_ROUTE,
   BOARD_GATEWAY_ROUTE,
   BOARD_ROUTE,
   buildOutput,
@@ -29,7 +30,9 @@ import { type GitHubDouble, startGitHubDouble } from "./github-double.ts";
 export { BRIDGE_PRINCIPAL } from "./bridge-board.ts";
 /** The bridge project's `CRON_SECRET` in the rehearsal, as Vercel would send it to the cron. */
 export const CRON_SECRET = "cron-secret-for-rehearsal-0123456789";
-/** The bridge project's `REVIEWER_ACCESS_KEY` in the rehearsal. */
+/** The bridge project's `AGENT_ADMIN_SECRET` in the rehearsal. */
+export const AGENT_ADMIN_SECRET = "agent-admin-secret-for-rehearsal-0123456789";
+/** The bridge project's legacy `REVIEWER_ACCESS_KEY` in the rehearsal. */
 export const REVIEWER_ACCESS_KEY = "reviewer-access-key-for-rehearsal-0123456789";
 /**
  * The reviewer as Board knows it: the bridge's principal with the `reviewer` profile, the actor
@@ -39,7 +42,8 @@ export const REVIEWER_ACTOR = `${BRIDGE_PRINCIPAL}+reviewer`;
 
 /**
  * A local rehearsal of the hosted bridge: the built Vercel functions (webhook, reconciliation,
- * repository access, the Board gateway, the Board function and publication recovery) served over
+ * repository access, the Board gateway, agent pairing, the Board function and publication
+ * recovery) served over
  * real HTTP the way the Node launcher calls
  * them, the GitHub double, and a local Board reached over HTTP that
  * authenticates the bridge as its project principal. It proves the bundle and raw-body path,
@@ -56,6 +60,9 @@ export interface Rehearsal {
   /** Deployed-shape Board API URL of the built Board gateway function: the reviewer's `BOARD_URL`. */
   boardGatewayUrl: string;
   boardGatewayFunctionDir: string;
+  /** Deployed-shape URL of the built agent pairing function (`/api/agents`). */
+  agentsUrl: string;
+  agentsFunctionDir: string;
   /** Deployed-shape URL of the built Board function, which runs the publication watcher. */
   boardRouteUrl: string;
   boardFunctionDir: string;
@@ -89,6 +96,7 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
   const repositoryAccessFunctionDir = join(output, "functions", `${REPOSITORY_ACCESS_ROUTE}.func`);
   const boardGatewayFunctionDir = join(output, "functions", `${BOARD_GATEWAY_ROUTE}.func`);
   const boardFunctionDir = join(output, "functions", `${BOARD_ROUTE}.func`);
+  const agentsFunctionDir = join(output, "functions", `${AGENTS_ROUTE}.func`);
   const publicationRecoveryFunctionDir = join(
     output,
     "functions",
@@ -111,6 +119,7 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
     BOARD_REVIEW_CHANNEL: channel,
     CRON_SECRET,
     REVIEWER_ACCESS_KEY,
+    AGENT_ADMIN_SECRET,
     BOARD_REVIEWER_ACTOR: REVIEWER_ACTOR,
   });
   // Each route served by its own built function, as Vercel routes the deployment.
@@ -119,6 +128,7 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
   const access = await import(pathToFileURL(join(repositoryAccessFunctionDir, "index.mjs")).href);
   const gateway = await import(pathToFileURL(join(boardGatewayFunctionDir, "index.mjs")).href);
   const boardRoute = await import(pathToFileURL(join(boardFunctionDir, "index.mjs")).href);
+  const agents = await import(pathToFileURL(join(agentsFunctionDir, "index.mjs")).href);
   const recovery = await import(
     pathToFileURL(join(publicationRecoveryFunctionDir, "index.mjs")).href
   );
@@ -127,6 +137,7 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
     if (url.startsWith(`/${RECONCILE_ROUTE}`)) return reconcile.default(req, res);
     if (url.startsWith(`/${PUBLICATION_RECOVERY_ROUTE}`)) return recovery.default(req, res);
     if (url.startsWith(`/${REPOSITORY_ACCESS_ROUTE}`)) return access.default(req, res);
+    if (url.startsWith(`/${AGENTS_ROUTE}`)) return agents.default(req, res);
     // The gateway's prefix starts with the Board function's: match it first.
     if (url.startsWith(`/${BOARD_GATEWAY_ROUTE}`)) return gateway.default(req, res);
     if (url.startsWith(`/${BOARD_ROUTE}`)) return boardRoute.default(req, res);
@@ -140,6 +151,8 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
     repositoryAccessFunctionDir,
     boardGatewayUrl: `${bridgeOrigin}/${BOARD_GATEWAY_ROUTE}`,
     boardGatewayFunctionDir,
+    agentsUrl: `${bridgeOrigin}/${AGENTS_ROUTE}`,
+    agentsFunctionDir,
     boardRouteUrl: `${bridgeOrigin}/${BOARD_ROUTE}`,
     boardFunctionDir,
     publicationRecoveryUrl: `${bridgeOrigin}/${PUBLICATION_RECOVERY_ROUTE}`,

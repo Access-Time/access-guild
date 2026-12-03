@@ -9,7 +9,8 @@
   "exports": {
     ".": "./src/review-request.ts",
     "./review-report": "./src/review-report.ts",
-    "./review-task": "./src/review-task.ts"
+    "./review-task": "./src/review-task.ts",
+    "./agent-pairing": "./src/agent-pairing.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

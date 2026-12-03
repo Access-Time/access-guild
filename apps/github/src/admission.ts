@@ -41,8 +41,13 @@ export interface BridgeConfig {
    */
   scheduledRunSecret?: string;
   /**
-   * Bearer secret the reviewer presents to get repository access for a review task it holds
-   * (`REVIEWER_ACCESS_KEY`). Without it the repository-access route refuses every request.
+   * Derives the key that signs agents' session tokens (`AGENT_ADMIN_SECRET`): the reviewer
+   * presents a session token to get repository access for a review task it holds.
+   */
+  agentAdminSecret?: string | undefined;
+  /**
+   * The legacy shared reviewer access key (`REVIEWER_ACCESS_KEY`), accepted as a reviewer while it
+   * is set. Without it and `agentAdminSecret` the repository-access route refuses every request.
    */
   reviewerAccessKey?: string | undefined;
   /**

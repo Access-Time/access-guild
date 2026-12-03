@@ -1,5 +1,10 @@
 import { type Board, board } from "@vercel/board";
 import type { ReviewTaskBoard } from "./admission.ts";
+import {
+  DEFAULT_REGISTRY_CHANNEL,
+  REGISTRY_PROFILE,
+  type RegistryBoard,
+} from "./agent-registry.ts";
 import type { BoardGatewayBoard } from "./board-gateway.ts";
 import type { RepositoryAccessBoard } from "./repository-access.ts";
 
@@ -51,4 +56,25 @@ export const reviewTaskReader: RepositoryAccessBoard = {
 /** The deployment's handle for the Board gateway, which acts only through its `reviewer` profile. */
 export const gatewayBoard: BoardGatewayBoard = {
   as: (profile, options) => deploymentBoard().as(profile, options),
+};
+
+let registry: Board | undefined;
+
+/**
+ * The deployment's handle as the agent registry's author, `<principal>+registry`, narrowed to the
+ * registry channel: it can neither read nor write review tasks.
+ */
+function registryHandle(): Board {
+  const channel = process.env.BOARD_AGENT_REGISTRY_CHANNEL?.trim() || DEFAULT_REGISTRY_CHANNEL;
+  registry ??= deploymentBoard().as(REGISTRY_PROFILE, { can: `${channel}=read,post,label` });
+  return registry;
+}
+
+/** Resolves the registry handle on first use, so a module load never touches Board. */
+export const registryBoard: RegistryBoard = {
+  me: () => registryHandle().me(),
+  threads: (query) => registryHandle().threads(query),
+  post: (channel, input) => registryHandle().post(channel, input),
+  edit: (id, text, options) => registryHandle().edit(id, text, options),
+  label: (id, change) => registryHandle().label(id, change),
 };

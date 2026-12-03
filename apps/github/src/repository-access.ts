@@ -7,6 +7,7 @@ import {
   DeadlineExceeded,
   withinDeadline,
 } from "./admission.ts";
+import { authenticateAgent } from "./agent-access.ts";
 import {
   GitHubAccessDenied,
   GitHubApp,
@@ -14,7 +15,6 @@ import {
   GitHubUnavailable,
 } from "./github-app.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
-import { reviewerAccessRefusal } from "./reviewer-access-key.ts";
 
 /** The Board reads the route needs: its own identity and a task's thread root. */
 export type RepositoryAccessBoard = Pick<Board, "me" | "thread">;
@@ -41,8 +41,9 @@ const body = z.object({ taskId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/) }).st
  * gets an installation token scoped to that one repository with `contents: read` (plus metadata,
  * pull request, issue (linked requirements), check and status reads when the installation
  * accepted them), which expires
- * within an hour. The reviewer authenticates with `REVIEWER_ACCESS_KEY`; the task, not the
- * caller, names the repository: it must be a review task the bridge producer made in the review
+ * within an hour. The reviewer authenticates with its session token (or the legacy
+ * `REVIEWER_ACCESS_KEY`); only the `reviewer` role is served. The task, not the caller, names the
+ * repository: it must be a review task the bridge producer made in the review
  * channel, held by a live claim, for a repository still enabled. Nothing is written anywhere,
  * and the token is never logged.
  */
@@ -54,8 +55,16 @@ export function createRepositoryAccessHandler(
 
   return async (request) => {
     let taskId: string | undefined;
+    let agent: string | undefined;
     const refuse = (status: number, outcome: string, reason: string) => {
-      log({ event: "repository-access", outcome, status, reason, ...(taskId ? { taskId } : {}) });
+      log({
+        event: "repository-access",
+        outcome,
+        status,
+        reason,
+        ...(agent ? { agent } : {}),
+        ...(taskId ? { taskId } : {}),
+      });
       return Response.json(
         { outcome, reason },
         { status, headers: { "cache-control": "no-store" } },
@@ -71,12 +80,14 @@ export function createRepositoryAccessHandler(
       }
       throw error;
     }
-    const unauthorized = reviewerAccessRefusal(
-      config.reviewerAccessKey,
-      request.headers.get("authorization"),
-    );
-    if (unauthorized) {
-      return refuse(unauthorized.status, unauthorized.outcome, unauthorized.reason);
+    const authenticated = authenticateAgent(config, request.headers.get("authorization"));
+    if ("refusal" in authenticated) {
+      const { status, outcome, reason } = authenticated.refusal;
+      return refuse(status, outcome, reason);
+    }
+    agent = authenticated.caller.name;
+    if (authenticated.caller.role !== "reviewer") {
+      return refuse(403, "rejected", "repository access serves only reviewer sessions");
     }
     const parsed = body.safeParse(await request.json().catch(() => undefined));
     if (!parsed.success) return refuse(400, "rejected", "body must be { taskId }");
@@ -84,7 +95,7 @@ export function createRepositoryAccessHandler(
 
     const signal = AbortSignal.timeout(deadlineMs);
     try {
-      return await withinDeadline(grant(taskId, config, signal), signal);
+      return await withinDeadline(grant(taskId, agent, config, signal), signal);
     } catch (error) {
       if (error instanceof Refused) return refuse(error.status, error.outcome, error.message);
       if (error instanceof GitHubAccessDenied) {
@@ -108,7 +119,7 @@ export function createRepositoryAccessHandler(
     }
   };
 
-  async function grant(taskId: string, config: BridgeConfig, signal: AbortSignal) {
+  async function grant(taskId: string, agent: string, config: BridgeConfig, signal: AbortSignal) {
     const [me, { message: root }] = await Promise.all([
       options.board.me(),
       options.board.thread(taskId, { limit: 1 }),
@@ -159,6 +170,7 @@ export function createRepositoryAccessHandler(
       event: "repository-access",
       outcome: "granted",
       status: 200,
+      agent,
       taskId,
       repository: repository.fullName,
       permissions,
