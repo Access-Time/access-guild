@@ -97,7 +97,8 @@ describe("publication-verify rehearsal", () => {
     );
     expect(evidence.checks.map((check: { name: string }) => check.name)).toEqual(
       expect.arrayContaining([
-        "GitHub has the recorded review as a COMMENT on the reviewed commit",
+        "GitHub has the recorded review as COMMENTED (verdict FAIL) on the reviewed commit",
+        "the App's PR reaction is the verdict's, with no 👀 left from the claim",
         "every inline comment sits on a location the report gave; the rest stay in the summary",
         "a forged completion and a forged wake-up publish nothing and record nothing",
         "publisher recorded a published publication record on Board",

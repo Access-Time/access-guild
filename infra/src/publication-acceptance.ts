@@ -287,15 +287,31 @@ export async function publicationAcceptance(
     { attemptId: published?.attemptId, reviewedHead: published?.reviewedHead },
   );
 
-  // 4. GitHub shows exactly that COMMENT review, on the reviewed commit, with its marker.
+  // 4. GitHub shows exactly that review, on the reviewed commit, with its marker: an approval
+  // for a PASS, a comment otherwise.
   const reviewId = published?.review?.id ?? 0;
   const review = await github<GitHubReview>(
     `/repos/${options.repository}/pulls/${options.pr}/reviews/${reviewId}`,
   );
+  const expectedState = result.verdict === "PASS" ? "APPROVED" : "COMMENTED";
   record(
-    "GitHub has the recorded review as a COMMENT on the reviewed commit",
-    review?.state === "COMMENTED" && review.commit_id === published?.reviewedHead,
+    `GitHub has the recorded review as ${expectedState} (verdict ${result.verdict}) on the reviewed commit`,
+    review?.state === expectedState && review.commit_id === published?.reviewedHead,
     { id: reviewId, state: review?.state, commit: review?.commit_id, url: published?.review?.url },
+  );
+  // The App's reactions on the PR: the verdict's, and no 👀 left from the claim.
+  const want = { PASS: "+1", FAIL: "-1", INCOMPLETE: "confused" }[result.verdict];
+  const reactions =
+    (await github<{ content: string; user?: { login: string } }[]>(
+      `/repos/${options.repository}/issues/${options.pr}/reactions?per_page=100`,
+    )) ?? [];
+  const own = reactions
+    .filter((reaction) => reaction.user?.login === review?.user?.login)
+    .map((reaction) => reaction.content);
+  record(
+    "the App's PR reaction is the verdict's, with no 👀 left from the claim",
+    own.includes(want) && !own.includes("eyes"),
+    { want, own },
   );
   const reviews = await reviewsOnPr();
   const marked = reviews.filter(
@@ -343,13 +359,38 @@ export async function publicationAcceptance(
   );
   if (report && review) {
     const body = review.body;
+    const headline = {
+      PASS: "## ✅ Approved",
+      FAIL: "## ❌ Failed",
+      INCOMPLETE: "## ⚠️ Incomplete",
+    }[report.verdict];
     record(
-      "review states verdict, confidence, explanation and spec coverage honestly",
-      body.includes(`Assessment: ${report.verdict}`) &&
-        body.includes(`Confidence ${report.confidence.score}/5`) &&
-        body.includes(report.explanation.slice(0, 200)) &&
-        (report.coverage.spec !== "unavailable" || body.includes("No accessible specification")),
+      "review states verdict, confidence, summary and spec coverage honestly",
+      body.includes(headline) &&
+        body.includes(`### Confidence ${report.confidence.score}/5`) &&
+        (!report.summary || body.includes("<sub>")) &&
+        (report.coverage.spec !== "unavailable" ||
+          body.includes("_No linked spec: general review._")),
+      { headline },
     );
+    // The explainer's walkthrough is its own App comment on the PR, kept one per PR.
+    if (report.walkthrough) {
+      const marker = `access-guild:pr-walkthrough repository=${options.repository} pr=${options.pr}`;
+      const comments =
+        (await github<{ body?: string; user?: { login: string } }[]>(
+          `/repos/${options.repository}/issues/${options.pr}/comments?per_page=100`,
+        )) ?? [];
+      const own = comments.filter(
+        (comment) =>
+          comment.user?.login === review.user?.login && (comment.body ?? "").includes(marker),
+      );
+      record(
+        "the PR has exactly one walkthrough comment by the App, for the reviewed head",
+        own.length === 1 &&
+          (own[0]?.body ?? "").includes(report.binding.pullRequest.headSha.slice(0, 7)),
+        { walkthroughComments: own.length },
+      );
+    }
     const comments =
       (await github<{ path: string; line: number | null }[]>(
         `/repos/${options.repository}/pulls/${options.pr}/reviews/${reviewId}/comments?per_page=100`,

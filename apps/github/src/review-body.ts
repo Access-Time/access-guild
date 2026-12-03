@@ -1,4 +1,8 @@
-import type { ReviewFinding, ReviewReport } from "@access-guild/contracts/review-report";
+import type {
+  ReviewFinding,
+  ReviewReport,
+  ReviewWalkthrough,
+} from "@access-guild/contracts/review-report";
 import type { PullRequestFile, ReviewComment } from "./github-app.ts";
 
 /** GitHub refuses a review body over 65 536 characters; this leaves room. */
@@ -72,7 +76,7 @@ const clip = (text: string, max: number) =>
 
 function label(finding: ReviewFinding): string {
   const axes = [finding.axis, ...(finding.merged ?? []).map((entry) => entry.axis)];
-  return `**[${finding.severity} · ${[...new Set(axes)].join(" + ")}]** ${finding.title}`;
+  return `**[${finding.severity} · ${[...new Set(axes)].join(" + ")}]** ${safe(finding.title)}`;
 }
 
 function grounds(finding: ReviewFinding): string[] {
@@ -101,13 +105,46 @@ function where(finding: ReviewFinding): string {
   return ` (\`${location.path}:${location.line}${range}\`)`;
 }
 
-function verdictLine(report: ReviewReport): string {
-  const meaning = {
-    PASS: "no blocking issue was found within the coverage below",
-    FAIL: "blocking findings below",
-    INCOMPLETE: "required material could not be fully inspected, so this is not a full review",
-  }[report.verdict];
-  return `**Assessment: ${report.verdict}** (${meaning}). This is the review agent's assessment of the code, not an approval, a change request, a merge decision or a human sign-off.`;
+/**
+ * Model-written text made safe to post: an `@` outside code no longer mentions anyone, and raw
+ * HTML outside code is shown as text, so it cannot open or close the comment's own sections.
+ * Code fences and inline code stay as written: nothing in them pings or renders as HTML.
+ */
+export function safe(text: string): string {
+  return text
+    .split(/(^\s*```[\s\S]*?^\s*```[^\n]*$|`[^`\n]+`)/m)
+    .map((part, index) =>
+      index % 2 === 1
+        ? part
+        : part.replaceAll("<", "&lt;").replace(/(^|[^\w])@(?=[A-Za-z0-9])/g, "$1@\u200b"),
+    )
+    .join("");
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The review's first line: its verdict, as an approval or not, and the short reason. */
+function headline(report: ReviewReport): string {
+  const blocking = report.findings.filter((finding) => finding.severity === "blocking");
+  const notes = report.findings.filter((finding) => finding.severity !== "blocking");
+  if (report.verdict === "PASS") {
+    if (notes.length === 0) return "## ✅ Approved";
+    return notes.length === 1
+      ? `## ✅ Approved, with notes: ${safe(notes[0]?.title ?? "")}`
+      : `## ✅ Approved, with ${plural(notes.length, "note", "notes")}`;
+  }
+  if (report.verdict === "FAIL") {
+    return blocking.length === 1
+      ? `## ❌ Failed: ${safe(blocking[0]?.title ?? "")}`
+      : `## ❌ Failed: ${plural(blocking.length, "blocking issue", "blocking issues")}`;
+  }
+  const gaps = report.inspection?.gaps ?? [];
+  const [gap] = gaps;
+  return gap === undefined
+    ? "## ⚠️ Incomplete: required material could not be fully inspected"
+    : gaps.length === 1
+      ? `## ⚠️ Incomplete: \`${gap.path}\` could not be fully read`
+      : `## ⚠️ Incomplete: ${gaps.length} files could not be fully read`;
 }
 
 interface Placed {
@@ -120,40 +157,29 @@ interface Placed {
 interface Kept {
   /** How many findings, in report order, the summary lists. */
   findings: number;
-  /** The most characters of the explanation the summary keeps. */
-  explanation: number;
   /** Evidence details beyond the inspection count and the limitations. */
   details: boolean;
 }
 
-function axisSection(
-  report: ReviewReport,
-  axis: "standards" | "spec",
+/** One list of findings (Issues: blocking; Notes: the rest), in report order, cut to `shown`. */
+function findingSection(
+  heading: string,
   placed: readonly Placed[],
   shown: number,
+  blocking: boolean,
 ): string[] {
-  const title = axis === "standards" ? "Standards review" : "Spec review";
-  const coverage = report.coverage[axis];
-  const lines = [`### ${title}`, ""];
-  if (axis === "spec" && coverage === "unavailable") {
-    lines.push(
-      "No accessible specification: this is a general review. It does not claim compliance with any requirements.",
-    );
-  } else if (coverage === "not-performed") {
-    lines.push(`Not performed.`);
-  } else {
-    const result = report.assessments?.[axis];
-    lines.push(result ? `Result: **${result.verdict}**. ${result.rationale}` : "Performed.");
-  }
-  const own = placed.filter(({ finding }) => finding.axis === axis);
-  const listed = placed.slice(0, shown).filter(({ finding }) => finding.axis === axis);
-  if (own.length > 0) lines.push("");
+  const own = placed.filter(({ finding }) => (finding.severity === "blocking") === blocking);
+  if (own.length === 0) return [];
+  const listed = placed
+    .slice(0, shown)
+    .filter(({ finding }) => (finding.severity === "blocking") === blocking);
+  const lines = [`### ${heading}`, ""];
   for (const { finding, inline, why } of listed) {
     const placement = inline ? " (inline comment)" : why ? ` (kept here: ${why})` : "";
     lines.push(`- ${label(finding)}${where(finding)}${placement}`);
     if (!inline) {
-      lines.push(`  ${clip(finding.detail, 4000).replaceAll("\n", "\n  ")}`);
-      for (const ground of grounds(finding)) lines.push(`  ${ground}`);
+      lines.push(`  ${safe(clip(finding.detail, 4000)).replaceAll("\n", "\n  ")}`);
+      for (const ground of grounds(finding)) lines.push(`  ${safe(ground)}`);
     }
   }
   const hidden = own.length - listed.length;
@@ -162,56 +188,70 @@ function axisSection(
       `- ${hidden} more ${hidden === 1 ? "finding is" : "findings are"} only in the full report on Board (cut to GitHub's size limit).`,
     );
   }
-  return lines;
+  return [...lines, ""];
+}
+
+/** One line on the Spec review: performed with its result, a general review, or not performed. */
+function specLine(report: ReviewReport): string {
+  if (report.coverage.spec === "unavailable") return "_No linked spec: general review._";
+  if (report.coverage.spec === "not-performed") return "_Spec review not performed._";
+  const result = report.assessments?.spec;
+  return result
+    ? `_Spec review: **${result.verdict}**. ${safe(result.rationale)}_`
+    : "_Spec review performed._";
 }
 
 function evidenceSection(report: ReviewReport, details: boolean): string[] {
-  const lines = ["### Evidence and limitations", ""];
+  const lines = ["<details><summary>Evidence and limitations</summary>", ""];
   if (report.inspection) {
     lines.push(`- Inspected ${report.inspection.files.length} files of the reviewed snapshot.`);
   }
-  for (const limitation of report.limitations) lines.push(`- ${limitation}`);
+  for (const limitation of report.limitations) lines.push(`- ${safe(limitation)}`);
   if (!details) {
     lines.push(
       "- Further evidence (inspection gaps, rule changes, CI evidence, requirement sources, contradictions) is only in the full report on Board (cut to GitHub's size limit).",
     );
-    return lines;
+    return [...lines, "", "</details>"];
   }
   if (report.inspection) {
     for (const gap of report.inspection.gaps) {
       lines.push(
-        `- Not fully inspected: \`${gap.path}\` (${gap.reason}${gap.detail ? `: ${gap.detail}` : ""})`,
+        `- Not fully inspected: \`${gap.path}\` (${gap.reason}${gap.detail ? `: ${safe(gap.detail)}` : ""})`,
       );
     }
   }
   for (const change of report.ruleChanges ?? []) {
     lines.push(
-      `- Rule change in \`${change.path}\` (${change.change}) assessed as **${change.assessment}**: ${change.detail}`,
+      `- Rule change in \`${change.path}\` (${change.change}) assessed as **${change.assessment}**: ${safe(change.detail)}`,
     );
   }
   for (const evidence of report.externalEvidence ?? []) {
-    lines.push(`- CI evidence (not run by the reviewer), ${evidence.source}: ${evidence.summary}`);
+    lines.push(
+      `- CI evidence (not run by the reviewer), ${safe(evidence.source)}: ${safe(evidence.summary)}`,
+    );
   }
   for (const source of report.specification?.sources ?? []) {
     const status =
       source.status === "inaccessible"
         ? `not readable: ${source.detail ?? "no reason recorded"}`
         : `read ${source.read ?? "unknown"}${source.assessment ? `, ${source.assessment.use}: ${source.assessment.detail}` : ""}`;
-    lines.push(`- Requirement source ${source.id} (${source.url}): ${status}`);
+    lines.push(`- Requirement source ${source.id} (${source.url}): ${safe(status)}`);
   }
   for (const contradiction of report.contradictions ?? []) {
-    lines.push(`- Contradiction (${contradiction.resolution}): ${contradiction.detail}`);
+    lines.push(`- Contradiction (${contradiction.resolution}): ${safe(contradiction.detail)}`);
   }
-  return lines;
+  return [...lines, "", "</details>"];
 }
 
 /**
- * The GitHub COMMENT review for an accepted report: one coherent summary (assessment, reviewed
- * commit, confidence, explanation, separate Standards and Spec results, evidence and limits) and
- * an inline comment for each finding with a valid changed-line placement. A finding without one
- * stays in the summary with the reason; none is moved to another line. A summary over GitHub's
- * limit lists fewer findings and less explanation, saying so and pointing to the full report on
- * Board. The hidden marker identifies the publication on the PR for reconciliation.
+ * The GitHub review for an accepted report (APPROVE for a PASS, COMMENT otherwise): a headline
+ * with the verdict and its short reason, the confidence with the review's summary, the blocking
+ * issues and the notes, one line on the Spec review, and the evidence and limits folded away;
+ * plus an inline comment for each finding with a valid changed-line placement. A finding without
+ * one stays in the summary with the reason; none is moved to another line. A summary over
+ * GitHub's limit lists fewer findings, then drops evidence details, saying so and pointing to the
+ * full report on Board. How the change works is the walkthrough's, a comment of its own. The
+ * hidden marker identifies the publication on the PR for reconciliation.
  */
 export function renderReview(
   report: ReviewReport,
@@ -226,60 +266,44 @@ export function renderReview(
 ): RenderedReview {
   const files = new Map(context.files.map((file) => [file.filename, file]));
   const comments: ReviewComment[] = [];
-  const placed: { finding: ReviewFinding; inline: boolean; why?: string }[] = [];
+  const placed: Placed[] = [];
   for (const finding of report.findings) {
-    const where = context.inline
+    const at = context.inline
       ? placement(finding, files, context.filesTruncated ?? false)
       : { why: "GitHub refused the inline placement" };
-    if ("why" in where) {
-      placed.push({ finding, inline: false, why: where.why });
+    if ("why" in at) {
+      placed.push({ finding, inline: false, why: at.why });
       continue;
     }
     placed.push({ finding, inline: true });
     comments.push({
       path: finding.location?.path ?? "",
-      line: where.line,
-      ...(where.startLine === undefined ? {} : { startLine: where.startLine }),
+      line: at.line,
+      ...(at.startLine === undefined ? {} : { startLine: at.startLine }),
       body: clip(
-        [label(finding), "", finding.detail, "", ...grounds(finding)].join("\n").trim(),
+        safe([label(finding), "", finding.detail, "", ...grounds(finding)].join("\n").trim()),
         MAX_COMMENT,
       ),
     });
   }
-  const { binding } = report;
-  const full: Kept = {
-    findings: placed.length,
-    explanation: report.explanation.length,
-    details: true,
-  };
+  const full: Kept = { findings: placed.length, details: true };
   const compose = (kept: Kept) => {
-    const cut =
-      kept.findings < full.findings || kept.explanation < full.explanation || !kept.details;
+    const cut = kept.findings < full.findings || !kept.details;
     return [
       `<!-- ${context.marker} -->`,
-      `## Automated review: ${report.verdict}`,
+      headline(report),
+      `### Confidence ${report.confidence.score}/5`,
+      ...(report.summary ? [`<sub>${safe(report.summary)}</sub>`] : []),
       "",
-      verdictLine(report),
-      "",
-      `Reviewed commit \`${binding.pullRequest.headSha}\` against base \`${binding.pullRequest.baseSha}\` (Board task ${context.taskId}, attempt \`${binding.attemptId}\`). A later push is not covered by this review.`,
-      "",
-      `**Confidence ${report.confidence.score}/5.** ${report.confidence.rationale}`,
       ...(cut
         ? [
+            `_This review is cut to GitHub's size limit; the full report is attached to Board task ${context.taskId}._`,
             "",
-            `_This summary is cut to GitHub's size limit; the full report is attached to Board task ${context.taskId}._`,
           ]
         : []),
-      "",
-      "### What changed",
-      "",
-      kept.explanation === 0
-        ? "(Only in the full report on Board.)"
-        : clip(report.explanation, kept.explanation),
-      "",
-      ...axisSection(report, "standards", placed, kept.findings),
-      "",
-      ...axisSection(report, "spec", placed, kept.findings),
+      ...findingSection("Issues", placed, kept.findings, true),
+      ...findingSection("Notes", placed, kept.findings, false),
+      specLine(report),
       "",
       ...evidenceSection(report, kept.details),
     ].join("\n");
@@ -293,28 +317,59 @@ export function renderReview(
 
 /**
  * The most a summary can keep within GitHub's limit, cutting the listed findings from the last
- * first, then the explanation, then the evidence details. The assessment, reviewed commit,
- * confidence, each axis's coverage and result, the inspection count and the limitations always
- * stay: the report contract's bounds keep them within GitHub's 65 536 characters on their own.
+ * first, then the evidence details. The headline, confidence, summary, Spec line, inspection
+ * count and limitations always stay: the report contract's bounds keep them within GitHub's
+ * 65 536 characters on their own.
  */
 function shortest(full: Kept, fits: (kept: Kept) => boolean): Kept {
   if (fits(full)) return full;
-  const most = (high: number, at: (n: number) => Kept): Kept | undefined => {
-    if (!fits(at(0))) return undefined;
-    let [low, top] = [0, high];
-    while (low < top) {
-      const mid = Math.ceil((low + top) / 2);
-      if (fits(at(mid))) low = mid;
-      else top = mid - 1;
-    }
-    return at(low);
-  };
-  return (
-    most(full.findings, (findings) => ({ ...full, findings })) ??
-    most(full.explanation, (explanation) => ({ ...full, findings: 0, explanation })) ?? {
-      findings: 0,
-      explanation: 0,
-      details: false,
-    }
-  );
+  if (!fits({ ...full, findings: 0 })) return { findings: 0, details: false };
+  let [low, top] = [0, full.findings];
+  while (low < top) {
+    const mid = Math.ceil((low + top) / 2);
+    if (fits({ ...full, findings: mid })) low = mid;
+    else top = mid - 1;
+  }
+  return { ...full, findings: low };
+}
+
+/** Identifies the PR's one walkthrough comment, which each new head's publication updates. */
+export function walkthroughMarker(repository: string, pullRequest: number): string {
+  return `access-guild:pr-walkthrough repository=${repository} pr=${pullRequest}`;
+}
+
+/**
+ * The walkthrough comment: the explainer's account of how the change works, for people, posted
+ * before the review and apart from it. Evidence comes from the report's CI evidence, never from
+ * the model: nothing was run by the agents.
+ */
+export function renderWalkthrough(
+  walkthrough: ReviewWalkthrough,
+  report: ReviewReport,
+  marker: string,
+): string {
+  const head = report.binding.pullRequest.headSha;
+  const ci = report.externalEvidence ?? [];
+  return [
+    `<!-- ${marker} -->`,
+    "### 🧭 What this PR does",
+    `<sub>The explainer agent's reading of the diff at \`${head.slice(0, 7)}\`, updated for each new head. Nothing was run.</sub>`,
+    "",
+    "#### What changed and why",
+    "",
+    safe(walkthrough.changed),
+    "",
+    "#### How it works",
+    "",
+    safe(walkthrough.works),
+    "",
+    "#### Evidence",
+    "",
+    ...(ci.length > 0
+      ? ci.map(
+          (entry) => `- CI (not run by the agents), ${safe(entry.source)}: ${safe(entry.summary)}`,
+        )
+      : ["- No CI results were available for this head."]),
+    ...(walkthrough.risks ? ["", "#### Risks and follow-up", "", safe(walkthrough.risks)] : []),
+  ].join("\n");
 }

@@ -3,6 +3,7 @@ import { acceptanceFixtures } from "./acceptance-fixtures.ts";
 import { boardSettings, reviewerBoard } from "./board-access.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { type EveSessions, eveSessions } from "./eve-session.ts";
+import { checkModel, endpointModelConfig } from "./model-endpoint.ts";
 import { bridgeRepositorySource } from "./repository-access.ts";
 import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
@@ -137,6 +138,11 @@ export function startBoardRuntime(
       trustedProducer: settings.trustedProducer,
       deadlineMs: settings.deadlineMs,
       analysis,
+      // Each claimed task first checks that this reviewer's model can serve it; when it cannot,
+      // the task goes back to ready for any reviewer whose model can.
+      ...(env.MODEL_ENDPOINT_URL
+        ? { modelCheck: (signal: AbortSignal) => checkModel(endpointModelConfig(env), signal) }
+        : {}),
       log,
     });
   };

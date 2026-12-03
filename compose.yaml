@@ -18,7 +18,7 @@ services:
       context: .
       dockerfile: agents/reviewer/Dockerfile
       args:
-        REVIEWER_MODEL: ${REVIEWER_MODEL:-gpt-6.1-sol}
+        REVIEWER_MODEL: ${REVIEWER_MODEL:-gpt-6.2-sol}
         # Operator's uid/gid on Linux hosts (set by bootstrap) so mounted secrets are readable.
         REVIEWER_UID: ${REVIEWER_UID:-1000}
         REVIEWER_GID: ${REVIEWER_GID:-1000}

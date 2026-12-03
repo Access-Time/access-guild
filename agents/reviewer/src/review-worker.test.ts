@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeRepositorySource } from "./repository-access.ts";
 import type { RepositoryRemote } from "./repository-workspace.ts";
 import {
+  ModelCallFailed,
   type ReviewAnalysis,
   type ReviewAnalysisResult,
   type ReviewWorker,
@@ -754,6 +755,109 @@ describe("the reviewer's way to Board: the bridge's Board gateway", () => {
       15_000,
     );
     expect(refused).toBe(1);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("a model the endpoint cannot serve", () => {
+  const unavailable = () => {
+    throw new Error("model endpoint answered 429: usage_limit_reached");
+  };
+  const records = async (id: string, kind: string) =>
+    (await board.bridge.thread(id)).replies.flatMap((reply) =>
+      [...reply.text.matchAll(new RegExp(`\`\`\`${kind}\n([\\s\\S]*?)\n\`\`\``, "g"))].map(
+        (match) => JSON.parse(match[1] ?? "{}") as Record<string, unknown>,
+      ),
+    );
+
+  it("releases a claimed task without an attempt when the model check fails, for another reviewer to take", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const out = recordingAnalysis(board.bridge);
+    const outOfUsage = start(out.analysis, {
+      findWork: false,
+      modelCheck: async () => unavailable(),
+    });
+
+    const outcome = await outOfUsage.consider(id);
+
+    expect(outcome).toMatchObject({
+      outcome: "released",
+      reason: expect.stringMatching(/usage_limit/),
+    });
+    expect(out.calls).toHaveLength(0);
+    expect((await taskOf(id))?.state).toBe("ready");
+    expect(await records(id, "review-attempt")).toHaveLength(0);
+
+    const other = recordingAnalysis(board.bridge);
+    start(other.analysis, { board: board.reviewerProcess(), modelCheck: async () => {} });
+    const task = await settled(id, "completed");
+    expect(parseReviewResult(task?.result ?? "").attemptId).toMatch(/-a1$/);
+  });
+
+  it("releases the task when a model call fails and the model check fails too; the attempt costs no retry or budget", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    let checks = 0;
+    const out = recordingAnalysis(board.bridge, async () => {
+      throw new ModelCallFailed("Eve session wrun_1 failed (MODEL_CALL_FAILED)");
+    });
+    const outOfUsage = start(out.analysis, {
+      findWork: false,
+      // The check passes when the task is claimed, then the provider runs out mid-review.
+      modelCheck: async () => {
+        checks += 1;
+        if (checks > 1) unavailable();
+      },
+    });
+
+    expect((await outOfUsage.consider(id)).outcome).toBe("released");
+    expect((await taskOf(id))?.state).toBe("ready");
+    const [ended] = await records(id, "review-attempt-ended");
+    expect(ended).toMatchObject({ outcome: "model-unavailable" });
+
+    // Two transient failures and a report: all three attempts are still there to use.
+    let tries = 0;
+    const other = recordingAnalysis(board.bridge, async () => {
+      tries += 1;
+      if (tries < 3) throw new Error("transient");
+      return failingReview;
+    });
+    start(other.analysis, { board: board.reviewerProcess(), modelCheck: async () => {} });
+    await settled(id, "completed");
+    const attempts = await records(id, "review-attempt");
+    expect(attempts).toHaveLength(4);
+    // The budget starts at the first attempt that reached the model, not the released one.
+    expect(attempts[1]?.budgetStartedAt).toBe(attempts[1]?.startedAt);
+    expect(attempts[1]?.budgetStartedAt).not.toBe(attempts[0]?.budgetStartedAt);
+  });
+
+  it("counts a failed model call as a normal retry when the model check passes: the task, not the endpoint", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis } = recordingAnalysis(board.bridge, async () => {
+      throw new ModelCallFailed("Eve session wrun_1 failed (MODEL_CALL_FAILED)");
+    });
+    start(analysis, { transientRetries: 0, modelCheck: async () => {} });
+
+    const task = await settled(id, "failed");
+    expect(task?.reason).toMatch(/MODEL_CALL_FAILED/);
+  });
+
+  it("claims nothing after a failed model check until a later check passes", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const results = ["fail", "fail", "pass"];
+    const seen: string[] = [];
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    start(analysis, {
+      modelPauseMs: { min: 20, max: 40 },
+      modelCheck: async () => {
+        const result = results[seen.length] ?? "pass";
+        seen.push(result);
+        if (result === "fail") unavailable();
+      },
+    });
+
+    await settled(id, "completed");
+    // Claimed once and released; the paused worker checked again, without a claim, until it passed.
+    expect(seen.slice(0, 3)).toEqual(["fail", "fail", "pass"]);
     expect(calls).toHaveLength(1);
   });
 });

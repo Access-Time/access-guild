@@ -89,7 +89,7 @@ export async function setup(answers: SetupAnswers, deps: SetupDeps): Promise<boo
       }
     }
     deps.say(
-      "\nSetup done. Open a non-draft PR in an enabled repository: the reviewer posts one COMMENT review on it.",
+      "\nSetup done. Open a non-draft PR in an enabled repository: the reviewer puts 👀 on it, then posts one review (an approval for a PASS, a comment otherwise).",
     );
     return true;
   } catch (error) {

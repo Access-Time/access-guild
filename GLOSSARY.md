@@ -37,6 +37,12 @@ The requirements a PR affects and claims to finish, which bound its Spec review.
 **Review synthesis**:
 The final pass of a review attempt with an applied specification: it explains the whole change, gives one confidence, merges findings that are the same problem while keeping each one's axis and citation, and records contradictions. It cannot drop a finding or change its severity; code decides the verdict.
 
+**Explainer pass**:
+The pass of a review attempt that explains the change to the people who review it, in its own session beside the review passes. It sees the snapshot and the diff but not the review's findings, and judges nothing. Its result is the walkthrough.
+
+**Walkthrough**:
+The explainer's account of a change for people: what changed and why, how it works with diagrams where flow matters, and risks. The bridge publishes it as the PR's one walkthrough comment, before the review and apart from it, with CI evidence added by the bridge. It describes the agent's reading of the diff; nothing was run.
+
 **Review confidence**:
 A score from 1 to 5 expressing confidence that the reviewed changes are correct, accompanied by evidence and coverage limits. It is separate from the review verdict.
 
@@ -52,7 +58,7 @@ _Avoid_: Review comment
 One execution of a review task under a valid claim, linked to its review sessions and evidence. An attempt interrupted by a crash, restart or lost lease is resumed, not repeated, when a new valid claim of the same task finds its recorded Eve session for the same snapshot still available; otherwise recovery, or an authorized manual re-review, starts a fresh attempt with fresh context even when the PR head has not changed.
 
 **Execution budget**:
-The bounds on performing one review task: the review deadline (20 minutes by default) and two transient retries, each in a fresh attempt. It runs from the first attempt and spans every attempt and reviewer process since the task was last settled unfinished, as recorded on the task, so recovery continues it rather than resetting it. A spent budget fails the task as an incomplete review; a person reopening or unblocking the task starts a new one.
+The bounds on performing one review task: the review deadline (20 minutes by default) and two transient retries, each in a fresh attempt. It runs from the first attempt that reached the model (an attempt released because the model endpoint could not serve the model spends nothing of it) and spans every attempt and reviewer process since the task was last settled unfinished, as recorded on the task, so recovery continues it rather than resetting it. A spent budget fails the task as an incomplete review; a person reopening or unblocking the task starts a new one.
 _Avoid_: Job timeout
 
 **Incomplete review**:
@@ -116,7 +122,7 @@ _Avoid_: Republish, backfill
 The identity of one accepted result's GitHub review (task, attempt and report digest), hidden in the review body, by which the bridge finds a review it already published instead of posting another. A new review task has a new marker, so a fresh attempt at the same head is a new review, not a duplicate.
 
 **Journey acceptance**:
-The operator's proof of the whole review path on real services: a controlled repository's seeded PRs go from GitHub's signed delivery through the deployed GitHub bridge and the hosted task board to the Docker reviewer's real analysis, and come back as GitHub COMMENT reviews with publication records (`pnpm factory journey-verify`). It composes the narrower acceptance commands and lists every prerequisite it could not prove as a blocker, never as a pass.
+The operator's proof of the whole review path on real services: a controlled repository's seeded PRs go from GitHub's signed delivery through the deployed GitHub bridge and the hosted task board to the Docker reviewer's real analysis, and come back as GitHub reviews (an approval for a PASS, a comment otherwise) with publication records (`pnpm factory journey-verify`). It composes the narrower acceptance commands and lists every prerequisite it could not prove as a blocker, never as a pass.
 _Avoid_: End-to-end test, smoke test
 
 **Rehearsal**:

@@ -8,6 +8,7 @@ import { z } from "zod";
  */
 export const synthesisModelReport = z.object({
   explanation: z.string().min(1).max(4000),
+  summary: z.string().min(1).max(600).optional(),
   confidence: z.object({
     score: z.number().int().min(1).max(5),
     rationale: z.string().min(1).max(4000),

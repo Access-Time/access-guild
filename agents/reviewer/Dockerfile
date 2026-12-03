@@ -18,7 +18,7 @@ COPY agents/reviewer/src agents/reviewer/src
 WORKDIR /app/agents/reviewer
 # Eve compiles the model identity into its manifest at build time, so the model is
 # a build argument: reported and requested model always agree. Change it by rebuilding.
-ARG REVIEWER_MODEL=gpt-6.1-sol
+ARG REVIEWER_MODEL=gpt-6.2-sol
 ENV REVIEWER_MODEL=${REVIEWER_MODEL}
 # Operators read the model the running reviewer was built with from this label.
 LABEL io.access-guild.reviewer.model=${REVIEWER_MODEL}

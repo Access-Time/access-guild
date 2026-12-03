@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boardCredentialsInReviewer } from "./verify.ts";
+import { boardCredentialsInReviewer, ranOnModel } from "./verify.ts";
 
 const reviewer = (overrides: {
   mounts?: { Source: string; Destination: string }[];
@@ -55,5 +55,19 @@ describe("Board credentials in the reviewer container", () => {
       "variable VERCEL_TOKEN",
     ]);
     expect(found.join(" ")).not.toContain("secret-token");
+  });
+});
+
+describe("ranOnModel", () => {
+  it("accepts the dotted version Eve's replayed stream gives for a dashed model id", () => {
+    const turn = {
+      modelIds: ["model-endpoint/claude-opus-5-5", "model-endpoint/claude-opus-5.5"],
+    };
+    expect(ranOnModel(turn, "claude-opus-5-5")).toBe(true);
+  });
+
+  it("refuses another model, and a turn with no model run", () => {
+    expect(ranOnModel({ modelIds: ["model-endpoint/gpt-6.2-sol"] }, "claude-opus-5-5")).toBe(false);
+    expect(ranOnModel({ modelIds: [] }, "claude-opus-5-5")).toBe(false);
   });
 });

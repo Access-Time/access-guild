@@ -40,6 +40,8 @@ export interface StoredReview {
   event: string;
   state: string;
   commitId: string;
+  /** The message an approval was dismissed with. */
+  dismissal?: string;
   comments: {
     path: string;
     line: number;
@@ -101,6 +103,25 @@ export interface GitHubDouble {
   mintedTokens: string[];
   /** The reviews on a PR, oldest first. */
   reviews(repository: string, number: number): StoredReview[];
+  /** The reactions on a PR (as an issue), oldest first: what each one is and who added it. */
+  reactions(repository: string, number: number): { content: string; login: string }[];
+  /** Reaction calls answer this status instead, when set (403 for a missing permission). */
+  reactionFault: number | null;
+  /** The comments on a PR (as an issue), oldest first, with their edit count. */
+  issueComments(
+    repository: string,
+    number: number,
+  ): { body: string; login: string; edits: number }[];
+  /** Adds a comment by someone else, such as a person quoting a marker. */
+  addIssueComment(
+    repository: string,
+    number: number,
+    comment: { body: string; login: string },
+  ): void;
+  /** Comment writes answer this status instead, when set (403 for a missing permission). */
+  issueCommentFault: number | null;
+  /** Review dismissals answer this status instead, when set (403 on a protected branch). */
+  dismissalFault: number | null;
   /** A review someone else wrote, as a person posting on the PR would. */
   addReview(repository: string, number: number, review: Omit<StoredReview, "id">): void;
   /** Changes a PR, as a push or a close does. */
@@ -151,6 +172,21 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
   let pullRequestReads = 0;
   const reviews = new Map<string, StoredReview[]>();
   let nextReviewId = 9000;
+  const reactions = new Map<string, { id: number; content: string; login: string }[]>();
+  let nextReactionId = 500;
+  type StoredComment = { id: number; body: string; login: string; edits: number };
+  const issueComments = new Map<string, StoredComment[]>();
+  let nextCommentId = 7000;
+  const commentsOf = (repository: string, number: number) => {
+    const key = `${repository}#${number}`.toLowerCase();
+    if (!issueComments.has(key)) issueComments.set(key, []);
+    return issueComments.get(key) as StoredComment[];
+  };
+  const reactionsOf = (repository: string, number: number) => {
+    const key = `${repository}#${number}`.toLowerCase();
+    if (!reactions.has(key)) reactions.set(key, []);
+    return reactions.get(key) as { id: number; content: string; login: string }[];
+  };
   const reviewsOf = (repository: string, number: number) => {
     const key = `${repository}#${number}`.toLowerCase();
     if (!reviews.has(key)) reviews.set(key, []);
@@ -169,6 +205,16 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     afterPullRequestRead: null,
     afterReviewCreated: null,
     reviews: (repository, number) => [...reviewsOf(repository, number)],
+    reactions: (repository, number) =>
+      reactionsOf(repository, number).map(({ content, login }) => ({ content, login })),
+    reactionFault: null,
+    issueComments: (repository, number) =>
+      commentsOf(repository, number).map(({ body, login, edits }) => ({ body, login, edits })),
+    addIssueComment(repository, number, comment) {
+      commentsOf(repository, number).push({ ...comment, id: nextCommentId++, edits: 0 });
+    },
+    issueCommentFault: null,
+    dismissalFault: null,
     addReview(repository, number, review) {
       reviewsOf(repository, number).push({ ...review, id: nextReviewId++ });
     },
@@ -332,7 +378,7 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     }
 
     const pullPartRoute = path.match(
-      /^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/(files|reviews)(?:\/(\d+)(\/comments)?)?$/,
+      /^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/(files|reviews)(?:\/(\d+)(\/comments|\/dismissals)?)?$/,
     );
     if (pullPartRoute) {
       const [, owner = "", repo = "", number = "", part = "", reviewId, comments] = pullPartRoute;
@@ -363,6 +409,21 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
           200,
           pageOf(pr.files ?? []).map((file) => ({ status: "modified", ...file })),
         );
+      }
+      if (req.method === "PUT" && part === "reviews" && reviewId && comments === "/dismissals") {
+        if (double.dismissalFault !== null) {
+          return send(res, double.dismissalFault, {
+            message: "Resource not accessible by integration",
+          });
+        }
+        const review = stored.find((entry) => entry.id === Number(reviewId));
+        if (!review) return send(res, 404, { message: "Not Found" });
+        if (review.state !== "APPROVED" && review.state !== "CHANGES_REQUESTED") {
+          return send(res, 422, { message: "Can not dismiss a commented pull request review" });
+        }
+        review.state = "DISMISSED";
+        review.dismissal = String(body?.message ?? "");
+        return send(res, 200, view(review));
       }
       if (req.method === "GET" && part === "reviews" && reviewId && comments) {
         const review = stored.find((entry) => entry.id === Number(reviewId));
@@ -413,7 +474,12 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
           user: { login: `${APP_SLUG}[bot]`, type: "Bot" },
           body: String(body?.body ?? ""),
           event: String(body?.event ?? "PENDING"),
-          state: body?.event === "COMMENT" ? "COMMENTED" : String(body?.event ?? "PENDING"),
+          state:
+            body?.event === "COMMENT"
+              ? "COMMENTED"
+              : body?.event === "APPROVE"
+                ? "APPROVED"
+                : String(body?.event ?? "PENDING"),
           commitId: String(body?.commit_id ?? pr.headSha),
           comments,
         };
@@ -425,6 +491,111 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
           return;
         }
         return send(res, 200, view(review));
+      }
+    }
+
+    const commentRoute =
+      path.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/) ??
+      path.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/comments\/(\d+)$/);
+    if (commentRoute) {
+      const [, owner = "", repo = "", id = ""] = commentRoute;
+      const byComment = path.includes("/issues/comments/");
+      const name = `${owner}/${repo}`;
+      const grant = tokens.get(req.headers.authorization?.replace(/^(token|Bearer) /, "") ?? "");
+      if (!grant) return send(res, 401, { message: "Bad credentials" });
+      const pr = byComment
+        ? [...pulls.values()].find(
+            (entry) =>
+              `${entry.owner}/${entry.repo}`.toLowerCase() === name.toLowerCase() &&
+              commentsOf(name, entry.number).some((comment) => comment.id === Number(id)),
+          )
+        : pulls.get(`${name}#${id}`.toLowerCase());
+      if (!pr || !grant.repositoryIds.has(pr.repositoryId)) {
+        return send(res, 404, { message: "Not Found" });
+      }
+      const listed = commentsOf(name, pr.number);
+      const view = (comment: StoredComment) => ({
+        id: comment.id,
+        body: comment.body,
+        html_url: `https://github.com/${name}/pull/${pr.number}#issuecomment-${comment.id}`,
+        user: { login: comment.login, type: comment.login.endsWith("[bot]") ? "Bot" : "User" },
+      });
+      if (req.method === "GET" && !byComment) {
+        const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
+        const page = Number(url.searchParams.get("page") ?? 1);
+        return send(res, 200, listed.slice((page - 1) * perPage, page * perPage).map(view));
+      }
+      if (double.issueCommentFault !== null) {
+        return send(res, double.issueCommentFault, {
+          message: "Resource not accessible by integration",
+        });
+      }
+      if (grant.permissions.pull_requests !== "write") {
+        return send(res, 403, { message: "Resource not accessible by integration" });
+      }
+      const login = `${APP_SLUG}[bot]`;
+      if (req.method === "POST" && !byComment) {
+        const comment = { id: nextCommentId++, body: String(body?.body ?? ""), login, edits: 0 };
+        listed.push(comment);
+        return send(res, 201, view(comment));
+      }
+      if (req.method === "PATCH" && byComment) {
+        const comment = listed.find((entry) => entry.id === Number(id));
+        if (!comment || comment.login !== login) return send(res, 403, { message: "Forbidden" });
+        comment.body = String(body?.body ?? "");
+        comment.edits++;
+        return send(res, 200, view(comment));
+      }
+    }
+
+    const reactionRoute = path.match(
+      /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/reactions(?:\/(\d+))?$/,
+    );
+    if (reactionRoute) {
+      const [, owner = "", repo = "", number = "", reactionId] = reactionRoute;
+      const pr = pulls.get(`${owner}/${repo}#${number}`.toLowerCase());
+      const grant = tokens.get(req.headers.authorization?.replace(/^(token|Bearer) /, "") ?? "");
+      if (!grant) return send(res, 401, { message: "Bad credentials" });
+      if (!pr || !grant.repositoryIds.has(pr.repositoryId)) {
+        return send(res, 404, { message: "Not Found" });
+      }
+      if (double.reactionFault !== null) {
+        return send(res, double.reactionFault, {
+          message: "Resource not accessible by integration",
+        });
+      }
+      const listed = reactionsOf(`${owner}/${repo}`, pr.number);
+      const login = `${APP_SLUG}[bot]`;
+      const view = (reaction: { id: number; content: string; login: string }) => ({
+        id: reaction.id,
+        content: reaction.content,
+        user: { login: reaction.login, type: "Bot" },
+      });
+      if (req.method === "GET" && !reactionId) {
+        const content = url.searchParams.get("content");
+        return send(
+          res,
+          200,
+          listed.filter((reaction) => !content || reaction.content === content).map(view),
+        );
+      }
+      if (grant.permissions.pull_requests !== "write") {
+        return send(res, 403, { message: "Resource not accessible by integration" });
+      }
+      if (req.method === "POST" && !reactionId) {
+        const content = String(body?.content ?? "");
+        const existing = listed.find((r) => r.content === content && r.login === login);
+        if (existing) return send(res, 200, view(existing));
+        const reaction = { id: nextReactionId++, content, login };
+        listed.push(reaction);
+        return send(res, 201, view(reaction));
+      }
+      if (req.method === "DELETE" && reactionId) {
+        const at = listed.findIndex((r) => r.id === Number(reactionId) && r.login === login);
+        if (at < 0) return send(res, 404, { message: "Not Found" });
+        listed.splice(at, 1);
+        res.writeHead(204).end();
+        return;
       }
     }
 
