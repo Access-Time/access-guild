@@ -885,6 +885,67 @@ describe("the review layout and the walkthrough comment", () => {
   });
 });
 
+describe("model-written text on the PR", () => {
+  const reviewWith = (finding: Record<string, unknown>, overrides: Record<string, unknown> = {}) =>
+    completedReview({
+      report: (id) => {
+        const report = failingReport(id);
+        return { ...report, findings: [{ ...report.findings[0], ...finding }], ...overrides };
+      },
+    });
+  const inlineComment = () => reviewsOnPr()[0]?.comments[0]?.body ?? "";
+
+  it("does not let an entity spell a mention or a tag", async () => {
+    await settled(await reviewWith({ detail: "Ask &#64;octocat or &commat;octocat &lt;b>" }));
+
+    expect(inlineComment()).toContain("Ask &amp;#64;octocat or &amp;commat;octocat &amp;lt;b>");
+  });
+
+  it("keeps code spans as written and shows a lone backtick as text", async () => {
+    await settled(
+      await reviewWith({ detail: "Call `notify(@octocat)` here, not ` <img src=x> @a" }),
+    );
+
+    expect(inlineComment()).toContain("Call `notify(@octocat)` here, not &#96; &lt;img src=x> @​a");
+  });
+
+  it("does not let an unclosed fence swallow the rest of the review", async () => {
+    await settled(
+      await reviewWith(
+        { location: undefined, detail: "```\n@octocat" },
+        { limitations: ["After."] },
+      ),
+    );
+
+    const body = reviewsOnPr()[0]?.body ?? "";
+    expect(body).toContain("  &#96;&#96;&#96;\n  @​octocat");
+    expect(body).toContain("- After.");
+  });
+
+  it("keeps a closed fence as written", async () => {
+    await settled(await reviewWith({ detail: "Like this:\n```ts\nnotify(@octocat) < 1\n```" }));
+
+    expect(inlineComment()).toContain("```ts\nnotify(@octocat) < 1\n```");
+  });
+
+  it("keeps a model-written title on its headline", async () => {
+    await settled(await reviewWith({ title: "Zero refund\n## Approved" }));
+
+    expect(reviewsOnPr()[0]?.body).toContain("## ❌ Failed: Zero refund ## Approved\n");
+  });
+
+  it("cuts a long comment before escaping, so no code span is split open", async () => {
+    // 4000 characters (the contract's limit) whose lone backticks escape to over 16,000.
+    await settled(await reviewWith({ detail: "`".repeat(3_100) + " `<b>`".repeat(150) }));
+
+    const body = inlineComment();
+    expect(body.length).toBeLessThanOrEqual(16_000);
+    expect(body).toContain("…");
+    expect(body).toContain("`<b>`");
+    expect(body.replaceAll("`<b>`", "")).not.toContain("<");
+  });
+});
+
 describe("one review state on the PR across heads", () => {
   const passing = (id: string) => ({
     ...failingReport(id),

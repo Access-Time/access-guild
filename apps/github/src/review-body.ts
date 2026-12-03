@@ -47,24 +47,25 @@ function placement(
   const file = files.get(location.path);
   if (!file && truncated) {
     return {
-      why: `${location.path} is not among the ${files.size} changed files GitHub lists for the PR`,
+      why: `${safeInline(location.path)} is not among the ${files.size} changed files GitHub lists for the PR`,
     };
   }
-  if (!file) return { why: `${location.path} is not a changed file of the PR` };
-  if (file.patch === undefined) return { why: `GitHub shows no diff for ${location.path}` };
+  if (!file) return { why: `${safeInline(location.path)} is not a changed file of the PR` };
+  if (file.patch === undefined)
+    return { why: `GitHub shows no diff for ${safeInline(location.path)}` };
   const start = location.line;
   const end = location.endLine ?? start;
   const hunks = hunksOf(file.patch);
   for (const line of [start, end]) {
     if (!hunks.some((lines) => lines.has(line))) {
-      return { why: `line ${line} of ${location.path} is not in the PR's diff` };
+      return { why: `line ${line} of ${safeInline(location.path)} is not in the PR's diff` };
     }
   }
   const hunk = hunks.find((lines) => lines.has(start));
   for (let line = start; line <= end; line++) {
     if (!hunk?.has(line)) {
       return {
-        why: `lines ${start}-${end} of ${location.path} are not one hunk of the PR's diff`,
+        why: `lines ${start}-${end} of ${safeInline(location.path)} are not one hunk of the PR's diff`,
       };
     }
   }
@@ -76,9 +77,10 @@ const clip = (text: string, max: number) =>
 
 function label(finding: ReviewFinding): string {
   const axes = [finding.axis, ...(finding.merged ?? []).map((entry) => entry.axis)];
-  return `**[${finding.severity} · ${[...new Set(axes)].join(" + ")}]** ${safe(finding.title)}`;
+  return `**[${finding.severity} · ${[...new Set(axes)].join(" + ")}]** ${safeInline(finding.title)}`;
 }
 
+/** The rule and requirements a finding rests on, one line each, made safe. */
 function grounds(finding: ReviewFinding): string[] {
   const lines: string[] = [];
   if (finding.source) lines.push(`Rule: ${finding.source}`);
@@ -93,32 +95,158 @@ function grounds(finding: ReviewFinding): string[] {
         : "";
     lines.push(`Also found as [${merged.severity} · ${merged.axis}] ${merged.title}${cite}`);
   }
-  return lines;
+  return lines.map(safeInline);
 }
 
 function where(finding: ReviewFinding): string {
   const location = finding.location;
   if (!location) return "";
-  if (location.line === undefined) return ` (\`${location.path}\`)`;
+  if (location.line === undefined) return ` (${code(location.path)})`;
   const range =
     location.endLine && location.endLine !== location.line ? `-${location.endLine}` : "";
-  return ` (\`${location.path}:${location.line}${range}\`)`;
+  return ` (${code(`${location.path}:${location.line}${range}`)})`;
 }
 
 /**
- * Model-written text made safe to post: an `@` outside code no longer mentions anyone, and raw
- * HTML outside code is shown as text, so it cannot open or close the comment's own sections.
- * Code fences and inline code stay as written: nothing in them pings or renders as HTML.
+ * Model-written text made safe to post, for text that starts on a line of its own (a block). It
+ * must not mention anyone, render raw HTML, or open structure that swallows what follows:
+ *
+ * - an `@` before a letter or digit gets a zero-width space after it, so no `@user` or
+ *   `@org/team` mention forms (whatever precedes it: emphasis can end just before an `@`);
+ * - `<` shows as text, so no HTML tag, comment or autolink opens;
+ * - an `&` that starts an entity shows as text, so `&#64;` cannot spell an `@`;
+ * - a backtick shows as text, and so does the first tilde of a line that could open a fence.
+ *
+ * Code stays exactly as written, because nothing in it pings or renders as HTML; but only code
+ * that GitHub's CommonMark parser surely reads as code, wherever the text sits. Anything in doubt
+ * is escaped: that can show code as plain text, never plain text as live markup. See
+ * {@link closingFence} and {@link codeSpans} for what counts as code.
  */
 export function safe(text: string): string {
-  return text
-    .split(/(^\s*```[\s\S]*?^\s*```[^\n]*$|`[^`\n]+`)/m)
-    .map((part, index) =>
-      index % 2 === 1
-        ? part
-        : part.replaceAll("<", "&lt;").replace(/(^|[^\w])@(?=[A-Za-z0-9])/g, "$1@\u200b"),
-    )
-    .join("");
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const out: string[] = [];
+  for (let at = 0; at < lines.length; at++) {
+    const close = closingFence(lines, at);
+    if (close === undefined) {
+      out.push(safeLine(lines[at] ?? ""));
+    } else {
+      out.push(...lines.slice(at, close + 1));
+      at = close;
+    }
+  }
+  return out.join("\n");
+}
+
+/** {@link safe} for text set inside a line (a heading, a list item, a sentence): one line only. */
+export function safeInline(text: string): string {
+  return safe(oneLine(text));
+}
+
+/**
+ * A code span GitHub shows as code for text of the bridge's own choosing (a path), or the text
+ * made safe when no span can hold it: a `|` would split the span in a table row.
+ */
+export function code(text: string): string {
+  const content = oneLine(text);
+  if (content.includes("|") || content.trim() === "") return safeInline(content);
+  const longest = Math.max(0, ...(content.match(/`+/g) ?? []).map((run) => run.length));
+  const ticks = "`".repeat(longest + 1);
+  const pad = content.startsWith("`") || content.endsWith("`") ? " " : "";
+  return `${ticks}${pad}${content}${pad}${ticks}`;
+}
+
+const oneLine = (text: string) => text.replace(/[ \t]*(?:\r\n?|\n)[ \t]*/g, " ");
+
+/**
+ * The line that closes a fenced code block opened at `lines[open]`, or undefined when the block
+ * is not surely code on GitHub. The opener has at most 3 spaces of indentation `n`; a backtick
+ * opener has no backtick in its info string. The text may sit in a list item (its own or the
+ * comment's), whose content column is at most `n`, so the block counts only when:
+ *
+ * - every non-blank line up to the closer starts with `n` spaces, so none can end that item;
+ * - the closer has exactly `n` spaces before it, so GitHub closes there too;
+ * - no line between could close it for GitHub first (a closer indented 1 to 3 spaces deeper, or
+ *   with a tab), since the item's column is unknown.
+ *
+ * An unclosed fence is not code: it would swallow what follows the text.
+ */
+function closingFence(lines: readonly string[], open: number): number | undefined {
+  const opener = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(lines[open] ?? "");
+  if (!opener) return undefined;
+  const [, indent = "", fence = "", info = ""] = opener;
+  if (fence.startsWith("`") && info.includes("`")) return undefined;
+  for (let at = open + 1; at < lines.length; at++) {
+    const line = lines[at] ?? "";
+    if (/^[ \t]*$/.test(line)) continue;
+    if (!line.startsWith(indent)) return undefined;
+    const closer = /^([ \t]*)(`+|~+)[ \t]*$/.exec(line);
+    if (!closer) continue;
+    const [, before = "", run = ""] = closer;
+    if (run[0] !== fence[0] || run.length < fence.length) continue;
+    if (before === indent) return at;
+    if (/^ *$/.test(before) && before.length > indent.length + 3) continue;
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Characters that may stand between a space and a code span: none can start a link or URL. */
+const BEFORE_SPAN = new Set(["(", "[", "{", '"', "'", "*", "_", "~", "|"]);
+
+/**
+ * The code spans of one line GitHub surely reads as code, as [start, end) offsets: a run of
+ * backticks and the next run of the same length (CommonMark's pairing), when
+ *
+ * - only a space, a tab, the line's start, or a few punctuation marks precede the opening run in
+ *   its word: no backslash escape can eat a backtick, and no bare URL (`www.`, `https:`) can
+ *   run into the span, end at a `<` in it and leave that `<` live;
+ * - the span holds no `|`: in a table row GitHub splits cells at pipes before it finds code.
+ *
+ * Spans stay within the line, because GitHub ends a paragraph where it sees a new block.
+ */
+function codeSpans(line: string): [number, number][] {
+  const runs = [...line.matchAll(/`+/g)].map((run) => ({
+    start: run.index,
+    end: run.index + run[0].length,
+  }));
+  const spans: [number, number][] = [];
+  for (let at = 0; at < runs.length; at++) {
+    const open = runs[at];
+    if (!open) continue;
+    const length = open.end - open.start;
+    const close = runs.findIndex((run, index) => index > at && run.end - run.start === length);
+    const closing = runs[close];
+    if (!closing) continue;
+    const word = line.slice(0, open.start).split(/[ \t]/).at(-1) ?? "";
+    const content = line.slice(open.end, closing.start);
+    if ([...word].every((char) => BEFORE_SPAN.has(char)) && !content.includes("|")) {
+      spans.push([open.start, closing.end]);
+      at = close;
+    }
+  }
+  return spans;
+}
+
+/** One line outside fenced code: its code spans as written, the rest escaped. */
+function safeLine(line: string): string {
+  let out = "";
+  let from = 0;
+  for (const [start, end] of codeSpans(line)) {
+    out += safeText(line.slice(from, start)) + line.slice(start, end);
+    from = end;
+  }
+  out += safeText(line.slice(from));
+  // A line of three or more tildes could open a fence (in a list item, even when indented).
+  return out.replace(/^([ \t]*)~(?=~~)/, "$1&#126;");
+}
+
+/** Text outside code: no mention, HTML, entity or code delimiter left in it. */
+function safeText(text: string): string {
+  return text.replace(
+    /&(?=#\d{1,7};|#[xX][\dA-Fa-f]{1,6};|[A-Za-z][A-Za-z\d]{1,31};)|<|`|@(?=[A-Za-z\d])/g,
+    (match) =>
+      match === "&" ? "&amp;" : match === "<" ? "&lt;" : match === "`" ? "&#96;" : "@\u200b",
+  );
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -130,12 +258,12 @@ function headline(report: ReviewReport): string {
   if (report.verdict === "PASS") {
     if (notes.length === 0) return "## ✅ Approved";
     return notes.length === 1
-      ? `## ✅ Approved, with notes: ${safe(notes[0]?.title ?? "")}`
+      ? `## ✅ Approved, with notes: ${safeInline(notes[0]?.title ?? "")}`
       : `## ✅ Approved, with ${plural(notes.length, "note", "notes")}`;
   }
   if (report.verdict === "FAIL") {
     return blocking.length === 1
-      ? `## ❌ Failed: ${safe(blocking[0]?.title ?? "")}`
+      ? `## ❌ Failed: ${safeInline(blocking[0]?.title ?? "")}`
       : `## ❌ Failed: ${plural(blocking.length, "blocking issue", "blocking issues")}`;
   }
   const gaps = report.inspection?.gaps ?? [];
@@ -143,8 +271,31 @@ function headline(report: ReviewReport): string {
   return gap === undefined
     ? "## ⚠️ Incomplete: required material could not be fully inspected"
     : gaps.length === 1
-      ? `## ⚠️ Incomplete: \`${gap.path}\` could not be fully read`
+      ? `## ⚠️ Incomplete: ${code(gap.path)} could not be fully read`
       : `## ⚠️ Incomplete: ${gaps.length} files could not be fully read`;
+}
+
+/**
+ * An inline comment: the label, the detail and the grounds. Escaping can lengthen text, and
+ * cutting escaped text could split a code span and leave its content live, so a body over the
+ * limit cuts the detail as written, then the grounds, before escaping.
+ */
+function commentBody(finding: ReviewFinding): string {
+  const ground = grounds(finding);
+  const compose = (detail: number, grounds: number) =>
+    [label(finding), "", safe(clip(finding.detail, detail)), "", ...ground.slice(0, grounds)]
+      .join("\n")
+      .trim();
+  let [low, top] = [1, finding.detail.length];
+  if (compose(top, ground.length).length <= MAX_COMMENT) return compose(top, ground.length);
+  while (low < top) {
+    const mid = Math.ceil((low + top) / 2);
+    if (compose(mid, ground.length).length <= MAX_COMMENT) low = mid;
+    else top = mid - 1;
+  }
+  let kept = ground.length;
+  while (kept > 0 && compose(low, kept).length > MAX_COMMENT) kept--;
+  return compose(low, kept);
 }
 
 interface Placed {
@@ -179,7 +330,7 @@ function findingSection(
     lines.push(`- ${label(finding)}${where(finding)}${placement}`);
     if (!inline) {
       lines.push(`  ${safe(clip(finding.detail, 4000)).replaceAll("\n", "\n  ")}`);
-      for (const ground of grounds(finding)) lines.push(`  ${safe(ground)}`);
+      for (const ground of grounds(finding)) lines.push(`  ${ground}`);
     }
   }
   const hidden = own.length - listed.length;
@@ -197,7 +348,7 @@ function specLine(report: ReviewReport): string {
   if (report.coverage.spec === "not-performed") return "_Spec review not performed._";
   const result = report.assessments?.spec;
   return result
-    ? `_Spec review: **${result.verdict}**. ${safe(result.rationale)}_`
+    ? `_Spec review: **${result.verdict}**. ${safeInline(result.rationale)}_`
     : "_Spec review performed._";
 }
 
@@ -206,7 +357,7 @@ function evidenceSection(report: ReviewReport, details: boolean): string[] {
   if (report.inspection) {
     lines.push(`- Inspected ${report.inspection.files.length} files of the reviewed snapshot.`);
   }
-  for (const limitation of report.limitations) lines.push(`- ${safe(limitation)}`);
+  for (const limitation of report.limitations) lines.push(`- ${safeInline(limitation)}`);
   if (!details) {
     lines.push(
       "- Further evidence (inspection gaps, rule changes, CI evidence, requirement sources, contradictions) is only in the full report on Board (cut to GitHub's size limit).",
@@ -216,18 +367,18 @@ function evidenceSection(report: ReviewReport, details: boolean): string[] {
   if (report.inspection) {
     for (const gap of report.inspection.gaps) {
       lines.push(
-        `- Not fully inspected: \`${gap.path}\` (${gap.reason}${gap.detail ? `: ${safe(gap.detail)}` : ""})`,
+        `- Not fully inspected: ${code(gap.path)} (${gap.reason}${gap.detail ? `: ${safeInline(gap.detail)}` : ""})`,
       );
     }
   }
   for (const change of report.ruleChanges ?? []) {
     lines.push(
-      `- Rule change in \`${change.path}\` (${change.change}) assessed as **${change.assessment}**: ${safe(change.detail)}`,
+      `- Rule change in ${code(change.path)} (${change.change}) assessed as **${change.assessment}**: ${safeInline(change.detail)}`,
     );
   }
   for (const evidence of report.externalEvidence ?? []) {
     lines.push(
-      `- CI evidence (not run by the reviewer), ${safe(evidence.source)}: ${safe(evidence.summary)}`,
+      `- CI evidence (not run by the reviewer), ${safeInline(evidence.source)}: ${safeInline(evidence.summary)}`,
     );
   }
   for (const source of report.specification?.sources ?? []) {
@@ -235,10 +386,14 @@ function evidenceSection(report: ReviewReport, details: boolean): string[] {
       source.status === "inaccessible"
         ? `not readable: ${source.detail ?? "no reason recorded"}`
         : `read ${source.read ?? "unknown"}${source.assessment ? `, ${source.assessment.use}: ${source.assessment.detail}` : ""}`;
-    lines.push(`- Requirement source ${source.id} (${source.url}): ${safe(status)}`);
+    lines.push(
+      `- Requirement source ${source.id} (${safeInline(source.url)}): ${safeInline(status)}`,
+    );
   }
   for (const contradiction of report.contradictions ?? []) {
-    lines.push(`- Contradiction (${contradiction.resolution}): ${safe(contradiction.detail)}`);
+    lines.push(
+      `- Contradiction (${contradiction.resolution}): ${safeInline(contradiction.detail)}`,
+    );
   }
   return [...lines, "", "</details>"];
 }
@@ -280,10 +435,7 @@ export function renderReview(
       path: finding.location?.path ?? "",
       line: at.line,
       ...(at.startLine === undefined ? {} : { startLine: at.startLine }),
-      body: clip(
-        safe([label(finding), "", finding.detail, "", ...grounds(finding)].join("\n").trim()),
-        MAX_COMMENT,
-      ),
+      body: commentBody(finding),
     });
   }
   const full: Kept = { findings: placed.length, details: true };
@@ -293,7 +445,7 @@ export function renderReview(
       `<!-- ${context.marker} -->`,
       headline(report),
       `### Confidence ${report.confidence.score}/5`,
-      ...(report.summary ? [`<sub>${safe(report.summary)}</sub>`] : []),
+      ...(report.summary ? [`<sub>${safeInline(report.summary)}</sub>`] : []),
       "",
       ...(cut
         ? [
@@ -367,7 +519,8 @@ export function renderWalkthrough(
     "",
     ...(ci.length > 0
       ? ci.map(
-          (entry) => `- CI (not run by the agents), ${safe(entry.source)}: ${safe(entry.summary)}`,
+          (entry) =>
+            `- CI (not run by the agents), ${safeInline(entry.source)}: ${safeInline(entry.summary)}`,
         )
       : ["- No CI results were available for this head."]),
     ...(walkthrough.risks ? ["", "#### Risks and follow-up", "", safe(walkthrough.risks)] : []),
