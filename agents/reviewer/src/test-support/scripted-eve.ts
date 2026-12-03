@@ -14,6 +14,8 @@ export interface ScriptedTurn {
   reply?: string;
   outcome?: "completed" | "failed";
   error?: { code: string; message: string };
+  /** The turn never settles: its stream stays open, as a hung model's does. */
+  hang?: boolean;
 }
 
 export interface ScriptedMessage {
@@ -65,7 +67,13 @@ export async function startScriptedEve(
   const requests: string[] = [];
   const state = new Map<
     string,
-    { attempt?: string; facts: object[]; turns: number; running?: Promise<void> }
+    {
+      attempt?: string;
+      facts: object[];
+      turns: number;
+      running?: Promise<void>;
+      hanging?: boolean;
+    }
   >();
   let dropped = options.droppedStreams ?? 0;
   for (const id of options.existing ?? []) state.set(id, { facts: [], turns: 0 });
@@ -87,6 +95,10 @@ export async function startScriptedEve(
     const session = state.get(sessionId);
     if (!session) return;
     const turn = script(message);
+    if (turn.hang) {
+      session.hanging = true;
+      return;
+    }
     const facts: object[] = [{ type: "turn.started", data: { sequence: session.turns } }];
     let n = 0;
     for (const { name, input } of turn.calls ?? []) {
@@ -188,14 +200,14 @@ export async function startScriptedEve(
       return;
     }
     res.setHeader("content-type", "application/x-ndjson");
-    if (options.hang) {
+    await session.running;
+    if (options.hang || session.hanging) {
       // A turn still running: the stream stays open without settling.
       res.write(
         `${JSON.stringify({ facts: [{ type: "turn.started", data: { sequence: 0 } }] })}\n`,
       );
       return;
     }
-    await session.running;
     let facts = session.facts;
     if (dropped > 0) {
       dropped--;

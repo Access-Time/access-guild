@@ -10,7 +10,8 @@ export type Binding = ReviewReport["binding"];
  * recovery could not continue its recorded sessions. `deadline`: the execution budget ran out
  * during it. `auth`/`config`: the operator must act. `needs-input`: a person must decide.
  * `model-unavailable`: the model endpoint could not serve the model, so the task was released
- * for any reviewer; it does not count against the retries or start the budget.
+ * for any reviewer; it does not count against the retries or start the budget, and the time the
+ * task then waits released does not spend the budget.
  * `completed`: its report was accepted.
  */
 export type AttemptOutcome =
@@ -27,7 +28,10 @@ export type AttemptOutcome =
 
 export interface AttemptRun {
   attemptId: string;
-  /** 1 for the budget's first attempt; each later one is a retry. */
+  /**
+   * 1 for the budget's first attempt; each later one is a retry. An attempt released because the
+   * model endpoint could not serve the model is no retry, so the attempt after it has its number.
+   */
   attempt: number;
   startedAt: string;
   outcome: AttemptOutcome;
@@ -62,12 +66,18 @@ export function sameSnapshot(run: AttemptRun, binding: Omit<Binding, "attemptId"
  * nothing, since a claim that ended before failing or holding the task leaves it behind. The budget runs from the first one's
  * start, so a restarted or replacement process continues the same budget and retry count instead
  * of resetting them. An attempt released because the model endpoint could not serve the model
- * neither starts the budget nor counts as a retry. A person reopening or unblocking the task starts a new execution budget.
+ * neither starts the budget nor counts as a retry, and the time the task waits released because the
+ * model endpoint could not serve the model does not spend the budget. A person reopening or unblocking the task starts a new execution budget.
  */
 export interface AttemptHistory {
   /** Epoch milliseconds of the budget's first attempt, or null before any. */
   startedAt: number | null;
   attempts: AttemptRun[];
+  /**
+   * When the task was released because the model endpoint could not serve the model, in epoch
+   * milliseconds, until the next attempt started or resumed (`to`), or still waiting (`to` null).
+   */
+  released: { from: number; to: number | null }[];
   /**
    * Reports stored on the task within the budget that no completion accepted yet and recovery
    * has not already turned down, oldest first.
@@ -101,7 +111,7 @@ export interface StoredReport {
  * anything, fences included, and is never read as a record.
  */
 const RECORD =
-  /(?:^|\n)```(review-attempt|review-attempt-ended|review-attempt-resumed|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-settled|review-incomplete|review-blocked)\n((?:(?!```)[^\n]*\n)*?)```$/;
+  /(?:^|\n)```(review-attempt|review-attempt-ended|review-attempt-resumed|review-released|review-session|review-report-stored|review-report-confirmed|review-report-rejected|review-settled|review-incomplete|review-blocked)\n((?:(?!```)[^\n]*\n)*?)```$/;
 const PAGE = 200;
 /** At most this many feed pages are read looking for a reopen or unblock. */
 const FEED_PAGES = 100;
@@ -222,12 +232,23 @@ function foldHistory(replies: MessageView[]): Omit<AttemptHistory, "previousBudg
   const history: Omit<AttemptHistory, "previousBudget"> = {
     startedAt: null,
     attempts: [],
+    released: [],
     reports: [],
   };
   const budgetStarts = new Map<string, number>();
+  /** Ends a release still waiting: the task was worked again from `at`. */
+  const workedAgain = (at: number) => {
+    const open = history.released.at(-1);
+    if (open && open.to === null && Number.isFinite(at)) open.to = Math.max(at, open.from);
+  };
   for (const reply of replies) {
     for (const { kind, data } of blocks(reply.text)) {
-      if (kind === "review-report-stored") {
+      if (kind === "review-released") {
+        const releasedAt = Date.parse(text(data.releasedAt) ?? reply.createdAt);
+        if (!Number.isFinite(releasedAt)) continue;
+        workedAgain(releasedAt);
+        history.released.push({ from: releasedAt, to: null });
+      } else if (kind === "review-report-stored") {
         const attemptId = text(data.attemptId);
         const sha256 = text(data.sha256);
         const leaseUntil = text(data.leaseUntil);
@@ -257,13 +278,15 @@ function foldHistory(replies: MessageView[]): Omit<AttemptHistory, "previousBudg
         const startedAt = text(data.startedAt);
         if (!attemptId || !startedAt) continue;
         budgetStarts.set(attemptId, Date.parse(text(data.budgetStartedAt) ?? startedAt));
+        workedAgain(Date.parse(startedAt));
         const pullRequest = (data.pullRequest ?? {}) as Record<string, unknown>;
         const requestId = text(data.requestId);
         const headSha = text(pullRequest.headSha);
         const baseSha = text(pullRequest.baseSha);
         history.attempts.push({
           attemptId,
-          attempt: history.attempts.length + 1,
+          // Earlier attempts' ends precede this record, so a released one is known by now.
+          attempt: history.attempts.filter((run) => run.outcome !== "model-unavailable").length + 1,
           startedAt,
           outcome: "interrupted",
           cause: null,
@@ -278,6 +301,7 @@ function foldHistory(replies: MessageView[]): Omit<AttemptHistory, "previousBudg
           if (session && !run.sessions.includes(session)) run.sessions.push(session);
         } else if (kind === "review-attempt-resumed") {
           // Continued under a later claim: open again until an end is recorded.
+          workedAgain(Date.parse(text(data.resumedAt) ?? reply.createdAt));
           run.outcome = "interrupted";
           run.cause = null;
         } else if (kind === "review-attempt-ended") {
@@ -296,6 +320,23 @@ function foldHistory(replies: MessageView[]): Omit<AttemptHistory, "previousBudg
   const first = history.attempts.find((run) => run.outcome !== "model-unavailable");
   history.startedAt = first ? (budgetStarts.get(first.attemptId) ?? null) : null;
   return history;
+}
+
+/**
+ * How long the task waited released because the model endpoint could not serve the model, after
+ * the budget started at `budgetStartedAt` and until `now`. The deadline moves on by this much: the
+ * budget bounds working the task, not an outage of the model.
+ */
+export function releasedMs(
+  released: AttemptHistory["released"],
+  budgetStartedAt: number,
+  now: number,
+): number {
+  let total = 0;
+  for (const { from, to } of released) {
+    total += Math.max((to ?? now) - Math.max(from, budgetStartedAt), 0);
+  }
+  return total;
 }
 
 const fenced = (kind: string, data: unknown) =>
@@ -364,6 +405,7 @@ function withRecord(prose: string[], kind: string, data: Record<string, unknown>
 
 export interface Budget {
   budgetStartedAt: string;
+  /** The budget's start plus the review deadline and the time the task waited released. */
   deadlineAt: string;
   maxAttempts: number;
 }
@@ -419,6 +461,7 @@ export function resumeRecord(binding: Binding, run: AttemptRun, claim: ClaimedTa
     "review-attempt-resumed",
     {
       attemptId: binding.attemptId,
+      resumedAt: new Date().toISOString(),
       sessions: run.sessions,
       claimEpoch: claim.epoch,
       leaseUntil: claim.until,
@@ -496,6 +539,20 @@ export function rejectedReportRecord(stored: StoredReport, why: string): string 
       reason: why,
     }),
   ].join("\n");
+}
+
+/**
+ * The task went back to ready because the model endpoint could not serve the model. Written once
+ * the budget has started, so the time until the task is worked again does not spend it.
+ */
+export function releasedRecord(cause: string, releasedAt: string): string {
+  return withRecord(
+    [
+      `Review task released at ${releasedAt}: ${cause}. Any reviewer may take it; the execution budget does not run while it waits.`,
+    ],
+    "review-released",
+    { releasedAt, cause },
+  );
 }
 
 /** How an attempt ended, when it ends without an accepted report. */

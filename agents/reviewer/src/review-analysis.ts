@@ -140,7 +140,14 @@ export interface ReviewAnalysisOptions {
   fetchPage?: PublicPageFetch;
   /** Runs the explainer pass beside the review passes (default). Off, reports carry no walkthrough. */
   explain?: boolean;
+  /**
+   * How long a finished review waits for the explainer still running, before it cancels the
+   * explainer's session and goes on without a walkthrough. 60 seconds by default.
+   */
+  explainerGraceMs?: number;
 }
+
+const DEFAULT_EXPLAINER_GRACE_MS = 60_000;
 
 type Pass = "standards" | "spec" | "synthesis" | "explainer";
 
@@ -446,7 +453,21 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       sessionIds.push(done.sessionId);
       synthesisCalls = done.calls;
     }
-    const explained = await explainerPass;
+    // The review is whole now: the explainer gets a short grace, never the rest of the deadline.
+    let grace: NodeJS.Timeout | undefined;
+    const late = new Promise<"late">((resolve) => {
+      grace = setTimeout(
+        () => resolve("late"),
+        options.explainerGraceMs ?? DEFAULT_EXPLAINER_GRACE_MS,
+      );
+    });
+    const waited = await Promise.race([explainerPass, late]);
+    clearTimeout(grace);
+    if (waited === "late" && recorded.explainer) {
+      // Bounded (Eve's cancel call has its own 5 s limit), so it stops spending inference.
+      await sessions.cancel(recorded.explainer).catch(() => {});
+    }
+    const explained = waited === "late" ? null : waited;
     // Its session is the attempt's whether or not it finished, so the report can trace it.
     if (recorded.explainer) sessionIds.push(recorded.explainer);
     await recording;

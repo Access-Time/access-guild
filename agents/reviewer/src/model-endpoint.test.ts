@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateText } from "ai";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkModel, createEndpointModel } from "./model-endpoint.ts";
+import {
+  checkModel,
+  createEndpointModel,
+  ModelCheckRefused,
+  ModelUnavailable,
+} from "./model-endpoint.ts";
 
 interface Seen {
   authorization: string | undefined;
@@ -137,14 +142,105 @@ describe("model check before a review", () => {
     ]);
   });
 
-  it("fails with the endpoint's answer, never the key, when the model cannot be served", async () => {
+  it("sends no output-token limit, as review requests send none", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const url = await answering(200, "{}", bodies);
+    await checkModel({ baseURL: url, modelId: "m", keyFile: keyFile("client-key-1") });
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toHaveProperty("max_tokens");
+    expect(bodies[0]).not.toHaveProperty("max_completion_tokens");
+  });
+
+  it("refuses as configuration, naming the cause and never the endpoint's raw answer, when the endpoint does not serve the model", async () => {
     const endpoint = await startEndpoint("gpt-6.2-sol", "client-key-1");
-    const check = checkModel({
+    const error = await checkModel({
       baseURL: endpoint.url,
       modelId: "claude-opus-5-5",
       keyFile: keyFile("client-key-1"),
-    });
-    await expect(check).rejects.toThrow(/answered 404 for claude-opus-5-5: unknown model/);
-    await expect(check).rejects.not.toThrow(/client-key-1/);
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ModelCheckRefused);
+    expect(error).toMatchObject({ kind: "config", detail: "unknown model claude-opus-5-5" });
+    expect((error as Error).message).toMatch(/answered 404 for claude-opus-5-5/);
+    expect((error as Error).message).not.toMatch(/unknown model/);
+  });
+
+  it("refuses as auth when the endpoint rejects the client key, so the reviewer halts rather than retrying", async () => {
+    const endpoint = await startEndpoint("claude-opus-5-5", "client-key-1");
+    const error = await checkModel({
+      baseURL: endpoint.url,
+      modelId: "claude-opus-5-5",
+      keyFile: keyFile("an-old-key"),
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ModelCheckRefused);
+    expect(error).toMatchObject({ kind: "auth", fix: expect.stringMatching(/model-endpoint/) });
+    expect((error as Error).message).toMatch(/answered 401/);
+  });
+
+  it("refuses as configuration, without a request, when the client key cannot be read", async () => {
+    const endpoint = await startEndpoint("claude-opus-5-5", "client-key-1");
+    const error = await checkModel({
+      baseURL: endpoint.url,
+      modelId: "claude-opus-5-5",
+      keyFile: join(tmpdir(), "no-such-dir", "model-key"),
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ModelCheckRefused);
+    expect(error).toMatchObject({ kind: "config" });
+    expect((error as Error).message).toMatch(/Model endpoint key is unreadable \(ENOENT\)/);
+    expect(endpoint.seen).toEqual([]);
+  });
+
+  it.each([
+    [429, /rate or usage limit/],
+    [503, /cannot serve it now/],
+  ])(
+    "counts %i as unavailable, redacting the client key from the endpoint's answer",
+    async (status, said) => {
+      const url = await answering(
+        status,
+        JSON.stringify({
+          error: { message: "quota gone for key client-key-1 (Bearer client-key-1)" },
+        }),
+      );
+      const error = await checkModel({
+        baseURL: url,
+        modelId: "m",
+        keyFile: keyFile("client-key-1"),
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ModelUnavailable);
+      expect((error as Error).message).toMatch(said);
+      expect((error as Error).message).not.toMatch(/quota/);
+      expect((error as ModelUnavailable).detail).toMatch(/quota gone/);
+      expect(JSON.stringify(error)).not.toMatch(/client-key-1/);
+      expect((error as ModelUnavailable).detail).not.toMatch(/client-key-1/);
+    },
+  );
+
+  it("counts an endpoint it cannot reach as unavailable, naming only the connection's code", async () => {
+    const url = await answering(200, "{}");
+    await new Promise<void>((resolve) => server?.close(() => resolve()));
+    server = undefined;
+    const error = await checkModel({
+      baseURL: url,
+      modelId: "m",
+      keyFile: keyFile("client-key-1"),
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ModelUnavailable);
+    expect((error as Error).message).toBe("model endpoint unreachable (ECONNREFUSED)");
   });
 });
+
+/** An endpoint that answers every request with `status` and `body`, keeping the request bodies. */
+async function answering(
+  status: number,
+  body: string,
+  bodies: Record<string, unknown>[] = [],
+): Promise<string> {
+  server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    bodies.push(JSON.parse(raw) as Record<string, unknown>);
+    res.writeHead(status, { "content-type": "application/json" }).end(body);
+  });
+  await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+}

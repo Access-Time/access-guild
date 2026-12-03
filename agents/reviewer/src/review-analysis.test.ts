@@ -182,6 +182,7 @@ async function analyze(
     recorded?: string[];
     /** Runs the explainer pass too; off by default, so other tests count only review sessions. */
     explain?: boolean;
+    explainerGraceMs?: number;
   } = {},
 ): Promise<{ result: ReviewAnalysisResult; recorded: string[]; input: ReviewAnalysisInput }> {
   eve ??= await startScriptedEve(root, script, {
@@ -194,6 +195,9 @@ async function analyze(
     workspace: repositoryWorkspace(root),
     sourceFor: () => options.source ?? localSource(fixture),
     explain: options.explain ?? false,
+    ...(options.explainerGraceMs !== undefined
+      ? { explainerGraceMs: options.explainerGraceMs }
+      : {}),
   });
   const recorded: string[] = options.recorded ?? [];
   const input: ReviewAnalysisInput = {
@@ -781,5 +785,29 @@ describe("explainer pass", () => {
     expect(report.walkthrough).toBeUndefined();
     expect(report.verdict).toBe("FAIL");
     expect(report.findings).toEqual([{ axis: "standards", ...floatRefund }]);
+  });
+
+  it("delivers the finished review without a walkthrough when the explainer hangs, cancelling its session after a short grace", async () => {
+    repo = createFixtureRepository();
+    const started = Date.now();
+    const { result, input } = await analyze(
+      repo,
+      (message) =>
+        message.message.startsWith("Explainer pass")
+          ? { hang: true }
+          : { calls: thoroughReading(), result: failingResult },
+      // The attempt's own signal runs far longer: only the grace may end the wait.
+      { explain: true, explainerGraceMs: 200, signal: AbortSignal.timeout(60_000) },
+    );
+    const report = accepted(result, input);
+
+    expect(Date.now() - started).toBeLessThan(30_000);
+    expect(report.walkthrough).toBeUndefined();
+    expect(report.verdict).toBe("FAIL");
+    const explainer = eve?.messages.find((entry) => entry.message.startsWith("Explainer pass"));
+    expect(explainer).toBeDefined();
+    expect(eve?.requests).toContain(`POST /eve/v1/session/${explainer?.sessionId}/cancel`);
+    // Its session still belongs to the attempt, so the report traces it.
+    expect(report.sessions).toContain(explainer?.sessionId);
   });
 });

@@ -10,6 +10,7 @@ import {
 } from "@access-guild/contracts/review-report";
 import { type Board, BoardError, type ClaimedTask, type MessageView } from "@vercel/board";
 import { ZodError } from "zod";
+import { MODEL_KEY_FIX, ModelCheckRefused } from "./model-endpoint.ts";
 import {
   type AttemptRun,
   attemptEnd,
@@ -22,6 +23,8 @@ import {
   readAttemptHistory,
   reconciledRecord,
   rejectedReportRecord,
+  releasedMs,
+  releasedRecord,
   resumeRecord,
   type StoredReport,
   sameSnapshot,
@@ -88,7 +91,7 @@ export class ReviewAnalysisError extends Error {
     super(message);
     this.name = "ReviewAnalysisError";
     this.kind = kind;
-    this.fix = fix ?? (kind === "auth" ? "`pnpm factory login codex`" : "`pnpm factory bootstrap`");
+    this.fix = fix ?? (kind === "auth" ? MODEL_KEY_FIX : "`pnpm factory bootstrap`");
   }
 }
 
@@ -150,7 +153,10 @@ export interface ReviewWorkerOptions {
   releasedBackoffMs?: number;
   /** Renewal period; by default a third of the lease Board actually granted. */
   renewIntervalMs?: number;
-  /** A task's execution budget across all its attempts, from the first one's start. */
+  /**
+   * A task's execution budget across all its attempts, from the first one's start; time the task
+   * waited released because the model endpoint could not serve the model does not count.
+   */
   deadlineMs?: number;
   /** Fresh attempts after the first, within the same budget. */
   transientRetries?: number;
@@ -159,7 +165,9 @@ export interface ReviewWorkerOptions {
   /**
    * Sends the model one tiny request; throws when the model endpoint cannot serve the model. Run
    * after a claim, before the first attempt, and after a failed model call. When it fails, the
-   * task is released for any reviewer and no attempt counts. Without it, the worker never checks.
+   * task is released for any reviewer and no attempt counts. A {@link ModelCheckRefused} means no
+   * check can pass until the operator acts: the worker halts as for an `auth`/`config` failure.
+   * Without it, the worker never checks.
    */
   modelCheck?: (signal: AbortSignal) => Promise<void>;
   /**
@@ -325,26 +333,46 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
 
   /**
    * Checks the model can serve a review now: null when it can (or nothing checks it, or the check
-   * was stopped), else why not. A failure pauses claiming, longer after each failed check.
+   * was stopped), else why not. An unavailable model pauses claiming, longer after each failed
+   * check; a refused check is the operator's to fix and pauses nothing (the caller halts).
    */
-  async function modelReady(signal: AbortSignal): Promise<string | null> {
+  async function modelReady(
+    signal: AbortSignal,
+  ): Promise<null | { unavailable: string } | { refused: ModelCheckRefused }> {
     if (!options.modelCheck) return null;
     try {
       await options.modelCheck(signal);
     } catch (error) {
       if (signal.aborted) return null;
+      // The endpoint's own answer, redacted by the check, stays in this local log.
+      const detail =
+        error && typeof error === "object" && "detail" in error && error.detail
+          ? ` (endpoint said: ${String(error.detail).slice(0, 300)})`
+          : "";
+      if (error instanceof ModelCheckRefused) {
+        log(`model check refused (${error.kind}): ${error.message}${detail}`);
+        return { refused: error };
+      }
       const reason = errorText(error);
       modelDownUntil = Date.now() + modelPause;
       log(
-        `model check failed: ${reason}; claiming nothing for ${modelPause / 1000}s, then checking again`,
+        `model check failed: ${reason}${detail}; claiming nothing for ${modelPause / 1000}s, then checking again`,
       );
       modelPause = Math.min(modelPause * 2, modelPauseMs.max);
-      return reason;
+      return { unavailable: reason };
     }
     if (modelDownUntil > 0) log("model check passed; claiming work again");
     modelDownUntil = 0;
     modelPause = modelPauseMs.min;
     return null;
+  }
+
+  /** Stops claiming until the operator fixes `kind` and restarts the reviewer. */
+  function halt(kind: string, cause: string, fix: string) {
+    halted = `${kind} failure: ${cause}`;
+    log(
+      `halted: ${halted}. Fix it (${fix}) and restart the reviewer (\`pnpm factory up\`); queued tasks stay ready.`,
+    );
   }
 
   /** One task at a time: every consideration waits for the one before it. */
@@ -498,8 +526,12 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         `task ${taskId} new execution budget: the previous one ended with ${history.previousBudget.endedBy}`,
       );
     }
-    const budgetStartedAt = history.startedAt ?? Date.now();
-    const deadlineAt = budgetStartedAt + deadlineMs;
+    const claimedAt = Date.now();
+    const budgetStartedAt = history.startedAt ?? claimedAt;
+    // Time the task waited released because the model endpoint could not serve the model spends
+    // none of the budget: the deadline moves on by that much.
+    const deadlineAt =
+      budgetStartedAt + deadlineMs + releasedMs(history.released, budgetStartedAt, claimedAt);
     const budget: Budget = {
       budgetStartedAt: new Date(budgetStartedAt).toISOString(),
       deadlineAt: new Date(deadlineAt).toISOString(),
@@ -527,8 +559,23 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         return null;
       }
     };
-    /** Gives the task back to ready, for any reviewer whose model can serve it. */
+    /**
+     * Gives the task back to ready, for any reviewer whose model can serve it. Once the budget has
+     * started, a record says when, so the time until the task is worked again does not spend it.
+     */
     const release = async (reason: string): Promise<Consideration> => {
+      if (counted() > 0) {
+        try {
+          if (await stillOwner(claim, asOwner)) {
+            await board.reply(taskId, {
+              text: releasedRecord(reason, new Date().toISOString()),
+              noSync: true,
+            });
+          }
+        } catch (error) {
+          log(`task ${taskId} release not recorded: ${errorText(error)}`);
+        }
+      }
       await claim.release().catch(() => {});
       log(`task ${taskId} released, for any reviewer to take: ${reason}`);
       return { outcome: "released", reason };
@@ -598,9 +645,16 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         return { outcome: "completed", attemptId: stored.attemptId, reconciled: true };
       }
 
-      // No attempt starts on a model the endpoint cannot serve: the task goes back to ready.
-      const down = await modelReady(signal);
-      if (down) return release(`the model endpoint cannot serve the model: ${down}`);
+      // No attempt starts on a model the endpoint cannot serve: the task goes back to ready. A
+      // refused check is this reviewer's own setup, not the task's: released too, and the worker halts.
+      const check = await modelReady(signal);
+      if (check && "refused" in check) {
+        const { refused } = check;
+        const released = await release(`${refused.kind}: ${refused.message}`);
+        halt(refused.kind, refused.message, refused.fix);
+        return released;
+      }
+      if (check) return release(`the model endpoint cannot serve the model: ${check.unavailable}`);
 
       // An attempt cut short (crash, restart, lost lease) of this same snapshot, with recorded
       // sessions, is continued rather than started over. Anything else gets a fresh attempt.
@@ -631,7 +685,8 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         }
         const run: AttemptRun = resumed ?? {
           attemptId: `review-${taskId}-e${claim.epoch}-a${attempts.length + 1}`,
-          attempt: attempts.length + 1,
+          // A released attempt was no retry: its successor takes its number.
+          attempt: counted() + 1,
           startedAt: new Date().toISOString(),
           outcome: "interrupted",
           cause: null,
@@ -646,7 +701,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
         if (resumed) {
           await board.reply(taskId, { text: resumeRecord(binding, run, claim), noSync: true });
           log(
-            `task ${taskId} ${run.attemptId} resumed (attempt ${run.attempt} of ${maxAttempts}, sessions ${run.sessions.join(", ")})`,
+            `task ${taskId} ${run.attemptId} resumed (attempt ${run.attempt} of up to ${maxAttempts}, sessions ${run.sessions.join(", ")})`,
           );
         } else {
           attempts.push(run);
@@ -654,7 +709,9 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
             text: attemptRecord(binding, run, budget, claim, history.previousBudget),
             noSync: true,
           });
-          log(`task ${taskId} ${run.attemptId} started (attempt ${run.attempt} of ${maxAttempts})`);
+          log(
+            `task ${taskId} ${run.attemptId} started (attempt ${run.attempt} of up to ${maxAttempts})`,
+          );
         }
 
         let result: ReviewAnalysisResult | null = null;
@@ -692,25 +749,29 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
               run.cause = error.message.slice(0, 500);
               return block(claim, binding, run, attempts, asOwner, lost);
             }
-            if (error instanceof ReviewAnalysisError) {
-              run.outcome = error.kind;
-              run.cause = errorText(error);
-              const settled = await exhaust(error.kind, `${error.kind}: ${run.cause}`);
+            // A failed model call with a model that fails its check too: the endpoint, not this
+            // task. With a model that passes, the task's own request failed: a normal retry. A
+            // refused check (the client key, the model setting) is the operator's, as auth/config.
+            const check = error instanceof ModelCallFailed ? await modelReady(signal) : null;
+            const failure =
+              error instanceof ReviewAnalysisError
+                ? error
+                : check && "refused" in check
+                  ? check.refused
+                  : null;
+            if (failure) {
+              run.outcome = failure.kind;
+              run.cause = errorText(failure);
+              const settled = await exhaust(failure.kind, `${failure.kind}: ${run.cause}`);
               // A refused repository is this task's problem; anything else stops the reviewer.
-              if (settled.outcome === "failed" && error.kind !== "access-refused") {
-                halted = `${error.kind} failure: ${run.cause}`;
-                log(
-                  `halted: ${halted}. Fix it (${error.fix}) and restart the reviewer (\`pnpm factory up\`); queued tasks stay ready.`,
-                );
+              if (settled.outcome === "failed" && failure.kind !== "access-refused") {
+                halt(failure.kind, run.cause, failure.fix);
               }
               return settled;
             }
-            // A failed model call with a model that fails its check too: the endpoint, not this
-            // task. With a model that passes, the task's own request failed: a normal retry.
-            const down = error instanceof ModelCallFailed ? await modelReady(signal) : null;
-            if (down) {
+            if (check && "unavailable" in check) {
               run.outcome = "model-unavailable";
-              run.cause = `the model endpoint cannot serve the model: ${down}`;
+              run.cause = `the model endpoint cannot serve the model: ${check.unavailable}`;
             } else {
               run.outcome = "transient";
               run.cause = `review analysis could not finish: ${errorText(error)}`;
@@ -982,10 +1043,10 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     } catch (error) {
       if (stopping.signal.aborted) return null;
       if (error instanceof BoardError && error.status === 401) {
-        halted =
-          "config failure: Board gateway rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ";
-        log(
-          `halted: ${halted}. Fix it (run \`pnpm factory bridge-access\` and store that key as the bridge's REVIEWER_ACCESS_KEY) and restart the reviewer (\`pnpm factory up\`); queued tasks stay ready.`,
+        halt(
+          "config",
+          "Board gateway rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ",
+          "run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY",
         );
         return null;
       }
@@ -1015,7 +1076,12 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
       if (modelDownUntil > 0) {
         await pause(Math.max(0, modelDownUntil - Date.now()), stopping.signal);
         if (stopping.signal.aborted) break;
-        if (await modelReady(stopping.signal)) continue;
+        const check = await modelReady(stopping.signal);
+        if (check && "refused" in check) {
+          halt(check.refused.kind, check.refused.message, check.refused.fix);
+          break;
+        }
+        if (check) continue;
       }
       const outcome = await serially(claimNext);
       // A task released by the trust re-check stays ready and claim-and-wait answers it first

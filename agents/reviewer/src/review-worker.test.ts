@@ -6,6 +6,7 @@ import {
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelCheckRefused } from "./model-endpoint.ts";
 import { bridgeRepositorySource } from "./repository-access.ts";
 import type { RepositoryRemote } from "./repository-workspace.ts";
 import {
@@ -839,6 +840,110 @@ describe("a model the endpoint cannot serve", () => {
 
     const task = await settled(id, "failed");
     expect(task?.reason).toMatch(/MODEL_CALL_FAILED/);
+  });
+
+  it("does not spend the budget while the task waits released through a long outage: the review still runs", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    const { id } = await admitReviewTask(board.bridge);
+    let tries = 0;
+    let checks = 0;
+    const out = recordingAnalysis(board.bridge, async () => {
+      tries += 1;
+      if (tries === 1) throw new Error("transient");
+      throw new ModelCallFailed("Eve session wrun_2 failed (MODEL_CALL_FAILED)");
+    });
+    const first = start(out.analysis, {
+      findWork: false,
+      // Passes when claimed; the provider runs out during the second attempt.
+      modelCheck: async () => {
+        checks += 1;
+        if (checks > 1) unavailable();
+      },
+    });
+    expect((await first.consider(id)).outcome).toBe("released");
+    expect(await records(id, "review-released")).toHaveLength(1);
+
+    // An outage three times the 20-minute review deadline, while the task waits released.
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    const other = recordingAnalysis(board.bridge);
+    start(other.analysis, { board: board.reviewerProcess(), modelCheck: async () => {} });
+    const task = await settled(id, "completed");
+
+    expect(parseReviewResult(task?.result ?? "").attemptId).toMatch(/-a3$/);
+    expect(other.calls).toHaveLength(1);
+    const attempts = await records(id, "review-attempt");
+    // The released attempt was no retry: the attempt after it has its number.
+    expect(attempts.map((attempt) => attempt.attempt)).toEqual([1, 2, 2]);
+    const last = attempts[2] ?? {};
+    expect(last.budgetStartedAt).toBe(attempts[0]?.budgetStartedAt);
+    const budgetMs = Date.parse(String(last.deadlineAt)) - Date.parse(String(last.budgetStartedAt));
+    expect(budgetMs).toBeGreaterThan(80 * 60_000 - 5_000);
+  });
+
+  it("halts, releasing the task without an attempt, when the model check is refused before an attempt", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    const next = await admitReviewTask(board.bridge);
+    const lines: string[] = [];
+    const out = recordingAnalysis(board.bridge);
+    const worker = start(out.analysis, {
+      findWork: false,
+      log: (line) => lines.push(line),
+      modelCheck: async () => {
+        throw new ModelCheckRefused(
+          "auth",
+          "model endpoint answered 401 for m: it refused the reviewer's client key or the provider's login",
+          "`pnpm factory model-endpoint`",
+          "invalid api key",
+        );
+      },
+    });
+
+    expect(await worker.consider(id)).toMatchObject({ outcome: "released" });
+    expect((await taskOf(id))?.state).toBe("ready");
+    expect(await records(id, "review-attempt")).toHaveLength(0);
+    expect(out.calls).toHaveLength(0);
+    // Halted: no more claims, so queued tasks stay ready instead of being released one by one.
+    expect(await worker.consider(next.id)).toMatchObject({
+      outcome: "skipped",
+      reason: expect.stringMatching(/^worker halted: auth failure: model endpoint answered 401/),
+    });
+    expect((await taskOf(next.id))?.state).toBe("ready");
+    const log = lines.join("\n");
+    expect(log).toMatch(/halted: auth failure: .*Fix it \(`pnpm factory model-endpoint`\)/);
+    // The endpoint's own answer stays in the local log, never on Board.
+    expect(log).toMatch(/endpoint said: invalid api key/);
+    const thread = await board.bridge.thread(id);
+    expect(thread.replies.map((reply) => reply.text).join("\n")).not.toMatch(/invalid api key/);
+  });
+
+  it("fails the task and halts when a model call fails and the model check is refused: the operator's setup, not the endpoint", async () => {
+    const { id } = await admitReviewTask(board.bridge);
+    let checks = 0;
+    const out = recordingAnalysis(board.bridge, async () => {
+      throw new ModelCallFailed("Eve session wrun_1 failed (MODEL_CALL_FAILED)");
+    });
+    const worker = start(out.analysis, {
+      findWork: false,
+      modelCheck: async () => {
+        checks += 1;
+        if (checks > 1) {
+          throw new ModelCheckRefused(
+            "config",
+            "Model endpoint key is unreadable (ENOENT); run credential bootstrap.",
+            "`pnpm factory model-endpoint`",
+          );
+        }
+      },
+    });
+
+    expect(await worker.consider(id)).toMatchObject({
+      outcome: "failed",
+      reason: expect.stringMatching(/^config: Model endpoint key is unreadable/),
+    });
+    const [evidence] = await records(id, "review-incomplete");
+    expect(evidence).toMatchObject({ cause: "config", attempts: [{ outcome: "config" }] });
+    const next = await admitReviewTask(board.bridge);
+    expect((await worker.consider(next.id)).outcome).toBe("skipped");
   });
 
   it("claims nothing after a failed model check until a later check passes", async () => {
