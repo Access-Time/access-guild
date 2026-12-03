@@ -1,6 +1,6 @@
 # Access Guild factory
 
-A self-hosted AI development factory. Agents run in Docker on your machine. They take work from Board and call a model endpoint that runs outside this project. The GitHub bridge connects them to GitHub.
+A self-hosted AI development factory. Agents run in Docker on your machine. They take work from Board and call a model API. The GitHub bridge connects them to GitHub.
 
 ## Agents
 
@@ -20,7 +20,7 @@ flowchart LR
     subgraph Host["Your machine (Docker)"]
         A[Agents]
     end
-    ME[Model endpoint<br/>outside this project]
+    ME[Model API]
 
     GH -- signed webhook --> B
     B -- tasks --> BD
@@ -31,18 +31,18 @@ flowchart LR
     B -- publishes results --> GH
 ```
 
-| Part           | Runs on                        | Does                                                                   |
-| -------------- | ------------------------------ | ---------------------------------------------------------------------- |
-| GitHub bridge  | Vercel project (`apps/github`) | Turns GitHub events into tasks, gives agents access, publishes results |
-| Board          | Vercel team                    | Holds tasks, claims, results and publication records                   |
-| Agents         | Docker on your machine         | Claim tasks and do the work                                            |
-| Model endpoint | Outside this project           | Serves the model. Agents get only its URL and a client key             |
+| Part          | Runs on                        | Does                                                                   |
+| ------------- | ------------------------------ | ---------------------------------------------------------------------- |
+| GitHub bridge | Vercel project (`apps/github`) | Turns GitHub events into tasks, gives agents access, publishes results |
+| Board         | Vercel team                    | Holds tasks, claims, results and publication records                   |
+| Agents        | Docker on your machine         | Claim tasks and do the work                                            |
+| Model API     | Anywhere                       | Serves the model. Agents get only its URL and a client key             |
 
 The bridge holds the GitHub App key and the Board access. An agent holds only its access key for the bridge.
 
 ## Get started
 
-You need Docker with Compose v2, Node 24, pnpm 10, a Vercel Pro or Enterprise team with Board, a GitHub owner account and a running OpenAI-compatible model endpoint.
+You need Docker with Compose v2, Node 24, pnpm 10, a Vercel Pro or Enterprise team with Board, a GitHub owner account and an OpenAI-compatible model API.
 
 1. Install: `pnpm install`.
 2. Follow the [setup guide](docs/setup.md). It makes the GitHub App and the bridge's Vercel project.
