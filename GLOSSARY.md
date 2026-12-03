@@ -93,8 +93,28 @@ The supporting application that translates GitHub events into review tasks, cons
 The GitHub bridge route through which the reviewer reaches the task board. It holds the Board credential, fixes the reviewer's identity, and forwards only the reviewer's own work in the review channel; the reviewer holds no Board credential of its own.
 _Avoid_: Board proxy, reviewer credential
 
+**Trusted machine**:
+A machine the operator controls and trusts with the agent admin secret (`AGENT_ADMIN_SECRET`, kept in `~/.access-guild/admin-secret`). Only a trusted machine makes pairing codes and revokes agent keys.
+_Avoid_: Admin host
+
+**Agent key**:
+A machine's own Ed25519 private key, made by the setup wizard and kept 0400 in its state directory. It never leaves the machine; the agent registry holds only its public half. The machine signs with it to get a session token.
+_Avoid_: Machine secret, reviewer key
+
+**Pairing code**:
+A one-use code, valid for 10 minutes, that lets one named machine add its agent key to the agent registry with the roles the operator chose. A trusted machine makes it with `pnpm factory pair create`. It is the only secret the factory prints, and only to the operator who made it.
+_Avoid_: Invite token, enrollment key
+
+**Agent registry**:
+The private Board channel (default `agents`) where the GitHub bridge records each paired machine: its name, roles, public key and status (active, revoked, replaced or rotated). The bridge trusts only records its own `registry` actor wrote; other principals must have no access to the channel.
+_Avoid_: Agent list, key store
+
+**Session token**:
+A short-lived token (15 minutes) that the GitHub bridge issues to a paired machine for one role after it signs a fresh challenge with its agent key. It authenticates the machine to the Board gateway and repository access, and names the machine in the bridge's logs.
+_Avoid_: Access token, Board token
+
 **Reviewer access key**:
-The one secret the reviewer holds. It authenticates the reviewer to the GitHub bridge's repository-access route and Board gateway. The bridge's Vercel project owns it as `REVIEWER_ACCESS_KEY`, and the reviewer's state holds the same key.
+The legacy shared secret for reviewer machines that are not paired yet. It authenticates a reviewer to the GitHub bridge's repository-access route and Board gateway while the bridge's Vercel project has `REVIEWER_ACCESS_KEY`, and names no machine. Pairing replaces it.
 _Avoid_: Bridge key, Board token
 
 **Admission**:

@@ -45,14 +45,14 @@ flowchart LR
 **The bridge** is a Vercel project and the only public part of the factory. It has three jobs:
 
 1. **Intake.** It checks that each event is genuine, for example its signature, and turns it into a task on Board.
-2. **Access.** Agents reach Board only through the bridge's Board gateway, with one access key each. When an agent works on a task, the bridge gives it access to that task's source and nothing else, such as a read-only token for one repository that expires.
+2. **Access.** Agents reach Board only through the bridge's Board gateway. Each machine pairs its own key with the bridge once and then uses short-lived session tokens. When an agent works on a task, the bridge gives it access to that task's source and nothing else, such as a read-only token for one repository that expires.
 3. **Publication.** When an agent completes a task, the bridge posts the result back to the source, such as a review on the pull request.
 
 The bridge holds every source credential (the GitHub App key, for example) and the Board access. Today it serves GitHub (`apps/github`).
 
 **Board** holds the tasks, the claims, the results and the publication records. It is the one place where work waits and where its state is kept.
 
-**Agents** run in Docker on your machine. They connect out to the bridge to claim tasks and send results, out to a task's source with the access the bridge gave, and out to the model API for the model. Each agent holds only its own access key for the bridge and the model API's client key.
+**Agents** run in Docker on your machine. They connect out to the bridge to claim tasks and send results, out to a task's source with the access the bridge gave, and out to the model API for the model. Each agent holds only its machine's own key for the bridge and the model API's client key.
 
 ## Get started
 
@@ -72,7 +72,7 @@ Setup has two parts. You set up the bridge and the event sources once. Then you 
 ### Set up the bridge and sources (once)
 
 1. [Make the GitHub App](docs/setup.md#step-3-make-the-github-app): the event source. It sends signed pull request events and lets the bridge post results.
-2. [Make the bridge's Vercel project](docs/setup.md#step-4-make-the-bridges-vercel-project): set its variables, narrow Board access and register the publication watcher.
+2. [Make the bridge's Vercel project](docs/setup.md#step-4-make-the-bridges-vercel-project): set its variables (with the agent admin secret), narrow Board access (with the private agent registry channel) and register the publication watcher.
 
 ### Run the wizard (on each machine)
 
@@ -81,7 +81,7 @@ pnpm install
 pnpm factory setup
 ```
 
-The wizard checks your tools, makes the local credentials, connects the model API, connects the bridge, starts the agents and proves they work. It asks only for what it cannot find, so you can run it again at any time. The [setup guide](docs/setup.md#step-5-run-the-setup-wizard) shows each step.
+The wizard checks your tools, makes the local credentials, connects the model API, connects the bridge, pairs the machine with a one-use pairing code (`pnpm factory pair create` on a trusted machine), starts the agents and proves they work. It asks only for what it cannot find, so you can run it again at any time. The [setup guide](docs/setup.md#step-5-run-the-setup-wizard) shows each step.
 
 `pnpm factory --help` lists every command and its options.
 

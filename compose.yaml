@@ -1,5 +1,6 @@
 # Self-hosted factory runtime: the reviewer Eve agent.
-# Run `pnpm factory bootstrap` and `pnpm factory model-endpoint`, then start with `pnpm factory up`.
+# Run `pnpm factory setup` (it bootstraps, sets the model endpoint and pairs this machine with the
+# bridge), or start with `pnpm factory up` once it has.
 # The model endpoint runs outside this project; the reviewer gets only its URL and a client key.
 # Plain `docker compose up` skips the factory's env-override, secret-access and volume-ownership checks.
 # The GitHub bridge is deployed separately to Vercel and is intentionally absent here.
