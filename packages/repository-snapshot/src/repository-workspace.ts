@@ -1,9 +1,7 @@
 import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { ReviewRequest } from "@access-guild/contracts";
 import { GitAuthFailure, GitFailure, git } from "./git.ts";
-import type { CiEvidence, ReviewSnapshot } from "./review-snapshot.ts";
-import { snapshotStore } from "./review-tools.ts";
+import type { CiEvidence, RepositorySnapshot } from "./repository-snapshot.ts";
 
 /**
  * Where to fetch a repository from, with the short-lived credential for it. Held in memory only:
@@ -19,8 +17,8 @@ export interface RepositoryRemote {
 }
 
 /**
- * GitHub content of the review task's repository, read by trusted reviewer code with the same
- * capability as the snapshot: requirement sources and the PR's description. Each read throws
+ * GitHub content of the task's repository, read by trusted agent code with the same capability
+ * as the snapshot: requirement sources and the PR's description. Each read throws
  * `SourceUnavailable` with the reason when the content cannot be read (no permission, not found);
  * other errors are transient.
  */
@@ -39,7 +37,7 @@ export interface GitHubReader {
   file(path: string, ref: string): Promise<{ content: Buffer; sha: string }>;
 }
 
-/** Hands out remotes for one review task, and existing CI results with the same capability. */
+/** Hands out remotes for one task, and existing CI results with the same capability. */
 export interface RepositorySource {
   /** `refresh`: the previous credential was refused; get a new one. */
   remote(options: { refresh: boolean }): Promise<RepositoryRemote>;
@@ -48,7 +46,7 @@ export interface RepositorySource {
   github?: GitHubReader;
 }
 
-/** The pinned commits cannot be obtained: the review must not go on against anything else. */
+/** The pinned commits cannot be obtained: the work must not go on against anything else. */
 export class SnapshotUnavailable extends Error {
   constructor(message: string) {
     super(message);
@@ -57,7 +55,7 @@ export class SnapshotUnavailable extends Error {
 }
 
 /**
- * Access to this review task's repository was refused: the remote refused even a freshly issued
+ * Access to this task's repository was refused: the remote refused even a freshly issued
  * capability, or the bridge refused to grant one for this task (repository not enabled, App not
  * installed or lacking Contents read, task not bridge-admitted). Other tasks may still be served.
  */
@@ -68,22 +66,42 @@ export class RepositoryAccessRefused extends Error {
   }
 }
 
+/** The pull request a snapshot pins, as the review request names it. */
+export interface SnapshotRequest {
+  repository: { id: number; fullName: string };
+  pullRequest: {
+    number: number;
+    /** The ref the PR's head is fetched from through the base repository (`refs/pull/<n>/head`). */
+    checkoutRef: string;
+    base: { ref: string; sha: string };
+    head: { sha: string };
+  };
+}
+
+/**
+ * Where snapshot bindings are recorded, by attempt id. The agent owns the record format and the
+ * attempt ids; a missing or unreadable record loads as null.
+ */
+export interface SnapshotStore {
+  save(snapshot: RepositorySnapshot): Promise<void>;
+  load(attemptId: string | null | undefined): Promise<RepositorySnapshot | null>;
+}
+
 export interface PrepareInput {
   attemptId: string;
-  request: ReviewRequest;
+  request: SnapshotRequest;
   source: RepositorySource;
   signal: AbortSignal;
 }
 
 /**
- * Repository caches and per-attempt snapshots under `root` (a reviewer volume). A repository is
+ * Repository caches and per-attempt snapshots under `root` (an agent volume). A repository is
  * cloned (bare, never checked out) on first use and fetched into afterwards; each attempt gets a
  * snapshot bound to its exact base and head commits, verified to exist, pinned by refs and
- * recorded for the review tools. Attempts never share mutable state: a later fetch only adds
- * objects and refs, and every read names its commit by SHA.
+ * recorded in `store` for the agent's tools. Attempts never share mutable state: a later fetch
+ * only adds objects and refs, and every read names its commit by SHA.
  */
-export function repositoryWorkspace(root: string) {
-  const store = snapshotStore(root);
+export function repositoryWorkspace(root: string, store: SnapshotStore) {
   const queues = new Map<number, Promise<unknown>>();
 
   /** One preparation per repository at a time within the process. */
@@ -218,7 +236,7 @@ export function repositoryWorkspace(root: string) {
     /** The snapshot an attempt was bound to, if any. */
     load: (attemptId: string) => store.load(attemptId),
 
-    async prepare(input: PrepareInput): Promise<ReviewSnapshot> {
+    async prepare(input: PrepareInput): Promise<RepositorySnapshot> {
       const { attemptId, request } = input;
       const { pullRequest, repository } = request;
       const existing = await store.load(attemptId);
@@ -251,7 +269,7 @@ export function repositoryWorkspace(root: string) {
               .ci()
               .catch(() => ({ ci: null, unavailable: "CI results could not be read." }))
           : { ci: null, unavailable: "No CI source is configured." };
-        const snapshot: ReviewSnapshot = {
+        const snapshot: RepositorySnapshot = {
           attemptId,
           repository: { id: repository.id, fullName: repository.fullName },
           pullRequest: { number: pullRequest.number },
@@ -270,3 +288,5 @@ export function repositoryWorkspace(root: string) {
     },
   };
 }
+
+export type RepositoryWorkspace = ReturnType<typeof repositoryWorkspace>;

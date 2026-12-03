@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import type { RequirementReference, ReviewRequest } from "@access-guild/contracts";
+import type { RequirementReference } from "@access-guild/contracts";
 import type { RequirementSource } from "@access-guild/contracts/review-report";
-import { attemptRecords } from "./attempt-records.ts";
 import { type PublicPageFetch, SourceUnavailable } from "./public-page.ts";
 import type { GitHubReader } from "./repository-workspace.ts";
 
@@ -164,7 +163,8 @@ async function patiently<T>(
 }
 
 export interface RetrieveInput {
-  request: ReviewRequest;
+  /** The requirements the review request references, and its pull request for the description. */
+  request: { requirements: RequirementReference[]; pullRequest: { number: number } };
   /** GitHub content of the task's repository, through the repository access grant. */
   github?: GitHubReader;
   fetchPage: PublicPageFetch;
@@ -300,9 +300,4 @@ export async function retrieveRequirements(input: RetrieveInput): Promise<Retrie
     description = { status: "unavailable", detail: error.message.slice(0, 1000) };
   }
   return { sources, description };
-}
-
-/** An attempt's retrieved requirements, kept beside its snapshot so a resumed attempt reads the same versions. */
-export function requirementStore(root: string) {
-  return attemptRecords<RetrievedRequirements>(root, ".requirements.json");
 }

@@ -40,11 +40,11 @@ export interface GitResult {
 }
 
 /**
- * Configuration every reviewer git command runs with: no hooks, no credential helpers or prompts,
+ * Configuration every snapshot git command runs with: no hooks, no credential helpers or prompts,
  * no system or user configuration, no submodules, objects checked on fetch, no automatic garbage
  * collection (a snapshot's objects must outlive the refs that fetched them), and only the
- * transports the factory uses. Nothing here executes code from the reviewed repository: the
- * reviewer never checks files out, so filters, attributes and hooks in it never run.
+ * transports the factory uses. Nothing here executes code from the repository: the library never
+ * checks files out, so filters, attributes and hooks in it never run.
  */
 const HARDENED: Record<string, string> = {
   "core.hooksPath": "/dev/null",
@@ -62,7 +62,7 @@ const HARDENED: Record<string, string> = {
 
 /**
  * Environment variables that would make git print requests (and their headers) or read other
- * configuration, and the reviewer's Board connection (`BOARD_TOKEN` holds the reviewer access key).
+ * configuration, and the agent's Board connection (`BOARD_TOKEN` holds the agent's access key).
  */
 const STRIPPED = /^(GIT_|BOARD_|SSH_ASKPASS$|XDG_CONFIG_HOME$)/;
 

@@ -1,22 +1,86 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { REVIEW_REQUEST_SCHEMA, type ReviewRequest } from "@access-guild/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { changedFiles, fileDiff, type RepositorySnapshot } from "./repository-snapshot.ts";
 import {
   RepositoryAccessRefused,
   type RepositorySource,
   repositoryWorkspace,
+  type SnapshotStore,
   SnapshotUnavailable,
 } from "./repository-workspace.ts";
-import { reviewTools } from "./review-tools.ts";
-import {
-  createFixtureRepository,
-  type FixtureRepository,
-  fixtureGit,
-} from "./test-support/fixture-repository.ts";
 import { type GitHttpServer, startGitHttpServer } from "./test-support/git-http-server.ts";
+
+const fixtureGit = (dir: string, ...args: string[]) =>
+  execFileSync("git", args, {
+    cwd: dir,
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Fixture",
+      GIT_AUTHOR_EMAIL: "fixture@example.test",
+      GIT_COMMITTER_NAME: "Fixture",
+      GIT_COMMITTER_EMAIL: "fixture@example.test",
+    },
+  })
+    .toString()
+    .trim();
+
+interface FixtureRepository {
+  dir: string;
+  gitDir: string;
+  baseSha: string;
+  headSha: string;
+}
+
+/** A repository whose `feature` branch changes refunds from cents to dollars. */
+function createFixtureRepository(): FixtureRepository {
+  const dir = mkdtempSync(join(tmpdir(), "snapshot-fixture-"));
+  const write = (path: string, content: string) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  fixtureGit(dir, "init", "-q", "-b", "main");
+  write("src/payments.ts", "export const refund = (amountCents: number) => amountCents;\n");
+  fixtureGit(dir, "add", "-A");
+  fixtureGit(dir, "commit", "-q", "-m", "base");
+  const baseSha = fixtureGit(dir, "rev-parse", "HEAD");
+  fixtureGit(dir, "checkout", "-q", "-b", "feature");
+  write("src/payments.ts", "export const refund = (amount: number) => amount * 100;\n");
+  fixtureGit(dir, "commit", "-q", "-am", "pr");
+  const headSha = fixtureGit(dir, "rev-parse", "HEAD");
+  fixtureGit(dir, "checkout", "-q", "main");
+  return { dir, gitDir: join(dir, ".git"), baseSha, headSha };
+}
+
+/** Snapshot bindings as JSON files in the workspace, the way an agent records them. */
+function fileStore(root: string): SnapshotStore {
+  const file = (attemptId: string) => join(root, "attempts", `${attemptId}.json`);
+  return {
+    async save(snapshot) {
+      mkdirSync(join(root, "attempts"), { recursive: true });
+      writeFileSync(file(snapshot.attemptId), JSON.stringify(snapshot));
+    },
+    async load(attemptId) {
+      try {
+        return JSON.parse(readFileSync(file(attemptId ?? ""), "utf8")) as RepositorySnapshot;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
 
 const TOKEN = "ghs_fixturetoken0123456789abcdef";
 let repo: FixtureRepository;
@@ -86,8 +150,10 @@ function filesUnder(dir: string): string[] {
     .map((entry) => join(entry.parentPath, entry.name));
 }
 
+const workspace = () => repositoryWorkspace(root, fileStore(root));
+
 const prepare = (attemptId: string, req = request(), from = source()) =>
-  repositoryWorkspace(root).prepare({
+  workspace().prepare({
     attemptId,
     request: req,
     source: from,
@@ -105,12 +171,9 @@ describe("repository workspace for a review attempt", () => {
     });
     expect(snapshot.ci).toBeNull();
     expect(snapshot.ciUnavailable).toMatch(/checks/);
-    const { files } = (await reviewTools(root).list_changed_files(
-      {} as never,
-      "review-1-e1-a1",
-    )) as {
-      files: { path: string }[];
-    };
+    const bound = await workspace().load("review-1-e1-a1");
+    expect(bound).toEqual(snapshot);
+    const files = await changedFiles(snapshot);
     expect(files.map((file) => file.path)).toContain("src/payments.ts");
   });
 
@@ -140,14 +203,12 @@ describe("repository workspace for a review attempt", () => {
     expect(second.gitDir).toBe(first.gitDir);
     expect(statSync(second.gitDir).ino).toBe(cache.ino);
     expect(second.headSha).toBe(next);
-    const earlier = (await reviewTools(root).read_diff(
-      { path: "src/payments.ts" } as never,
-      "review-1-e1-a1",
-    )) as {
-      content: string;
-    };
-    expect(earlier.content).toContain("amount * 100");
-    expect((await repositoryWorkspace(root).load("review-1-e1-a1"))?.headSha).toBe(repo.headSha);
+    const earlier = await workspace().load("review-1-e1-a1");
+    expect(earlier?.headSha).toBe(repo.headSha);
+    if (!earlier) throw new Error("the earlier attempt lost its snapshot");
+    expect((await fileDiff(earlier, { path: "src/payments.ts" })).content).toContain(
+      "amount * 100",
+    );
   });
 
   it("still reviews the pinned head after the PR was force-pushed, fetching it by SHA", async () => {
@@ -163,7 +224,7 @@ describe("repository workspace for a review attempt", () => {
     await expect(prepare("review-1-e1-a1", request(missing))).rejects.toBeInstanceOf(
       SnapshotUnavailable,
     );
-    expect(await repositoryWorkspace(root).load("review-1-e1-a1")).toBeNull();
+    expect(await workspace().load("review-1-e1-a1")).toBeNull();
   });
 
   it("asks for a fresh capability once when the remote refuses an expired one", async () => {

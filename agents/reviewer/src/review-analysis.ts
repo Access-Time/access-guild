@@ -15,6 +15,29 @@ import {
   type ReviewWalkthrough,
   reviewReport,
 } from "@access-guild/contracts/review-report";
+import {
+  type ChangedFile,
+  changedFiles,
+  lineCount,
+  type ProjectRule,
+  projectRules,
+  type RepositorySnapshot,
+} from "@access-guild/repository-snapshot";
+import {
+  type PublicPageFetch,
+  publicPageFetcher,
+} from "@access-guild/repository-snapshot/public-page";
+import { RepositoryAccessUnconfigured } from "@access-guild/repository-snapshot/repository-access";
+import {
+  type RetrievedRequirements,
+  retrieveRequirements,
+} from "@access-guild/repository-snapshot/requirement-sources";
+import {
+  RepositoryAccessRefused,
+  type RepositorySource,
+  type RepositoryWorkspace,
+  SnapshotUnavailable,
+} from "@access-guild/repository-snapshot/workspace";
 import { z } from "zod";
 import { attemptRecords } from "./attempt-records.ts";
 import {
@@ -25,27 +48,7 @@ import {
   explainerModelReport,
   walkthroughOf,
 } from "./explainer.ts";
-import { type PublicPageFetch, publicPageFetcher } from "./public-page.ts";
-import { RepositoryAccessUnconfigured } from "./repository-access.ts";
-import {
-  RepositoryAccessRefused,
-  type RepositorySource,
-  type repositoryWorkspace,
-  SnapshotUnavailable,
-} from "./repository-workspace.ts";
-import {
-  type RetrievedRequirements,
-  requirementStore,
-  retrieveRequirements,
-} from "./requirement-sources.ts";
-import {
-  type ChangedFile,
-  changedFiles,
-  lineCount,
-  type ProjectRule,
-  projectRules,
-  type ReviewSnapshot,
-} from "./review-snapshot.ts";
+import { requirementStore } from "./review-repository.ts";
 import {
   labelled,
   SYNTHESIS_OUTPUT_SCHEMA,
@@ -133,7 +136,7 @@ const STANDARD_LIMIT = /^(static inspection|no specification|ci (evidence|result
 
 export interface ReviewAnalysisOptions {
   sessions: EveSessions;
-  workspace: ReturnType<typeof repositoryWorkspace>;
+  workspace: RepositoryWorkspace;
   /** Repository access for one attempt: the bridge's scoped capability in production. */
   sourceFor(input: ReviewAnalysisInput): RepositorySource;
   /** The bounded public page fetch for linked requirement pages. */
@@ -183,7 +186,7 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
   return async (input) => {
     const { request, attemptId, signal, recordSession, resume } = input;
     const source = options.sourceFor(input);
-    let snapshot: ReviewSnapshot;
+    let snapshot: RepositorySnapshot;
     try {
       snapshot = await workspace.prepare({ attemptId, request, source, signal });
     } catch (error) {
@@ -711,7 +714,7 @@ function inspectionOf(
 }
 
 async function locationIssues(
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   findings: {
     title: string;
     location?:
@@ -758,7 +761,7 @@ function ruleChangeIssues(model: ModelReport, rules: ProjectRule[]): string[] {
 
 interface AssembleInput {
   request: ReviewRequest;
-  snapshot: ReviewSnapshot;
+  snapshot: RepositorySnapshot;
   requirements: RetrievedRequirements;
   standards: { model: ModelReport; inspection: ReviewInspection };
   spec: { model: SpecModelReport; calls: EveCall[] } | null;
@@ -930,7 +933,7 @@ const describeRule = (rule: ProjectRule) =>
 /** The attempt's opening message: the snapshot, what changed and what governs it. Trusted data only. */
 function reviewBrief(
   request: ReviewRequest,
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   attemptId: string,
   changed: ChangedFile[],
   rules: ProjectRule[],

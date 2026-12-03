@@ -1,10 +1,10 @@
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAX_CHUNK, type RepositorySnapshot } from "@access-guild/repository-snapshot";
 import { beforeAll, describe, expect, it } from "vitest";
-import { requirementStore } from "./requirement-sources.ts";
-import { MAX_CHUNK, type ReviewSnapshot } from "./review-snapshot.ts";
-import { REVIEW_TOOL_NAMES, reviewTools, snapshotStore } from "./review-tools.ts";
+import { requirementStore, snapshotStore } from "./review-repository.ts";
+import { REVIEW_TOOL_NAMES, reviewTools } from "./review-tools.ts";
 import {
   createFixtureRepository,
   type FixtureRepository,
@@ -19,7 +19,7 @@ let tools: ReturnType<typeof reviewTools>;
 beforeAll(async () => {
   repo = createFixtureRepository();
   root = mkdtempSync(join(tmpdir(), "review-workspace-"));
-  const snapshot: ReviewSnapshot = {
+  const snapshot: RepositorySnapshot = {
     attemptId: ATTEMPT,
     repository: { id: 1001, fullName: "acme/web" },
     pullRequest: { number: 12 },

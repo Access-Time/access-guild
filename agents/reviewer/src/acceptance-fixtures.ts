@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ReviewRequest } from "@access-guild/contracts";
+import { SourceUnavailable } from "@access-guild/repository-snapshot/public-page";
+import type { GitHubReader, RepositorySource } from "@access-guild/repository-snapshot/workspace";
 import { z } from "zod";
-import { SourceUnavailable } from "./public-page.ts";
-import type { GitHubReader, RepositorySource } from "./repository-workspace.ts";
 
 /**
  * The bridge's request ids: a PR head's automatic review, or its retry after a failed review.

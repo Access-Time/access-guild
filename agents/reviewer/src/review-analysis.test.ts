@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { eveSessions } from "@access-guild/agent-runtime/eve-session";
 import type { ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { RepositoryAccessUnconfigured } from "./repository-access.ts";
+import { RepositoryAccessUnconfigured } from "@access-guild/repository-snapshot/repository-access";
 import {
   RepositoryAccessRefused,
   type RepositorySource,
-  repositoryWorkspace,
-} from "./repository-workspace.ts";
+} from "@access-guild/repository-snapshot/workspace";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { reviewAnalysis } from "./review-analysis.ts";
+import { repositoryWorkspace } from "./review-repository.ts";
 import {
   AttemptStopped,
   ReviewAnalysisError,

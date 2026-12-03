@@ -1,8 +1,5 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SourceUnavailable } from "./public-page.ts";
 import { bridgeRepositorySource, RepositoryAccessUnconfigured } from "./repository-access.ts";
@@ -12,7 +9,6 @@ const KEY = "reviewer-access-key-for-tests-0123456789abcdef";
 const HEAD = "a".repeat(40);
 let server: Server;
 let url: string;
-let keyFile: string;
 let answers: { status: number; body: unknown }[];
 let routes: Record<string, { status: number; body: unknown }>;
 let seen: { path: string; authorization: string; body: string }[];
@@ -62,8 +58,6 @@ beforeEach(async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  keyFile = join(mkdtempSync(join(tmpdir(), "bridge-key-")), "bridge-key");
-  writeFileSync(keyFile, `${KEY}\n`);
 });
 
 afterEach(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -82,7 +76,7 @@ const grant = (token: string, permissions: Record<string, string> = { contents: 
 const source = (overrides: Partial<Parameters<typeof bridgeRepositorySource>[0]> = {}) =>
   bridgeRepositorySource({
     bridgeUrl: `${url}/api/github/repository-access`,
-    keyFile,
+    accessKey: () => KEY,
     taskId: "812",
     repository: { id: 1001, fullName: "acme/web" },
     headSha: HEAD,
@@ -146,8 +140,17 @@ describe("repository access from the bridge", () => {
       RepositoryAccessUnconfigured,
     );
     await expect(
-      source({ keyFile: join(tmpdir(), "absent-bridge-key") }).remote({ refresh: false }),
-    ).rejects.toBeInstanceOf(RepositoryAccessUnconfigured);
+      source({
+        accessKey: () => {
+          throw new Error("Reviewer access key is missing.");
+        },
+      }).remote({ refresh: false }),
+    ).rejects.toThrow(
+      expect.objectContaining({
+        name: "RepositoryAccessUnconfigured",
+        message: expect.stringMatching(/Reviewer access key is missing\. .*bridge-access/),
+      }),
+    );
   });
 
   it("reports the bridge refusing this task's repository as refused access, with its reason", async () => {

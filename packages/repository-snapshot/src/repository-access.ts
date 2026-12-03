@@ -1,12 +1,11 @@
-import { readCredential } from "@access-guild/agent-runtime/credentials";
 import { z } from "zod";
 import { SourceUnavailable } from "./public-page.ts";
+import type { CiEvidence } from "./repository-snapshot.ts";
 import {
   type GitHubReader,
   RepositoryAccessRefused,
   type RepositorySource,
 } from "./repository-workspace.ts";
-import type { CiEvidence } from "./review-snapshot.ts";
 
 /**
  * Repository access is not set up for this reviewer: the bridge URL or the reviewer access key is
@@ -45,8 +44,11 @@ const combinedStatus = z.object({
 export interface BridgeSourceOptions {
   /** The bridge's `POST /api/github/repository-access` URL (`GITHUB_BRIDGE_URL`). */
   bridgeUrl: string;
-  /** The mounted reviewer access key, read at each request. */
-  keyFile: string;
+  /**
+   * Reads the reviewer access key at each request (a mounted secret, never kept). Throws with a
+   * message naming the unusable credential, without echoing it, when it is missing or malformed.
+   */
+  accessKey: () => string;
   /** The review task the reviewer holds; the bridge derives the repository from it. */
   taskId: string;
   repository: { id: number; fullName: string };
@@ -115,7 +117,7 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
     }
     let key: string;
     try {
-      key = readCredential(options.keyFile, "Reviewer access key");
+      key = options.accessKey();
     } catch (error) {
       throw new RepositoryAccessUnconfigured(
         `${(error as Error).message} Set it with \`pnpm factory bridge-access\`.`,

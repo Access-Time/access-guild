@@ -5,9 +5,8 @@ import { acceptanceFixtures, acceptanceFixturesEnabled } from "./acceptance-fixt
 import { boardSettings, reviewerBoard } from "./board-access.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { endpointModelConfig } from "./model-endpoint.ts";
-import { bridgeRepositorySource } from "./repository-access.ts";
-import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
+import { bridgeRepositorySource, repositoryWorkspace } from "./review-repository.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
 import {
   type ReviewAnalysis,
