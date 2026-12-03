@@ -5,6 +5,7 @@ import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { delivery, pullRequestEvent, sign, WEBHOOK_SECRET } from "./test-support/deliveries.ts";
 import {
+  APP_SLUG,
   type GitHubDouble,
   type PullRequestFixture,
   startGitHubDouble,
@@ -333,6 +334,90 @@ describe("following the latest PR snapshot", () => {
       result: "verdict PASS for the old head",
     });
     expect(completed?.labels?.["superseded-by"]).toBe(NEXT);
+  });
+
+  describe("the App's approvals of older heads", () => {
+    const approve = (login: string, commitId: string) =>
+      github.addReview("acme/web", OPENED.number, {
+        user: { login, type: login.endsWith("[bot]") ? "Bot" : "User" },
+        body: "approved",
+        event: "APPROVE",
+        state: "APPROVED",
+        commitId,
+        comments: [],
+      });
+    const reviewStates = () =>
+      github.reviews("acme/web", OPENED.number).map((review) => [review.commitId, review.state]);
+
+    beforeEach(() => {
+      github.install(77, [OPENED.repositoryId], { metadata: "read", pull_requests: "write" });
+    });
+
+    it("dismisses the App's approval of an older head once a push supersedes it", async () => {
+      const handler = bridge();
+      await handler(delivery(pullRequestEvent(OPENED)));
+      approve(`${APP_SLUG}[bot]`, HEAD);
+      approve("alice", HEAD);
+      pushHead(NEXT);
+
+      const response = await handler(
+        delivery(pullRequestEvent({ ...OPENED, headSha: NEXT }, { action: "synchronize" })),
+      );
+
+      expect(response.status).toBe(202);
+      const [app, person] = github.reviews("acme/web", OPENED.number);
+      expect(await response.json()).toMatchObject({
+        outcome: "admitted",
+        approvalsDismissed: [app?.id],
+      });
+      expect(app?.state).toBe("DISMISSED");
+      expect(app?.dismissal).toContain(`The PR moved to \`${NEXT.slice(0, 7)}\``);
+      expect(person?.state).toBe("APPROVED");
+    });
+
+    it("keeps the App's approval of the current head, and asks for no write access to keep it", async () => {
+      const handler = bridge();
+      await handler(delivery(pullRequestEvent(OPENED)));
+      approve(`${APP_SLUG}[bot]`, HEAD);
+      await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+      pushHead(NEXT);
+      approve(`${APP_SLUG}[bot]`, NEXT);
+
+      await handler(
+        delivery(pullRequestEvent({ ...OPENED, headSha: NEXT }, { action: "synchronize" })),
+      );
+
+      expect(reviewStates()).toEqual([
+        [HEAD, "DISMISSED"],
+        [NEXT, "APPROVED"],
+      ]);
+      const writeTokens = github.calls.filter(
+        (call) =>
+          call.path.endsWith("/access_tokens") &&
+          JSON.stringify(call.body).includes('"pull_requests":"write"'),
+      );
+      expect(writeTokens).toHaveLength(1);
+    });
+
+    it("still admits the new head when GitHub refuses the dismissal", async () => {
+      const handler = bridge();
+      await handler(delivery(pullRequestEvent(OPENED)));
+      approve(`${APP_SLUG}[bot]`, HEAD);
+      github.dismissalFault = 403;
+      pushHead(NEXT);
+
+      const response = await handler(
+        delivery(pullRequestEvent({ ...OPENED, headSha: NEXT }, { action: "synchronize" })),
+      );
+
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        outcome: "admitted",
+        approvalDismissal: expect.stringContaining("failed"),
+      });
+      expect(reviewStates()).toEqual([[HEAD, "APPROVED"]]);
+      expect((await taskFor(NEXT))?.task?.state).toBe("ready");
+    });
   });
 
   it("does not let a late delivery for an older head revive or replace current work", async () => {
