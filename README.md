@@ -1,6 +1,6 @@
 # Access Guild factory
 
-A self-hosted AI development factory. Agents run in Docker on your machine. They take work from Board and call a model API. The GitHub bridge connects them to GitHub.
+A self-hosted AI development factory. AI agents run on your own machine and work on your GitHub repositories. An event on GitHub becomes a task, an agent picks it up, and the result goes back to GitHub.
 
 ## Agents
 
