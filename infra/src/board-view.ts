@@ -5,13 +5,18 @@
 
 /**
  * Board CLI 0.54.0 reads a `tasks` channel argument that is close to one of its own
- * subcommands (`review` ~ `renew`) as a mistyped subcommand. So `tasks` lists every open
- * task as JSON (`TASK_LIMIT`, Board's maximum) and the review channel is selected here.
+ * subcommands (`review` ~ `renew`) as a mistyped subcommand when it lists no task there. So
+ * `tasks` lists every open task as JSON, a page of `TASK_PAGE_SIZE` (Board's maximum) at a time,
+ * and the review channel is selected here.
  */
-const TASK_LIMIT = "500";
+export const TASK_PAGE_SIZE = 500;
+/** Pages `openTasks` reads at most: past this many open tasks, the list says it is cut short. */
+export const TASK_PAGE_MAX = 20;
+/** Room for the largest page of task JSON the Board CLI prints (the default is 1 MiB). */
+export const BOARD_OUTPUT_MAX_BYTES = 64 * 1024 * 1024;
 
 const VIEWS = {
-  tasks: () => ["tasks", "--json", "--limit", TASK_LIMIT],
+  tasks: () => ["tasks", "--json", "--limit", String(TASK_PAGE_SIZE)],
   read: (channel: string) => ["read", channel],
   tail: (channel: string) => ["tail", channel],
   whoami: () => ["whoami"],
@@ -29,7 +34,7 @@ export interface BoardViewCommand {
   view: BoardView;
   /** Arguments for the Board CLI. */
   args: string[];
-  /** Whether the CLI's output is the task JSON that `selectTasks` narrows to the channel. */
+  /** Whether the CLI's output is task JSON pages that `openTasks` reads for `selectTasks`. */
   selectsTasks: boolean;
 }
 
@@ -56,7 +61,7 @@ export function boardViewCommand(options: {
   };
 }
 
-interface TaskSummary {
+export interface TaskSummary {
   message: {
     id: string;
     channel: string;
@@ -66,18 +71,46 @@ interface TaskSummary {
   };
 }
 
+export interface OpenTasks {
+  tasks: TaskSummary[];
+  /** False when `TASK_PAGE_MAX` full pages were read: Board may have more. */
+  complete: boolean;
+}
+
 /**
- * The tasks of one channel from `board tasks --json` output: the JSON itself with `json`,
- * else one line per task (id, state, lease end while claimed, title, labels).
+ * Every open task on the board, read page by page from `board tasks --json` output. `page` runs
+ * the CLI after the cursor it is given (none for the first page). A page shorter than
+ * `TASK_PAGE_SIZE` is the last; Board's cursor is the last task listed.
  */
-export function selectTasks(output: string, channel: string, json = false): string {
-  const tasks = (JSON.parse(output) as { tasks: TaskSummary[] }).tasks.filter(
-    (summary) => summary.message.channel === channel,
-  );
-  if (json) return JSON.stringify({ tasks }, null, 2);
-  if (tasks.length === 0) return `no open tasks in ${channel}`;
-  return tasks
-    .map(({ message }) => {
+export function openTasks(page: (after: string | undefined) => string): OpenTasks {
+  const tasks: TaskSummary[] = [];
+  let after: string | undefined;
+  for (let read = 0; read < TASK_PAGE_MAX; read++) {
+    const listed = JSON.parse(page(after)) as { tasks: TaskSummary[]; cursor?: string | null };
+    tasks.push(...listed.tasks);
+    if (listed.tasks.length < TASK_PAGE_SIZE || !listed.cursor) return { tasks, complete: true };
+    after = listed.cursor;
+  }
+  return { tasks, complete: false };
+}
+
+/**
+ * The open tasks of one channel: the JSON with `json`, else one line per task (id, state, lease
+ * end while claimed, title, labels). A list cut short says so and never claims the channel has no open task.
+ */
+export function selectTasks(open: OpenTasks, channel: string, json = false): string {
+  const tasks = open.tasks.filter((summary) => summary.message.channel === channel);
+  if (json) return JSON.stringify({ tasks, complete: open.complete }, null, 2);
+  const cutShort = open.complete
+    ? []
+    : [`(cut short: read the first ${open.tasks.length} open tasks on the board; more may exist)`];
+  if (tasks.length === 0) {
+    return open.complete
+      ? `no open tasks in ${channel}`
+      : `no open tasks in ${channel} among the first ${open.tasks.length} on the board; more may exist`;
+  }
+  return [
+    ...tasks.map(({ message }) => {
       const until = message.task?.claim?.until;
       const labels = Object.entries(message.labels ?? {})
         .filter(([key]) => !key.startsWith("board."))
@@ -90,8 +123,9 @@ export function selectTasks(output: string, channel: string, json = false): stri
         message.text.split("\n")[0] ?? "",
         labels,
       ].join("  ");
-    })
-    .join("\n");
+    }),
+    ...cutShort,
+  ].join("\n");
 }
 
 /**

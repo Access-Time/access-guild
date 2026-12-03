@@ -6,7 +6,13 @@ import { parseArgs } from "node:util";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
 import { acceptanceFixturesProblem, boardAcceptance, dockerReviewer } from "./board-acceptance.ts";
-import { boardViewCommand, canReadChannel, selectTasks } from "./board-view.ts";
+import {
+  BOARD_OUTPUT_MAX_BYTES,
+  boardViewCommand,
+  canReadChannel,
+  openTasks,
+  selectTasks,
+} from "./board-view.ts";
 import { bridgeAcceptance, reconcileOnDemand } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
@@ -665,6 +671,7 @@ async function main(argv: string[]): Promise<number> {
           cwd: bridgeDir,
           encoding: "utf8",
           stdio: ["inherit", stdout, "inherit"],
+          maxBuffer: BOARD_OUTPUT_MAX_BYTES,
         });
         if (run.error) throw run.error;
         return run;
@@ -684,11 +691,19 @@ async function main(argv: string[]): Promise<number> {
           return 1;
         }
       }
-      const run = boardCli(view.args, view.selectsTasks ? "pipe" : "inherit");
-      if (run.status === 0 && view.selectsTasks) {
-        console.log(selectTasks(run.stdout, channel, values.json));
-      }
-      return run.status ?? 1;
+      if (!view.selectsTasks) return boardCli(view.args, "inherit").status ?? 1;
+      let failed: number | undefined;
+      const open = openTasks((after) => {
+        const page = boardCli([...view.args, ...(after ? ["--after", after] : [])], "pipe");
+        if (page.status !== 0) {
+          failed = page.status ?? 1;
+          return JSON.stringify({ tasks: [] });
+        }
+        return page.stdout;
+      });
+      if (failed !== undefined) return failed;
+      console.log(selectTasks(open, channel, values.json));
+      return 0;
     }
     case "bridge-reconcile": {
       if (!values.url || !values["cron-secret-file"]) {
