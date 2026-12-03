@@ -4,9 +4,8 @@ import { boardSettings, reviewerBoard } from "./board-access.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { type EveSessions, eveSessions } from "./eve-session.ts";
 import { checkModel, endpointModelConfig } from "./model-endpoint.ts";
-import { bridgeRepositorySource } from "./repository-access.ts";
-import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
+import { bridgeRepositorySource, repositoryWorkspace } from "./review-repository.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
 import {
   type ReviewAnalysis,

@@ -1,18 +1,16 @@
 import { mkdir, readFile as readText, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { attemptRecords } from "./attempt-records.ts";
-import { requirementStore } from "./requirement-sources.ts";
 import {
   changedFiles,
   fileDiff,
   listDirectory,
   MAX_CHUNK,
   projectRules,
-  type ReviewSnapshot,
   readFile,
   type Side,
   search,
-} from "./review-snapshot.ts";
+} from "@access-guild/repository-snapshot";
+import { requirementStore, snapshotStore } from "./review-repository.ts";
 
 /** Where review workspaces live in the reviewer container: repository caches and attempt snapshots. */
 export const DEFAULT_WORKSPACE_DIR = "/var/lib/reviewer/repos";
@@ -45,15 +43,6 @@ export interface InspectionRecord {
   from: number;
   to: number;
   total: number;
-}
-
-/** Snapshot bindings by attempt, written by trusted code before the attempt's session starts. */
-export function snapshotStore(root: string) {
-  const records = attemptRecords<ReviewSnapshot>(root, ".json");
-  return {
-    save: (snapshot: ReviewSnapshot) => records.save(snapshot.attemptId, snapshot),
-    load: (attemptId: string | null | undefined) => records.load(attemptId),
-  };
 }
 
 type Handler = (input: never, attemptId: string | null) => Promise<unknown>;

@@ -1,7 +1,7 @@
 import type { ReviewRequest } from "@access-guild/contracts";
 import { type ReviewWalkthrough, reviewWalkthrough } from "@access-guild/contracts/review-report";
+import type { RepositorySnapshot } from "@access-guild/repository-snapshot";
 import { z } from "zod";
-import type { ReviewSnapshot } from "./review-snapshot.ts";
 
 /**
  * What the explainer pass returns: a walkthrough of the change for the people who review it. The
@@ -39,7 +39,7 @@ export function walkthroughOf(model: ExplainerModelReport): ReviewWalkthrough {
 /** The explainer's opening message: the snapshot and what changed. Trusted data only. */
 export function explainerBrief(
   request: ReviewRequest,
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   attemptId: string,
   changed: { path: string }[],
 ): string {

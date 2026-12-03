@@ -1,6 +1,6 @@
 import { git } from "./git.ts";
 
-/** Existing CI results for the head commit, read by trusted code; the reviewer ran none of it. */
+/** Existing CI results for the head commit, read by trusted code; the agent ran none of it. */
 export interface CiEvidence {
   source: string;
   summary: string;
@@ -8,12 +8,13 @@ export interface CiEvidence {
 }
 
 /**
- * One review attempt's pinned snapshot: commits by SHA in the repository cache. Every read goes
+ * One attempt's pinned repository snapshot: commits by SHA in the repository cache. Every read goes
  * through git's object store at these commits, so nothing is checked out or executed, a later
  * fetch cannot change what the attempt sees, and a symlink is read as its target's name, never
  * followed.
  */
-export interface ReviewSnapshot {
+export interface RepositorySnapshot {
+  /** The attempt the snapshot is bound to: its key in the snapshot store. */
   attemptId: string;
   repository: { id: number; fullName: string };
   pullRequest: { number: number };
@@ -74,7 +75,7 @@ export function snapshotPath(value: string, { allowRoot = false } = {}): string 
   return path;
 }
 
-const commitOf = (snapshot: ReviewSnapshot, side: Side) =>
+const commitOf = (snapshot: RepositorySnapshot, side: Side) =>
   side === "head" ? snapshot.headSha : snapshot.baseSha;
 
 export interface ChangedFile {
@@ -103,7 +104,7 @@ const STATUS: Record<string, ChangedFile["status"]> = {
 };
 
 /** The PR's changed files, from the merge base to the head, with sizes and readability. */
-export async function changedFiles(snapshot: ReviewSnapshot): Promise<ChangedFile[]> {
+export async function changedFiles(snapshot: RepositorySnapshot): Promise<ChangedFile[]> {
   const range = [snapshot.mergeBase, snapshot.headSha];
   const [names, numbers] = await Promise.all([
     git(["diff", "--no-ext-diff", "--name-status", "-z", "-M", ...range], {
@@ -155,7 +156,7 @@ export async function changedFiles(snapshot: ReviewSnapshot): Promise<ChangedFil
 }
 
 async function readability(
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   path: string,
   status: ChangedFile["status"],
   binary: boolean,
@@ -195,7 +196,7 @@ export interface ContentRead {
 
 /** One file's diff from the merge base to the head, paged by character offset. */
 export async function fileDiff(
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   input: { path: string; offset?: number },
 ): Promise<ContentRead & { endsAt: number }> {
   const path = snapshotPath(input.path);
@@ -241,7 +242,7 @@ interface TreeEntry {
   path: string;
 }
 
-async function entryOf(snapshot: ReviewSnapshot, side: Side, path: string): Promise<TreeEntry> {
+async function entryOf(snapshot: RepositorySnapshot, side: Side, path: string): Promise<TreeEntry> {
   const { stdout } = await git(["ls-tree", "-z", commitOf(snapshot, side), "--", path], {
     gitDir: snapshot.gitDir,
   });
@@ -271,7 +272,7 @@ export interface FileRead {
  * a submodule with its commit; neither is followed.
  */
 export async function readFile(
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   input: { path: string; side?: Side; startLine?: number; endLine?: number },
 ): Promise<FileRead> {
   const path = snapshotPath(input.path);
@@ -358,7 +359,7 @@ export async function readFile(
 
 /** Lines of a file version, for checking finding locations; null when it does not exist. */
 export async function lineCount(
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   side: Side,
   path: string,
 ): Promise<number | null> {
@@ -375,7 +376,7 @@ export async function lineCount(
 
 /** One directory's entries at the head or base commit. */
 export async function listDirectory(
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   input: { path?: string; side?: Side },
 ): Promise<{
   path: string;
@@ -423,7 +424,7 @@ export async function listDirectory(
 
 /** Searches text files at the head or base commit for a literal string or regular expression. */
 export async function search(
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   input: { pattern: string; side?: Side; path?: string; regex?: boolean },
 ): Promise<{
   pattern: string;
@@ -499,7 +500,7 @@ const MAX_RULES = 300;
 const ADR_STATUS =
   /^\s*(?:[-*]\s*)?\**status\**\s*[:|]?\s*\**\s*(accepted|proposed|superseded|deprecated|rejected|draft)/im;
 
-async function treePaths(snapshot: ReviewSnapshot, commit: string): Promise<string[]> {
+async function treePaths(snapshot: RepositorySnapshot, commit: string): Promise<string[]> {
   const { stdout } = await git(["ls-tree", "-r", "-z", "--name-only", commit], {
     gitDir: snapshot.gitDir,
     maxBytes: 32 * 1024 * 1024,
@@ -518,7 +519,7 @@ const directoryOf = (path: string) =>
  * required when it sits at the root or in a directory containing changed files.
  */
 export async function projectRules(
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   changed: ChangedFile[],
 ): Promise<ProjectRule[]> {
   const [basePaths, headPaths] = await Promise.all([

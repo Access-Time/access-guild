@@ -8,6 +8,10 @@
 !agents/reviewer/src/**
 !packages/contracts/package.json
 !packages/contracts/src/**
+!packages/repository-snapshot/package.json
+!packages/repository-snapshot/src/**
 agents/reviewer/src/**/*.test.ts
 agents/reviewer/src/test-support/**
 packages/contracts/src/**/*.test.ts
+packages/repository-snapshot/src/**/*.test.ts
+packages/repository-snapshot/src/test-support/**

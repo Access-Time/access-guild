@@ -5,10 +5,10 @@ import {
   parseReviewResult,
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
+import type { RepositoryRemote } from "@access-guild/repository-snapshot/workspace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelCheckRefused } from "./model-endpoint.ts";
-import { bridgeRepositorySource } from "./repository-access.ts";
-import type { RepositoryRemote } from "./repository-workspace.ts";
+import { bridgeRepositorySource } from "./review-repository.ts";
 import {
   ModelCallFailed,
   type ReviewAnalysis,

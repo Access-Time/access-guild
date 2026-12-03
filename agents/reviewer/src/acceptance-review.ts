@@ -15,8 +15,8 @@ import {
 } from "./acceptance-fixtures.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { eveSessions } from "./eve-session.ts";
-import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
+import { repositoryWorkspace } from "./review-repository.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
 
 /**

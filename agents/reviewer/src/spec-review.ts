@@ -1,9 +1,12 @@
 import type { ReviewRequest } from "@access-guild/contracts";
 import type { RequirementSource, ReviewFinding } from "@access-guild/contracts/review-report";
+import type { ChangedFile, RepositorySnapshot } from "@access-guild/repository-snapshot";
+import type {
+  RetrievedRequirements,
+  RetrievedSource,
+} from "@access-guild/repository-snapshot/requirement-sources";
 import { z } from "zod";
 import type { EveCall } from "./eve-session.ts";
-import type { RetrievedRequirements, RetrievedSource } from "./requirement-sources.ts";
-import type { ChangedFile, ReviewSnapshot } from "./review-snapshot.ts";
 import type { InspectionRecord } from "./review-tools.ts";
 
 const location = z
@@ -250,7 +253,7 @@ const describeFile = (file: ChangedFile) =>
 /** The Spec pass's opening message: the same snapshot, its changed files and the requirement sources. */
 export function specBrief(
   request: ReviewRequest,
-  snapshot: ReviewSnapshot,
+  snapshot: RepositorySnapshot,
   attemptId: string,
   changed: ChangedFile[],
   requirements: RetrievedRequirements,

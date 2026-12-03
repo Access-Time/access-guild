@@ -10,8 +10,12 @@ _Avoid_: Chat history
 Requirements identified in GitHub or referenced by a link in a PR, against which its changes are reviewed when accessible. A specification is optional; without accessible requirements, review coverage is general rather than spec-based.
 _Avoid_: Inferred intent
 
+**Repository snapshot**:
+The exact base and head commits of a PR that one attempt reads, verified and pinned by SHA in an agent's bare repository cache and bound to that attempt (`@access-guild/repository-snapshot`). Reads go through git's object store at those commits: nothing is checked out or executed, symlinks are never followed, and a later fetch or another attempt cannot change it. An unobtainable head is never replaced by another commit.
+_Avoid_: Checkout, working copy
+
 **Review snapshot**:
-The exact base and head commits one review attempt reads, verified and pinned in the reviewer's repository cache and bound to that attempt. Review tools read only it; a later fetch or another attempt cannot change it, and an unobtainable head is never replaced by another commit.
+The repository snapshot a review attempt reads. Review tools read only it.
 _Avoid_: Checkout, working copy
 
 **Repository access grant**:

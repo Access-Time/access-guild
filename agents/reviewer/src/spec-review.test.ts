@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RequirementReference, ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
+import { type PublicPage, SourceUnavailable } from "@access-guild/repository-snapshot/public-page";
+import type { GitHubReader, RepositorySource } from "@access-guild/repository-snapshot/workspace";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eveSessions } from "./eve-session.ts";
-import { type PublicPage, SourceUnavailable } from "./public-page.ts";
-import type { GitHubReader, RepositorySource } from "./repository-workspace.ts";
-import { repositoryWorkspace } from "./repository-workspace.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
+import { repositoryWorkspace } from "./review-repository.ts";
 import type { ReviewAnalysisInput, ReviewAnalysisResult } from "./review-worker.ts";
 import {
   createFixtureRepository,

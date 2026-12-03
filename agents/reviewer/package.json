@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@access-guild/contracts": "workspace:*",
+    "@access-guild/repository-snapshot": "workspace:*",
     "@ai-sdk/openai-compatible": "3.0.94",
     "@vercel/board": "0.54.0",
     "ai": "7.0.172",
