@@ -22,9 +22,7 @@ describe("board-setup", () => {
       );
 
       expect(status).toBe(1);
-      expect(output).toMatch(
-        /no longer takes a Board credential.*Board gateway.*reviewer access key/s,
-      );
+      expect(output).toMatch(/no longer takes a Board credential.*Board gateway.*paired machine/s);
     },
   );
 
@@ -39,5 +37,44 @@ describe("board-setup", () => {
 
     expect(status).toBe(1);
     expect(output).toMatch(/--team.*gateway/s);
+  });
+});
+
+describe("pair and agents", () => {
+  const url = ["--url", "https://bridge.example.test"];
+
+  it.each([
+    [["pair"], /pair takes create or rotate/],
+    [["pair", "create", "--agents", "reviewer", ...url], /needs a machine name/],
+    [["pair", "create", "--name", "Big Box", "--agents", "reviewer", ...url], /not a machine name/],
+    [["pair", "create", "--name", "box", ...url], /needs --agents/],
+    [
+      ["pair", "create", "--name", "box", "--agents", "reviewer,writer", ...url],
+      /Unknown agent role "writer"/,
+    ],
+    [["agents", "revoke", ...url], /needs a machine name/],
+    [["agents", "list", ...url], /agents takes no argument or revoke/],
+  ])("refuses %j before it reads any secret", (args, message) => {
+    const { status, output } = factory(...args);
+
+    expect(status).not.toBe(0);
+    expect(output).toMatch(message);
+  });
+
+  it("refuses an admin secret file that is not there, naming the file", () => {
+    const { status, output } = factory(
+      "pair",
+      "create",
+      "--name",
+      "box",
+      "--agents",
+      "reviewer",
+      "--admin-secret-file",
+      "/nonexistent/admin-secret",
+      ...url,
+    );
+
+    expect(status).toBe(1);
+    expect(output).toContain("No admin secret file at /nonexistent/admin-secret");
   });
 });

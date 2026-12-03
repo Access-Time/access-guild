@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
+import { agentSession } from "@access-guild/agent-runtime/agent-session";
+import { AGENT_ROLES, type AgentRole, agentName } from "@access-guild/contracts/agent-pairing";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
 import { acceptanceFixturesProblem, boardAcceptance, dockerReviewer } from "./board-acceptance.ts";
@@ -23,12 +26,23 @@ import {
   runningReviewerModel,
   runningReviewerSetting,
 } from "./docker.ts";
+import type { ReviewerBearer } from "./board-gateway-client.ts";
 import { EveClient } from "./eve-client.ts";
 import { journeyAcceptance } from "./journey-acceptance.ts";
+import {
+  agentsTable,
+  createPairingCode,
+  DEFAULT_ADMIN_SECRET_FILE,
+  listAgents,
+  readAdminSecret,
+  revokeAgent,
+  rotateMachineKey,
+} from "./pairing.ts";
 import { publicationAcceptance } from "./publication-acceptance.ts";
 import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptance.ts";
 import { type SetupPrompt, setup } from "./setup.ts";
 import {
+  AGENT_KEY_FILE,
   BRIDGE_KEY_FILE,
   bootstrapState,
   type ComposeSettings,
@@ -38,23 +52,31 @@ import {
   configureBridgeAccess,
   configureModelEndpoint,
   currentHost,
+  hasLegacyKey,
+  isPaired,
   loadComposeSettings,
   MODEL_KEY_FILE,
   readComposeSettings,
   SECRET_FILES,
+  storeAgentKey,
 } from "./state.ts";
 import { verify } from "./verify.ts";
 
 const USAGE = `Usage: pnpm factory <command> [options]
 
   setup [--endpoint-url URL] [--key-file PATH] [--bridge-url URL] [--project-id ID]
+        [--name MACHINE] [--pairing-code CODE | --admin-secret-file PATH] [--legacy-key]
         [--verify | --no-verify]
                  Guided setup of this checkout, from nothing to a running reviewer: checks
                  Node and Docker, bootstraps credentials, checks and sets the model endpoint,
-                 points the reviewer at the bridge, proves the deployed bridge accepts the
-                 reviewer access key, starts the reviewer and offers \`verify\`. Needs the GitHub
-                 App and the bridge's Vercel project (docs/setup.md). Skips what is done and
-                 asks only what it cannot find; safe to run again. Never prints a secret.
+                 points the reviewer at the bridge, pairs this machine with the bridge (a new
+                 agent key, kept in the state directory, and a pairing code from \`pair create\`;
+                 with your admin secret file here, setup makes the code itself), proves the
+                 bridge's Board gateway accepts it, starts the reviewer and offers \`verify\`.
+                 Type the pairing code at the prompt rather than as a flag, so it stays out of
+                 shell history. --legacy-key uses the legacy reviewer access key instead. Needs
+                 the GitHub App and the bridge's Vercel project (docs/setup.md). Skips what is
+                 done and asks only what it cannot find; safe to run again. Never prints a secret.
   bootstrap [--model ID] [--port N] [--state-dir DIR]
                  Provision local credentials and Compose settings (idempotent).
   model-endpoint --url URL --key-file PATH
@@ -64,7 +86,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  endpoint on the same machine (http://host.docker.internal:<port>/...).
                  The key is never printed.
   up             Build and start the reviewer, wait until ready. Needs
-                 \`pnpm factory model-endpoint\` and \`pnpm factory bridge-access\` first.
+                 \`pnpm factory setup\` (or \`model-endpoint\` and a paired machine) first.
   status         Show service state and reviewer health.
   down           Stop services. Never removes volumes or credentials.
   verify [--restart] [--provider-failure] [--review [--review-set all|general|spec]]
@@ -96,12 +118,12 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  of a PR opened while the App's webhook was inactive: the five-minute schedule
                  registered on the deployment admitted it, unauthenticated runs are refused, and
                  an on-demand run duplicates nothing. --repository-access claims the task as
-                 the reviewer through the bridge's Board gateway with the reviewer's key (from
-                 the state directory) and checks, while it is claimed, that the bridge grants
-                 that key a read-only token scoped to the task's repository that reads the
+                 the reviewer through the bridge's Board gateway with this machine's credential
+                 (a session for its paired agent key, else the legacy key) and checks, while it
+                 is claimed, that the bridge grants it a read-only token scoped to the task's repository that reads the
                  pinned head, cannot write or see --disallowed-repo, and is refused after release.
                  Uses your Vercel login for Board; never prints the webhook or cron secret,
-                 the reviewer access key or a granted token.
+                 the reviewer's credential or a granted token.
   board [tasks|read|tail|whoami] [--channel NAME] [--team SLUG] [--json]
                  Read-only Board views of the review channel, for debugging, with your Vercel
                  login: open tasks (default), the latest threads with their labels, live events
@@ -114,15 +136,33 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  Points the reviewer's Board worker at the review channel and the bridge
                  producer actor it trusts (<PRINCIPAL>+github-bridge, PRINCIPAL being the
                  bridge's production principal). Non-secret settings only: the reviewer
-                 reaches Board through the bridge's Board gateway with its reviewer access
-                 key, so an old reviewer Board token in the state directory is deleted.
+                 reaches Board through the bridge's Board gateway as a paired machine, so an
+                 old reviewer Board token in the state directory is deleted.
                  Run \`pnpm factory up\` afterwards.
-  bridge-access --url https://<bridge production domain> [--rotate]
-                 Points the reviewer at the deployed bridge: its repository-access route and
-                 its Board gateway (/api/board-gateway), both from this one URL. Generates the
-                 reviewer access key in the state directory once (--rotate replaces it).
-                 The key is never printed: store the same file as the bridge project's
-                 sensitive REVIEWER_ACCESS_KEY (docs/setup.md), then \`pnpm factory up\`.
+  bridge-access --url https://<bridge production domain> [--legacy-key [--rotate]]
+                 Points the reviewer at the deployed bridge: its repository-access route, its
+                 Board gateway (/api/board-gateway) and agent pairing (/api/agents), all from
+                 this one URL. --legacy-key also generates the legacy reviewer access key in
+                 the state directory once (--rotate replaces it); it is never printed: store the
+                 same file as the bridge project's sensitive REVIEWER_ACCESS_KEY (docs/setup.md).
+                 A machine that is paired needs no legacy key.
+  pair create --name MACHINE --agents reviewer[,…] [--admin-secret-file PATH] [--url URL]
+                 On a trusted machine: makes a one-use pairing code for MACHINE, valid for 10
+                 minutes, with your copy of the bridge's AGENT_ADMIN_SECRET (default
+                 ~/.access-guild/admin-secret, mode 600). Prints only the code; type it into
+                 \`pnpm factory setup --name MACHINE\` on that machine. The bridge URL is --url,
+                 else the one in .env.
+  pair rotate [--url URL]
+                 Replaces this machine's agent key: the current key signs the new public key,
+                 the bridge ends the old key and records the new one. Restart the reviewer
+                 afterwards (\`pnpm factory down && pnpm factory up\`).
+  agents [--json] [--admin-secret-file PATH] [--url URL]
+                 Lists the bridge's agent registry: each machine's name, roles, key
+                 fingerprint, status, pairing time and last session. Uses the admin secret file
+                 when there is one, else this machine's own session.
+  agents revoke MACHINE [--admin-secret-file PATH] [--url URL]
+                 Ends every active key of MACHINE in the registry, with the admin secret. Its
+                 session tokens stop working when they expire, within 15 minutes.
   board-verify --team SLUG [--board-name NAME] --repo OWNER/NAME
                [--idle SECONDS] [--wait SECONDS] [--evidence DIR]
   board-verify --fixture-repository DIR
@@ -130,7 +170,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  bridge. The run stops the reviewer and asks you to open the acceptance PR
                  between board-verify's fixture branches (--fixture-repository writes them for
                  you to push once). The trusted task is the one the bridge admits for that PR.
-                 The run holds it through the gateway with the reviewer access key, stages the
+                 The run holds it through the gateway with the reviewer's credential, stages the
                  fixture, and starts the reviewer again. Checks zero idle inference, work by
                  other principals and held work left alone, the completed task and its accepted
                  report from real analysis of the staged fixture, and the Board gateway's
@@ -312,6 +352,64 @@ function linkedProjectId(): string | undefined {
   }
 }
 
+/** The bridge's origin: `--url`, else the one `.env` points the reviewer at. */
+function bridgeOrigin(url: string | undefined): string {
+  const configured = url ?? readComposeSettings(ENV_FILE).GITHUB_BRIDGE_URL;
+  if (!configured) {
+    throw new Error(
+      "No bridge URL: pass --url https://<bridge production domain>, or run `pnpm factory setup`.",
+    );
+  }
+  try {
+    return new URL(configured).origin;
+  } catch {
+    throw new Error(`Invalid bridge URL "${configured}".`);
+  }
+}
+
+/**
+ * The reviewer's bearer for acceptance runs, as the reviewer itself would present it: a session
+ * token for this machine's paired agent key (renewed when needed), else the legacy reviewer access
+ * key. Read here, never printed.
+ */
+function reviewerBearer(bridgeUrl: string): ReviewerBearer {
+  const current = settings();
+  if (isPaired(current)) {
+    const session = agentSession({
+      bridgeUrl,
+      keyFile: join(current.FACTORY_STATE_DIR, AGENT_KEY_FILE),
+      role: "reviewer",
+    });
+    return () => session.token();
+  }
+  if (hasLegacyKey(current)) {
+    return secretFile(join(current.FACTORY_STATE_DIR, BRIDGE_KEY_FILE), "reviewer access key");
+  }
+  throw new Error("This machine is not paired with the bridge; run `pnpm factory setup` first.");
+}
+
+/** The machine's roles from `--agents reviewer[,…]`. */
+function agentRolesOf(value: string | undefined): AgentRole[] {
+  if (!value) throw new Error(`pair create needs --agents (${AGENT_ROLES.join(", ")}).`);
+  const roles = [...new Set(value.split(",").map((role) => role.trim()))];
+  for (const role of roles) {
+    if (!(AGENT_ROLES as readonly string[]).includes(role)) {
+      throw new Error(`Unknown agent role "${role}"; roles are ${AGENT_ROLES.join(", ")}.`);
+    }
+  }
+  return roles as AgentRole[];
+}
+
+function machineName(value: string | undefined, command: string): string {
+  if (!value) throw new Error(`${command} needs a machine name; see \`pnpm factory --help\`.`);
+  if (!agentName.safeParse(value).success) {
+    throw new Error(
+      `"${value}" is not a machine name: use 1 to 40 lowercase letters, digits and inner hyphens.`,
+    );
+  }
+  return value;
+}
+
 /** Questions on the terminal. Without one, a question names its flag and \`confirm\` answers no. */
 function terminalPrompt(): SetupPrompt {
   const interactive = process.stdin.isTTY === true;
@@ -389,6 +487,11 @@ async function main(argv: string[]): Promise<number> {
       "spec-pr": { type: "string" },
       "incomplete-pr": { type: "string" },
       "intake-wait": { type: "string" },
+      name: { type: "string" },
+      agents: { type: "string" },
+      "admin-secret-file": { type: "string" },
+      "pairing-code": { type: "string" },
+      "legacy-key": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -406,6 +509,10 @@ async function main(argv: string[]): Promise<number> {
           ...(values["key-file"] ? { keyFile: values["key-file"] } : {}),
           ...(values["bridge-url"] ? { bridgeUrl: values["bridge-url"] } : {}),
           ...(values["project-id"] ? { projectId: values["project-id"] } : {}),
+          ...(values.name ? { name: values.name } : {}),
+          ...(values["pairing-code"] ? { pairingCode: values["pairing-code"] } : {}),
+          ...(values["admin-secret-file"] ? { adminSecretFile: values["admin-secret-file"] } : {}),
+          ...(values["legacy-key"] ? { legacyKey: true } : {}),
           ...(values.verify === undefined ? {} : { verify: values.verify }),
         },
         {
@@ -416,6 +523,8 @@ async function main(argv: string[]): Promise<number> {
           dockerProblem,
           linkedProjectId,
           fetch,
+          hostname,
+          adminSecretFile: DEFAULT_ADMIN_SECRET_FILE,
           checkHost: (current) => {
             checkReviewerSecretAccess(current, currentHost());
             checkReviewerVolumeOwnership(ctx, current.REVIEWER_UID, current.REVIEWER_GID);
@@ -563,11 +672,8 @@ async function main(argv: string[]): Promise<number> {
                 repositoryAccess: {
                   url: new URL("/api/github/repository-access", need("url")).toString(),
                   gatewayUrl: new URL("/api/board-gateway", need("url")).toString(),
-                  // The reviewer's own key, as the reviewer sends it; read here, never printed.
-                  key: secretFile(
-                    join(settings().FACTORY_STATE_DIR, BRIDGE_KEY_FILE),
-                    "reviewer access key (run `pnpm factory bridge-access`)",
-                  ),
+                  // The reviewer's own credential, as the reviewer sends it; never printed.
+                  key: reviewerBearer(need("url")),
                 },
               }
             : {}),
@@ -655,7 +761,7 @@ async function main(argv: string[]): Promise<number> {
     case "board-setup": {
       if (values["token-file"] || values["vercel-login"]) {
         throw new Error(
-          "board-setup no longer takes a Board credential (--token-file, --vercel-login): the reviewer reaches Board through the bridge's Board gateway with its reviewer access key (`pnpm factory bridge-access`).",
+          "board-setup no longer takes a Board credential (--token-file, --vercel-login): the reviewer reaches Board through the bridge's Board gateway as a paired machine (`pnpm factory setup`).",
         );
       }
       if (values.team || values["board-name"]) {
@@ -687,22 +793,32 @@ async function main(argv: string[]): Promise<number> {
         envFile: ENV_FILE,
         url: values.url,
         rotate: values.rotate,
+        legacyKey: values["legacy-key"],
       });
       const keyPath = join(current.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
       console.log(`Reviewer repository access: ${url}`);
       console.log(
         `Reviewer Board gateway: ${gatewayUrl}; the reviewer writes on Board as ${reviewerActor ?? "<bridge principal>+reviewer"}.`,
       );
-      console.log(
-        generated
-          ? `Generated a new reviewer access key in ${keyPath} (value not shown). Store it as the bridge project's sensitive production variable, then redeploy the bridge:\n  vercel env add REVIEWER_ACCESS_KEY production --sensitive < ${keyPath}   (from apps/github)`
-          : `Kept the existing reviewer access key in ${keyPath}; the bridge's REVIEWER_ACCESS_KEY stays valid.`,
-      );
-      console.log(
-        current.BOARD_TRUSTED_PRODUCER
-          ? "Next: `pnpm factory up`."
-          : "Next: `pnpm factory board-setup --producer <bridge principal>`, then `pnpm factory up`.",
-      );
+      if (generated) {
+        console.log(
+          `Generated a new legacy reviewer access key in ${keyPath} (value not shown). Store it as the bridge project's sensitive production variable, then redeploy the bridge:\n  vercel env add REVIEWER_ACCESS_KEY production --sensitive < ${keyPath}   (from apps/github)`,
+        );
+      } else if (hasLegacyKey(current)) {
+        console.log(
+          `Kept the existing legacy reviewer access key in ${keyPath}; the bridge's REVIEWER_ACCESS_KEY stays valid.`,
+        );
+      }
+      const steps = [
+        ...(current.BOARD_TRUSTED_PRODUCER
+          ? []
+          : ["`pnpm factory board-setup --producer <bridge principal>`"]),
+        ...(isPaired(current) || hasLegacyKey(current) || generated
+          ? []
+          : ["`pnpm factory setup` to pair this machine"]),
+        "`pnpm factory up`",
+      ];
+      console.log(`Next: ${steps.join(", then ")}.`);
       return 0;
     }
     case "board-verify": {
@@ -739,16 +855,16 @@ async function main(argv: string[]): Promise<number> {
       );
       if (fixturesProblem) throw new Error(fixturesProblem);
       const stateFile = (file: string) => join(current.FACTORY_STATE_DIR, file);
-      const reviewerKey = secretFile(
-        stateFile(BRIDGE_KEY_FILE),
-        "reviewer access key (run `pnpm factory bridge-access`)",
-      );
-      const secrets: Record<string, string> = { "reviewer access key": reviewerKey };
+      const reviewerKey = reviewerBearer(bridgeUrl);
+      const secrets: Record<string, string> = {};
       for (const [label, file] of [
         ["model endpoint key", MODEL_KEY_FILE],
         ["reviewer operator key", SECRET_FILES.reviewerEveKey],
+        ["reviewer access key", BRIDGE_KEY_FILE],
+        ["agent key", AGENT_KEY_FILE],
       ] as const) {
-        const value = readFileSync(stateFile(file), "utf8").trim();
+        const path = stateFile(file);
+        const value = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
         if (value) secrets[label] = value;
       }
       const operator = board({
@@ -868,11 +984,8 @@ async function main(argv: string[]): Promise<number> {
                 repositoryAccess: {
                   url: new URL("/api/github/repository-access", need("url")).toString(),
                   gatewayUrl: new URL("/api/board-gateway", need("url")).toString(),
-                  // The reviewer's own key, as the reviewer sends it; read here, never printed.
-                  key: secretFile(
-                    join(settings().FACTORY_STATE_DIR, BRIDGE_KEY_FILE),
-                    "reviewer access key (run `pnpm factory bridge-access`)",
-                  ),
+                  // The reviewer's own credential, as the reviewer sends it; never printed.
+                  key: reviewerBearer(need("url")),
                 },
               }
             : {}),
@@ -911,6 +1024,90 @@ async function main(argv: string[]): Promise<number> {
         },
       );
       return outcome === "PASS" ? 0 : 1;
+    }
+    case "pair": {
+      if (argument === "create") {
+        const name = machineName(values.name, "pair create --name");
+        const roles = agentRolesOf(values.agents);
+        const adminSecret = readAdminSecret(
+          values["admin-secret-file"] ?? DEFAULT_ADMIN_SECRET_FILE,
+        );
+        const { code, expiresAt } = await createPairingCode({
+          bridgeUrl: bridgeOrigin(values.url),
+          adminSecret,
+          name,
+          roles,
+        });
+        // The one secret the factory prints: to the operator who made it, for one machine, once.
+        console.log(`Pairing code for ${name} as ${roles.join(", ")}: ${code}`);
+        console.log(`Valid once, until ${expiresAt}.`);
+        console.log(
+          `On the machine, run \`pnpm factory setup --name ${name}\` and type the code when asked.`,
+        );
+        return 0;
+      }
+      if (argument === "rotate") {
+        const current = settings();
+        if (!isPaired(current)) {
+          throw new Error("This machine is not paired; run `pnpm factory setup` to pair it.");
+        }
+        const keyFile = join(current.FACTORY_STATE_DIR, AGENT_KEY_FILE);
+        const { pem, agent, previous } = await rotateMachineKey({
+          bridgeUrl: bridgeOrigin(values.url),
+          pem: readFileSync(keyFile, "utf8"),
+        });
+        storeAgentKey(current.FACTORY_STATE_DIR, pem);
+        console.log(
+          `Rotated ${agent.name}: key ${previous} is ended, key ${agent.fingerprint} is paired as ${agent.roles.join(", ")}.`,
+        );
+        console.log(
+          reviewerRunning()
+            ? "Restart the reviewer so it reads the new key: `pnpm factory down && pnpm factory up`."
+            : "The reviewer uses the new key at its next `pnpm factory up`.",
+        );
+        return 0;
+      }
+      console.error("pair takes create or rotate; see `pnpm factory --help`.");
+      return 2;
+    }
+    case "agents": {
+      if (argument === "revoke") {
+        const name = machineName(positionals[2], "agents revoke");
+        const bridgeUrl = bridgeOrigin(values.url);
+        const adminSecret = readAdminSecret(
+          values["admin-secret-file"] ?? DEFAULT_ADMIN_SECRET_FILE,
+        );
+        const { revoked } = await revokeAgent({ bridgeUrl, adminSecret, name });
+        console.log(
+          `Revoked ${name}: key ${revoked.join(", ")}. Its session tokens stop working within 15 minutes.`,
+        );
+        return 0;
+      }
+      if (argument) {
+        console.error("agents takes no argument or revoke <name>; see `pnpm factory --help`.");
+        return 2;
+      }
+      const bridgeUrl = bridgeOrigin(values.url);
+      const adminFile = values["admin-secret-file"] ?? DEFAULT_ADMIN_SECRET_FILE;
+      let bearer: string;
+      if (values["admin-secret-file"] || existsSync(adminFile)) {
+        bearer = readAdminSecret(adminFile);
+      } else {
+        const current = settings();
+        if (!isPaired(current)) {
+          throw new Error(
+            `No admin secret at ${adminFile} and this machine is not paired: pass --admin-secret-file, or run \`pnpm factory setup\`.`,
+          );
+        }
+        bearer = await agentSession({
+          bridgeUrl,
+          keyFile: join(current.FACTORY_STATE_DIR, AGENT_KEY_FILE),
+          role: "reviewer",
+        }).token();
+      }
+      const agents = await listAgents({ bridgeUrl, bearer });
+      console.log(values.json ? JSON.stringify({ agents }, null, 2) : agentsTable(agents));
+      return 0;
     }
     default:
       console.error(USAGE);
