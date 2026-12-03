@@ -54,6 +54,47 @@ The bridge holds every source credential (the GitHub App key, for example) and t
 
 **Agents** run in Docker on your machine. They connect out to the bridge to claim tasks and send results, out to a task's source with the access the bridge gave, and out to the model API for the model. Each agent holds only its machine's own key for the bridge and the model API's client key.
 
+## Pairing a machine
+
+Every machine that runs agents pairs with the bridge once. After that, it proves who it is with its own key. No shared secret goes from machine to machine, and adding a machine needs no change to the Vercel project.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as Trusted machine
+    participant N as New machine
+    participant B as Bridge
+    participant BD as Board (agents channel)
+
+    T->>B: pair create (admin secret)
+    B-->>T: One-use pairing code, valid 10 minutes
+    Note over T,N: You type the code on the new machine
+    N->>N: Make a key pair, keep the private key
+    N->>B: Pair (code, public key)
+    B->>BD: Write the machine's record (name, roles, public key)
+    B-->>N: Paired
+    loop Every 15 minutes
+        N->>B: Signed request for a session
+        B->>BD: Check the record is active
+        B-->>N: Session token (name, role, 15 minutes)
+    end
+    N->>B: Claim tasks, ask for access (session token)
+```
+
+1. **The admin secret** lives in two places only: the bridge's Vercel project and your trusted machine. You set it once.
+2. **A pairing code** comes from the trusted machine with `pnpm factory pair create --name <machine> --agents reviewer`. It works once, for 10 minutes, for that name and those agents.
+3. **The new machine** enters the code in `pnpm factory setup`. It makes its own key pair. The private key never leaves the machine. The bridge keeps only the public key.
+4. **The agent registry** is a private Board channel. The bridge writes one record for each machine and trusts only records it wrote itself.
+5. **Session tokens** last 15 minutes. The machine signs a request with its key to get one. The token's role decides what the agent may do on Board.
+
+To manage machines:
+
+| Command                             | Does                                                                                                            |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `pnpm factory agents`               | Lists the paired machines, their agents, keys and when they were seen                                           |
+| `pnpm factory agents revoke <name>` | Revokes a machine, from the trusted machine. It gets no new session, and its current one ends within 15 minutes |
+| `pnpm factory pair rotate`          | Replaces the machine's key. The old key signs the new one                                                       |
+
 ## Get started
 
 Setup has two parts. You set up the bridge and the event sources once. Then you run the wizard on each machine that runs agents. Every machine uses the same bridge.
