@@ -112,6 +112,25 @@ interface Check {
   detail?: unknown;
 }
 
+/**
+ * Why `board-verify` cannot stage its fixture, or undefined when it can: the reviewer reads staged
+ * fixtures only with `REVIEW_ACCEPTANCE_FIXTURES=on`, set in `.env` (`configured`) and in the
+ * running container (`running`, undefined when the reviewer is not running).
+ */
+export function acceptanceFixturesProblem(
+  configured: string | undefined,
+  running: string | undefined,
+): string | undefined {
+  if (configured !== "on") {
+    return "board-verify needs the reviewer's acceptance fixtures on: add REVIEW_ACCEPTANCE_FIXTURES=on to .env and run `pnpm factory up`. Remove it and run `pnpm factory up` again after the run.";
+  }
+  if (running === undefined) return undefined;
+  if (running !== "on") {
+    return "The running reviewer started with acceptance fixtures off, but .env turns them on: run `pnpm factory up` to restart it with REVIEW_ACCEPTANCE_FIXTURES=on.";
+  }
+  return undefined;
+}
+
 /** A fixture as the reviewer stages it (`agents/reviewer/src/acceptance-fixtures.ts`). */
 export interface StagedFixture {
   requestId: string;

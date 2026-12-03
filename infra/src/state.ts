@@ -36,6 +36,11 @@ export interface ComposeSettings {
    * the Board gateway (`<origin>/api/board-gateway`) from the same origin.
    */
   GITHUB_BRIDGE_URL?: string;
+  /**
+   * `on` lets fixtures `pnpm factory board-verify` stages serve the bridge's review tasks for
+   * that run; anything else, or absent, keeps them off. The operator sets it by hand for the run.
+   */
+  REVIEW_ACCEPTANCE_FIXTURES?: string;
 }
 
 const BOARD_SETTINGS = ["BOARD_REVIEW_CHANNEL", "BOARD_TRUSTED_PRODUCER"] as const;

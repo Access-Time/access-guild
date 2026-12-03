@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REVIEW_REQUEST_SCHEMA, type ReviewRequest } from "@access-guild/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import { stagedFixtureFor } from "./board-acceptance.ts";
+import { acceptanceFixturesProblem, stagedFixtureFor } from "./board-acceptance.ts";
 import {
   BOARD_VERIFY_BRANCHES,
   type BoardVerifyRepository,
@@ -123,5 +123,26 @@ describe("board-verify's fixture", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("acceptanceFixturesProblem", () => {
+  it("refuses a run unless .env turns acceptance fixtures on", () => {
+    for (const configured of [undefined, "", "off", "true"]) {
+      expect(acceptanceFixturesProblem(configured, undefined)).toMatch(
+        /add REVIEW_ACCEPTANCE_FIXTURES=on to .env and run `pnpm factory up`/,
+      );
+    }
+  });
+
+  it("refuses a running reviewer that started with acceptance fixtures off", () => {
+    for (const running of ["off", ""]) {
+      expect(acceptanceFixturesProblem("on", running)).toMatch(/run `pnpm factory up` to restart/);
+    }
+  });
+
+  it("allows a run when both .env and the running reviewer have them on, or the reviewer is down", () => {
+    expect(acceptanceFixturesProblem("on", "on")).toBeUndefined();
+    expect(acceptanceFixturesProblem("on", undefined)).toBeUndefined();
   });
 });

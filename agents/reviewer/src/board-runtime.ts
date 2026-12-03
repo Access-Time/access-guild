@@ -1,5 +1,5 @@
 import { BoardError } from "@vercel/board";
-import { acceptanceFixtures } from "./acceptance-fixtures.ts";
+import { acceptanceFixtures, acceptanceFixturesEnabled } from "./acceptance-fixtures.ts";
 import { boardSettings, reviewerBoard } from "./board-access.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { type EveSessions, eveSessions } from "./eve-session.ts";
@@ -37,20 +37,22 @@ async function eveReady(baseUrl: string, signal: AbortSignal): Promise<void> {
 
 /**
  * The review analysis the Board worker runs: real Eve sessions over the attempt's pinned snapshot,
- * with repository access from the GitHub bridge for the task the reviewer holds. A task the bridge
- * admitted for `pnpm factory board-verify` is read from the fixture that run staged for its
- * request instead (see `acceptanceFixtures`). Repository access is checked when a review needs it: a missing bridge URL
- * or key fails that task as a configuration problem and halts the worker, with the fix in the
- * cause; a repository the bridge refuses fails only its task.
+ * with repository access from the GitHub bridge for the task the reviewer holds. Only when the
+ * operator set `REVIEW_ACCEPTANCE_FIXTURES=on` for `pnpm factory board-verify`, a task the bridge
+ * admitted for that run is read from the fixture it staged for its request instead (see
+ * `acceptanceFixtures`); otherwise staged files are never read. Repository access is checked
+ * when a review needs it: a missing bridge URL or key fails that task as a configuration problem
+ * and halts the worker, with the fix in the cause; a repository the bridge refuses fails only its
+ * task.
  */
 export function runtimeAnalysis(env: NodeJS.ProcessEnv, sessions: EveSessions): ReviewAnalysis {
   const workspace = repositoryWorkspace(env.REVIEW_WORKSPACE_DIR ?? DEFAULT_WORKSPACE_DIR);
-  const fixtures = acceptanceFixtures(workspace.root);
+  const fixtures = acceptanceFixturesEnabled(env) ? acceptanceFixtures(workspace.root) : null;
   return reviewAnalysis({
     sessions,
     workspace,
     sourceFor: ({ request, taskId, signal }) =>
-      fixtures.sourceFor(request) ??
+      fixtures?.sourceFor(request) ??
       bridgeRepositorySource({
         bridgeUrl: env.GITHUB_BRIDGE_URL?.trim() ?? "",
         keyFile: env.BRIDGE_KEY_FILE ?? DEFAULT_SECRET_FILES.bridgeKey,

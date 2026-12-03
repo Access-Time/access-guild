@@ -116,6 +116,11 @@ Before the first run, push the fixture once:
 1. Write the fixture repository: `pnpm factory board-verify --fixture-repository /tmp/board-verify-fixture`.
 2. Push its two branches to an enabled acceptance repository (one in `GITHUB_ALLOWED_REPOSITORIES` with the App installed). The command prints the `git push` line. The fixture's commits are the same on every run.
 
+The reviewer reads staged fixtures only while acceptance fixtures are on. Turn them on for the run, and off after it:
+
+1. Add `REVIEW_ACCEPTANCE_FIXTURES=on` to `.env` and run `pnpm factory up`. `board-verify` refuses to start without it.
+2. After the run, remove the line and run `pnpm factory up` again. While it is on, a fixture staged in the `reviewer-repos` volume for a bridge request id replaces that PR's content in its review.
+
 Then run, with the reviewer up (`pnpm factory up`) and no acceptance PR open:
 
 ```sh
@@ -298,7 +303,7 @@ pnpm factory publication-verify \
   [--evidence docs/evidence/github-review-publication]
 ```
 
-It registers the watcher through the bridge's Board route and checks Board lists it for the bridge principal (your account needs `manage` in the channel to list registrations), waits for the reviewer to complete the bridge's task for the PR's current head, then for a `published` publication record by `<bridge principal>+github-publisher`. It checks the task stayed completed with its result and has the `publication=published` label, that GitHub has that review as a COMMENT on the reviewed commit, that exactly one review on the PR carries the publication's marker, that the body states verdict, confidence, explanation and spec coverage, that inline comments sit only on the report's locations while every finding appears, and that no credential leaks. Last, it makes a forged completion as you (not the bridge) with a copy of the report and sends a forged `POST /api/board/wake`, and checks neither publishes or records anything. The forged task stays completed on Board as evidence. The token file is never printed or written to evidence.
+It registers the watcher through the bridge's Board route and checks Board lists it for the bridge principal (your account needs `manage` in the channel to list registrations), waits for the reviewer to complete the bridge's task for the PR's current head, then for a `published` publication record by `<bridge principal>+github-publisher`. It checks the task stayed completed with its result and has the `publication=published` label, that GitHub has that review on the reviewed commit as an APPROVE for a PASS verdict or a COMMENT otherwise, that exactly one review on the PR carries the publication's marker, that the body states verdict, confidence, explanation and spec coverage, that inline comments sit only on the report's locations while every finding appears, and that no credential leaks. Last, it makes a forged completion as you (not the bridge) with a copy of the report and sends a forged `POST /api/board/wake`, and checks neither publishes or records anything. The forged task stays completed on Board as evidence. The token file is never printed or written to evidence.
 
 Scheduled publication recovery is also pending until the operator runs it. To prove the scheduler alone delivers a missed completion:
 

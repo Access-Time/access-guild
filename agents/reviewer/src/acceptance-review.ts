@@ -6,7 +6,9 @@ import {
 } from "@access-guild/contracts";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
 import {
+  ACCEPTANCE_FIXTURES_SETTING,
   acceptanceFixtures,
+  acceptanceFixturesEnabled,
   type FixtureGitHubContent,
   fixtureSource,
   type StagedFixture,
@@ -132,15 +134,22 @@ export async function acceptanceReview(fixture: AcceptanceFixture): Promise<unkn
 
 /**
  * Stages fixtures for `pnpm factory board-verify`'s review tasks in the reviewer's workspace
- * volume (run inside the reviewer container), or clears them after the run.
+ * volume (run inside the reviewer container), or clears them after the run. Staging is refused
+ * while the reviewer runs with acceptance fixtures off, as it would never read them.
  */
 export async function boardVerifyFixtures(
   change: { stage: StagedFixture[] } | { clear: true },
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ staged: number } | { cleared: true }> {
-  const fixtures = acceptanceFixtures(process.env.REVIEW_WORKSPACE_DIR ?? DEFAULT_WORKSPACE_DIR);
+  const fixtures = acceptanceFixtures(env.REVIEW_WORKSPACE_DIR ?? DEFAULT_WORKSPACE_DIR);
   if ("clear" in change) {
     await fixtures.clear();
     return { cleared: true };
+  }
+  if (!acceptanceFixturesEnabled(env)) {
+    throw new Error(
+      `The reviewer runs with acceptance fixtures off: set ${ACCEPTANCE_FIXTURES_SETTING}=on in .env and run \`pnpm factory up\` before \`pnpm factory board-verify\`.`,
+    );
   }
   for (const fixture of change.stage) await fixtures.stage(fixture);
   return { staged: change.stage.length };
