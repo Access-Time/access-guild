@@ -1,5 +1,4 @@
 import { AgentSessionUnavailable } from "@access-guild/agent-runtime/agent-session";
-import { readCredential } from "@access-guild/agent-runtime/credentials";
 import type { RepositorySnapshot } from "@access-guild/repository-snapshot";
 import {
   BridgeCredentialUnavailable,
@@ -18,7 +17,7 @@ import type { ReviewerCredential } from "./board-access.ts";
 /**
  * The reviewer's wiring of the repository snapshot library: snapshot bindings and retrieved
  * requirements as attempt records in the workspace volume, and repository access with the
- * reviewer's credential (its paired session, or the mounted legacy reviewer access key).
+ * reviewer's paired session.
  */
 
 /** Snapshot bindings by attempt, written by trusted code before the attempt's session starts. */
@@ -41,25 +40,15 @@ export function repositoryWorkspace(root: string): RepositoryWorkspace {
 }
 
 /**
- * Repository access through the GitHub bridge, with the reviewer's credential at each request: a
- * paired machine's session token, or the legacy reviewer access key read from `keyFile`.
+ * Repository access through the bridge, with the paired machine's session token at each request.
  */
 export function bridgeRepositorySource(
-  options: Omit<BridgeSourceOptions, "accessKey" | "refusedFix"> &
-    ({ keyFile: string } | { credential: ReviewerCredential }),
+  options: Omit<BridgeSourceOptions, "sessionToken"> & { credential: ReviewerCredential },
 ): RepositorySource {
-  if ("keyFile" in options) {
-    const { keyFile, ...rest } = options;
-    return bridgeSource({
-      ...rest,
-      accessKey: () => readCredential(keyFile, "Reviewer access key"),
-    });
-  }
   const { credential, ...rest } = options;
-  if (credential.mode === "legacy") return bridgeSource({ ...rest, accessKey: credential.bearer });
   return bridgeSource({
     ...rest,
-    accessKey: async () => {
+    sessionToken: async () => {
       try {
         return await credential.bearer();
       } catch (error) {
@@ -70,7 +59,5 @@ export function bridgeRepositorySource(
         throw error;
       }
     },
-    refusedFix:
-      "the bridge refused this machine's session: pair it again (`pnpm factory setup` with a new pairing code), then `pnpm factory up`",
   });
 }

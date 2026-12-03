@@ -26,7 +26,7 @@ export interface AttemptRun {
   attemptId: string;
   /**
    * 1 for the budget's first attempt; each later one is a retry. An attempt released because the
-   * model endpoint could not serve the model is no retry, so the attempt after it has its number.
+   * model API could not serve the model is no retry, so the attempt after it has its number.
    */
   attempt: number;
   startedAt: string;
@@ -59,7 +59,7 @@ export function sameValue(a: unknown, b: unknown): boolean {
  * unblocked the task after its INCOMPLETE or blocked evidence. Evidence alone ends nothing, since
  * a claim that ended before failing or holding the task leaves it behind. The budget runs from the
  * first attempt's start, so a restarted or replacement process continues the same budget and retry
- * count instead of resetting them. An attempt released because the model endpoint could not serve
+ * count instead of resetting them. An attempt released because the model API could not serve
  * the model neither starts the budget nor counts as a retry, and the time the task waits released
  * does not spend the budget. A person reopening or unblocking the task starts a new budget.
  */
@@ -68,7 +68,7 @@ export interface AttemptHistory {
   startedAt: number | null;
   attempts: AttemptRun[];
   /**
-   * When the task was released because the model endpoint could not serve the model, in epoch
+   * When the task was released because the model API could not serve the model, in epoch
    * milliseconds, until the next attempt started (`to`), or still waiting (`to` null).
    */
   released: { from: number; to: number | null }[];
@@ -374,7 +374,7 @@ export function taskRecords<S extends Subject>(type: RecordWords<S>) {
       }
     }
     // The budget runs from the first attempt that reached the model: one released because the
-    // model endpoint could not serve the model spent nothing of it.
+    // model API could not serve the model spent nothing of it.
     const first = history.attempts.find((run) => run.outcome !== "model-unavailable");
     history.startedAt = first ? (budgetStarts.get(first.attemptId) ?? null) : null;
     return history;
@@ -561,7 +561,7 @@ export function taskRecords<S extends Subject>(type: RecordWords<S>) {
     },
 
     /**
-     * The task went back to ready because the model endpoint could not serve the model. Written
+     * The task went back to ready because the model API could not serve the model. Written
      * once the budget has started, so the time until the task is worked again does not spend it.
      */
     releasedRecord(cause: string, releasedAt: string): string {
@@ -670,7 +670,7 @@ export function taskRecords<S extends Subject>(type: RecordWords<S>) {
 export type TaskRecords<S extends Subject> = ReturnType<typeof taskRecords<S>>;
 
 /**
- * How long the task waited released because the model endpoint could not serve the model, after
+ * How long the task waited released because the model API could not serve the model, after
  * the budget started at `budgetStartedAt` and until `now`. The deadline moves on by this much: the
  * budget bounds working the task, not an outage of the model.
  */

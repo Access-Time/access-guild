@@ -4,21 +4,21 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readAgentKey, requestSession } from "@access-guild/agent-runtime/agent-session";
+import { gatewayBoard } from "@access-guild/board-worker/gateway-board";
+import {
+  GATEWAY_ADMIN_SECRET,
+  type ServedBoardGateway,
+  serveBoardGateway,
+} from "@access-guild/bridge/board-gateway";
 import {
   formatReviewTaskText,
   REVIEW_REQUEST_SCHEMA,
   type ReviewRequest,
 } from "@access-guild/contracts";
 import { agentKeyFingerprint } from "@access-guild/contracts/agent-pairing";
-import {
-  GATEWAY_ACCESS_KEY,
-  GATEWAY_ADMIN_SECRET,
-  type ServedBoardGateway,
-  serveBoardGateway,
-} from "@access-guild/github/board-gateway";
 import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
-import { reviewerBoard } from "../board-access.ts";
 
 /**
  * The bridge deployment's principal on the local board. The reviewer writes as it too, through
@@ -26,23 +26,31 @@ import { reviewerBoard } from "../board-access.ts";
  */
 export const REVIEWER_PRINCIPAL = "vercel:project:prj_bridge:production";
 /** The only producer the reviewer trusts: the bridge producer actor. */
-export const BRIDGE_PRODUCER = `${REVIEWER_PRINCIPAL}+github-bridge`;
+export const BRIDGE_PRODUCER = `${REVIEWER_PRINCIPAL}+bridge`;
 /** What the bridge deployment's OIDC token stands for on the local board. */
 const BRIDGE_TOKEN = "bridge-board-token-for-tests";
+/** The machine `startLocalBoard` pairs, whose session token the reviewer's handles carry. */
+const REVIEWER_MACHINE = "reviewer-machine";
+/**
+ * The real clock, kept before any test fakes `Date`: the gateway checks session tokens against it,
+ * so a test that moves time past a lease does not also expire the reviewer's session.
+ */
+const realNow = Date.now;
 
 /**
  * A local Board behind the Board gateway, both over real HTTP, as the reviewer reaches the hosted
- * board through the deployed bridge. The reviewer holds only the reviewer access key; the gateway
+ * board through the deployed bridge. The reviewer holds only a session token for this machine's
+ * paired agent key; the gateway
  * reaches Board as the bridge's principal and writes as its `reviewer` profile, narrowed to the
- * review channel. The bridge producer is that same principal with the `github-bridge` profile;
+ * review channel. The bridge producer is that same principal with the `bridge` profile;
  * an impostor is the board's in-process handle, a distinct owner (`board:client:impostor`). It
  * proves the reviewer's lifecycle against real gateway rules and claim and lease semantics,
  * never hosted behavior.
  */
 export interface LocalBoard {
-  /** The reviewer's handle, made as the runtime makes it: the gateway URL and the access key. */
+  /** The reviewer's handle through the gateway URL, with the paired machine's session token. */
   reviewer: Board;
-  /** Another process of the same reviewer: same key, same profile, its own claims. */
+  /** Another process of the same reviewer: same token, same profile, its own claims. */
   reviewerProcess(): Board;
   /**
    * A reviewer process that can be killed: after `kill()` none of its requests reach the gateway,
@@ -54,7 +62,7 @@ export interface LocalBoard {
     kill(): void;
     killed(): boolean;
   }>;
-  /** The bridge producer (`<bridge principal>+github-bridge`): admits trusted review tasks. */
+  /** The bridge producer (`<bridge principal>+bridge`): admits trusted review tasks. */
   bridge: Board;
   /** The bridge deployment's own handle, to write as another of its profiles. */
   bridgeDeployment: Board;
@@ -62,13 +70,13 @@ export interface LocalBoard {
   impostor: Board;
   /** The actor the reviewer trusts: `BOARD_TRUSTED_PRODUCER`. */
   trustedProducer: string;
-  /** The reviewer access key the reviewer holds, to check nothing it writes carries it. */
+  /** The session token the reviewer holds, to check nothing it writes carries it. */
   reviewerToken: string;
   /**
-   * The reviewer's settings for its Board handle: the legacy key in `keyFile`, and `agentKeyFile`,
-   * which holds nothing until `pair()` pairs this machine.
+   * The reviewer's settings for its Board handle: `agentKeyFile` holds the agent key of the
+   * machine `startLocalBoard` paired, until `pair()` pairs it again under another name.
    */
-  settings: { gatewayUrl: string; keyFile: string; agentKeyFile: string };
+  settings: { gatewayUrl: string; agentKeyFile: string };
   /**
    * Pairs this machine with the bridge as `pnpm factory setup` does: a pairing code made with the
    * admin secret, a new Ed25519 key in `settings.agentKeyFile`, and the key's fingerprint.
@@ -99,7 +107,7 @@ export type Fault = (request: {
   query: URLSearchParams;
   /** Sends the request on to the gateway and answers its response, for a fault that changes it. */
   forward(): Promise<Response>;
-  /** Sends another request to the gateway with the reviewer's key, as the reviewer could. */
+  /** Sends another request to the gateway with the reviewer's session token, as the reviewer could. */
   send(method: string, path: string, body?: unknown): Promise<Response>;
 }) => Response | undefined | Promise<Response | undefined>;
 
@@ -177,18 +185,50 @@ export async function startLocalBoard(channel = "review"): Promise<LocalBoard> {
   const gateway = await serveBoardGateway({
     board: deployment,
     reviewChannel: channel,
-    repositoryAccess: { board: deployment.as("github-bridge"), allowedRepositories: ["acme/web"] },
+    repositoryAccess: { board: deployment.as("bridge"), allowedRepositories: ["acme/web"] },
+    now: () => realNow(),
   });
-
-  const keyFile = join(dir, "reviewer-access-key");
-  writeFileSync(keyFile, `${GATEWAY_ACCESS_KEY}\n`, { mode: 0o600 });
+  const agentKeyFile = join(dir, "agent-key");
+  const admin = (path: string, body: unknown) =>
+    fetch(`${gateway.agentsUrl}${path}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${GATEWAY_ADMIN_SECRET}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  const pair = async (name: string) => {
+    const { code } = (await (
+      await admin("/pairing-codes", { name, roles: ["reviewer"] })
+    ).json()) as { code: string };
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const raw = publicKey.export({ format: "jwk" }).x as string;
+    const paired = await fetch(`${gateway.agentsUrl}/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, name, publicKey: raw }),
+    });
+    if (paired.status !== 201) throw new Error(`pairing failed: ${paired.status}`);
+    rmSync(agentKeyFile, { force: true });
+    writeFileSync(agentKeyFile, privateKey.export({ format: "pem", type: "pkcs8" }) as string, {
+      mode: 0o600,
+    });
+    return { fingerprint: agentKeyFingerprint(raw) };
+  };
+  await pair(REVIEWER_MACHINE);
+  const { token } = await requestSession({
+    bridgeUrl: new URL(gateway.agentsUrl).origin,
+    key: readAgentKey(agentKeyFile),
+    role: "reviewer",
+  });
 
   let fault: Fault | null = null;
   const send = (method: string, path: string, body?: unknown) =>
     fetch(`${gateway.url}${path}`, {
       method,
       headers: {
-        authorization: `Bearer ${GATEWAY_ACCESS_KEY}`,
+        authorization: `Bearer ${token}`,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -233,22 +273,9 @@ export async function startLocalBoard(channel = "review"): Promise<LocalBoard> {
   };
   const front = createServer(handle);
   servers.push(front);
-  const settings = {
-    gatewayUrl: `${await listen(front)}/api/board-gateway`,
-    keyFile,
-    agentKeyFile: join(dir, "agent-key"),
-  };
-  const admin = (path: string, body: unknown) =>
-    fetch(`${gateway.agentsUrl}${path}`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${GATEWAY_ADMIN_SECRET}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
+  const settings = { gatewayUrl: `${await listen(front)}/api/board-gateway`, agentKeyFile };
 
-  const reviewerProcess = () => reviewerBoard(settings);
+  const reviewerProcess = () => gatewayBoard({ url: settings.gatewayUrl, key: token });
   const reviewer = reviewerProcess();
   return {
     reviewer,
@@ -268,39 +295,20 @@ export async function startLocalBoard(channel = "review"): Promise<LocalBoard> {
       servers.push(own);
       const ownUrl = `${await listen(own)}/api/board-gateway`;
       return {
-        board: reviewerBoard({ gatewayUrl: ownUrl, keyFile }),
+        board: gatewayBoard({ url: ownUrl, key: token }),
         kill: () => {
           dead = true;
         },
         killed: () => dead,
       };
     },
-    bridge: deployment.as("github-bridge"),
+    bridge: deployment.as("bridge"),
     bridgeDeployment: deployment,
     impostor: team.as("impostor"),
     trustedProducer: BRIDGE_PRODUCER,
-    reviewerToken: GATEWAY_ACCESS_KEY,
+    reviewerToken: token,
     settings,
-    async pair(name = "test-machine") {
-      const { code } = (await (
-        await admin("/pairing-codes", { name, roles: ["reviewer"] })
-      ).json()) as { code: string };
-      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-      const raw = publicKey.export({ format: "jwk" }).x as string;
-      const paired = await fetch(`${gateway.agentsUrl}/pair`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code, name, publicKey: raw }),
-      });
-      if (paired.status !== 201) throw new Error(`pairing failed: ${paired.status}`);
-      rmSync(settings.agentKeyFile, { force: true });
-      writeFileSync(
-        settings.agentKeyFile,
-        privateKey.export({ format: "pem", type: "pkcs8" }) as string,
-        { mode: 0o600 },
-      );
-      return { fingerprint: agentKeyFingerprint(raw) };
-    },
+    pair: (name = "test-machine") => pair(name),
     async revoke(name = "test-machine") {
       const revoked = await admin("/revoke", { name });
       if (revoked.status !== 200) throw new Error(`revocation failed: ${revoked.status}`);

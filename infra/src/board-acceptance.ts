@@ -29,7 +29,7 @@ import {
 import { scanForSecrets } from "./secret-scan.ts";
 
 export interface BoardAcceptanceOptions {
-  /** The deployed bridge's origin (`GITHUB_BRIDGE_URL`): its Board gateway. */
+  /** The deployed bridge's origin (`BRIDGE_URL`): its Board gateway. */
   bridgeUrl: string;
   /** The reviewer's own bearer, to act as the reviewer through the gateway. */
   reviewerKey: ReviewerBearer;
@@ -196,7 +196,7 @@ const identities = (logs: string) => [
  * holds the task as the reviewer's own actor through the Board gateway while it stages the fixture
  * and offers the restarted reviewer only untrusted work. Released, the task is reviewed from the
  * fixture staged under the bridge's request id. The run acts as the reviewer only through the
- * gateway, with the reviewer access key, also to prove the gateway's refusals. Your Vercel login
+ * gateway, with the reviewer's session token, also to prove the gateway's refusals. Your Vercel login
  * observes, and cancels tasks as a person would.
  */
 export async function boardAcceptance(
@@ -362,7 +362,7 @@ export async function boardAcceptance(
     await untrustedTask("another principal (your login)", operator);
     await untrustedTask(
       "your login under the bridge producer's profile name",
-      operator.as("github-bridge"),
+      operator.as("bridge"),
     );
     console.log(`Waiting ${options.idleSeconds}s with only untrusted work on Board…`);
     for (const until = Date.now() + options.idleSeconds * 1000; Date.now() < until; ) {

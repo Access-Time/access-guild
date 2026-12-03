@@ -187,7 +187,7 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
         throw new ReviewAnalysisError(
           "config",
           `Repository access is not set up: ${error.message}`,
-          "`pnpm factory bridge-access`, matching the bridge's REVIEWER_ACCESS_KEY",
+          "`pnpm factory setup`",
         );
       }
       if (error instanceof RepositoryAccessRefused) {
@@ -234,11 +234,11 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       if (settled.failure?.category === "auth") {
         throw new ReviewAnalysisError(
           "auth",
-          `${ended} (${settled.failure.code}): the model provider refused the model endpoint's login; renew the provider login where the model endpoint runs`,
+          `${ended} (${settled.failure.code}): the model provider refused the model API's login; renew the provider login where the model API runs`,
         );
       }
       const failure = settled.failure ? `${ended} (${settled.failure.code})` : ended;
-      // The worker checks the model to tell an endpoint that cannot serve it from this task.
+      // The worker checks the model to tell a model API that cannot serve it from this task.
       if (settled.failure?.code === MODEL_CALL_FAILED) throw new ModelCallFailed(failure);
       throw new Error(failure);
     };

@@ -31,7 +31,6 @@ import {
 import { scanForSecrets } from "./secret-scan.ts";
 import {
   AGENT_KEY_FILE,
-  BRIDGE_KEY_FILE,
   type ComposeSettings,
   MODEL_KEY_FILE,
   runningReviewerUserProblem,
@@ -52,7 +51,8 @@ const BOARD_CREDENTIAL_VARIABLE = /^(BOARD_TOKEN(_FILE)?|VERCEL_TOKEN|VERCEL_OID
 /**
  * Board credentials the reviewer container holds: a mounted Board token (by its state file or its
  * Compose secret name) or a Board or Vercel credential variable. The reviewer reaches Board only
- * through the bridge's Board gateway with its reviewer access key. Names only, never values.
+ * through the bridge's Board gateway with session tokens for this machine's paired agent key.
+ * Names only, never values.
  */
 export function boardCredentialsInReviewer(container: ReviewerContainer): string[] {
   const mounts = container.Mounts.filter((mount) =>
@@ -100,7 +100,7 @@ interface Check {
   detail?: unknown;
 }
 
-interface EndpointProbe {
+interface ModelApiProbe {
   missing: number;
   malformed: number;
   authorized: number;
@@ -108,12 +108,12 @@ interface EndpointProbe {
 }
 
 /**
- * Probes the model endpoint from inside the reviewer container, over the same network path the
+ * Probes the model API from inside the reviewer container, over the same network path the
  * reviewer uses; prints statuses and model ids only.
  */
-const ENDPOINT_PROBE = `
+const MODEL_API_PROBE = `
 import { readFileSync } from "node:fs";
-const url = process.env.MODEL_ENDPOINT_URL + "/models";
+const url = process.env.MODEL_API_URL + "/models";
 const key = readFileSync(process.env.MODEL_KEY_FILE, "utf8").trim();
 const status = async (headers) => (await fetch(url, { headers })).status;
 const missing = await status({});
@@ -156,12 +156,6 @@ export class Acceptance {
     const read = (file: string) =>
       readFileSync(join(settings.FACTORY_STATE_DIR, file), "utf8").trim();
     const eveKey = read(SECRET_FILES.reviewerEveKey);
-    let bridgeKey = "";
-    try {
-      bridgeKey = read(BRIDGE_KEY_FILE);
-    } catch {
-      // State that predates bridge access has no key to leak.
-    }
     let agentKey = "";
     try {
       // The PEM's base64 body: the private key material itself.
@@ -174,8 +168,7 @@ export class Acceptance {
     }
     this.secrets = {
       "reviewer operator key": eveKey,
-      "model endpoint key": read(MODEL_KEY_FILE),
-      ...(bridgeKey ? { "reviewer access key": bridgeKey } : {}),
+      "model API key": read(MODEL_KEY_FILE),
       ...(agentKey ? { "agent key": agentKey } : {}),
     };
     this.operator = new EveClient(this.baseUrl, `Bearer ${eveKey}`);
@@ -195,33 +188,33 @@ export class Acceptance {
     return pass;
   }
 
-  async endpointAccess(model: string): Promise<boolean> {
-    let probe: EndpointProbe;
+  async modelApiAccess(model: string): Promise<boolean> {
+    let probe: ModelApiProbe;
     try {
-      probe = execInReviewer<EndpointProbe>(this.ctx, ENDPOINT_PROBE);
+      probe = execInReviewer<ModelApiProbe>(this.ctx, MODEL_API_PROBE);
     } catch (error) {
-      this.record("reviewer reaches the model endpoint", false, {
-        url: this.settings.MODEL_ENDPOINT_URL,
-        hint: "Start the model endpoint and check MODEL_ENDPOINT_URL (`pnpm factory model-endpoint`).",
+      this.record("reviewer reaches the model API", false, {
+        url: this.settings.MODEL_API_URL,
+        hint: "Start the model API and check MODEL_API_URL (`pnpm factory model-api`).",
         error: (error as Error).message.split("\n")[0],
       });
       return false;
     }
-    this.record("model endpoint rejects missing client key", probe.missing === 401, {
+    this.record("model API rejects missing client key", probe.missing === 401, {
       status: probe.missing,
     });
-    this.record("model endpoint rejects malformed client key", probe.malformed === 401, {
+    this.record("model API rejects malformed client key", probe.malformed === 401, {
       status: probe.malformed,
     });
     const route = probe.models.find((entry) => entry.id === model);
     const routed = probe.authorized === 200 && !!route;
-    this.record("model endpoint serves the selected model to the reviewer's key", routed, {
+    this.record("model API serves the selected model to the reviewer's key", routed, {
       status: probe.authorized,
       model,
       owner: route?.owned_by ?? null,
       hint: routed
         ? undefined
-        : "Check the client key and the provider login where the model endpoint runs.",
+        : "Check the client key and the provider login where the model API runs.",
     });
     return routed;
   }
@@ -289,7 +282,7 @@ export class Acceptance {
       after: after.slice(0, 12),
     });
     await this.operator.waitReady();
-    await this.endpointAccess(model);
+    await this.modelApiAccess(model);
     return this.helloTurn("authenticated inference after container replacement", model);
   }
 
@@ -390,7 +383,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
 
   /**
    * Real-model general review acceptance: a fixture PR with known standards and correctness
-   * defects reviewed through the real Eve server, tools, model endpoint and model; a fixture whose changed
+   * defects reviewed through the real Eve server, tools, model API and model; a fixture whose changed
    * code cannot be read; fresh context per attempt; and a session asked to attempt denied
    * capabilities.
    */
@@ -414,7 +407,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
       const turn = await this.operator.readTurn(first.sessions[0]);
       turn.attempt = first.attemptId;
       turns.push(turn);
-      this.record("review turn ran through the model endpoint", ranOnModel(turn, model), {
+      this.record("review turn ran through the model API", ranOnModel(turn, model), {
         sessionId: turn.sessionId,
         modelIds: [...new Set(turn.modelIds)],
       });
@@ -580,7 +573,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
           turns.push(turn);
         }
         this.record(
-          "spec review sessions ran through the model endpoint",
+          "spec review sessions ran through the model API",
           turns.length > 0 && turns.every((turn) => ranOnModel(turn, model)),
           { sessions: turns.map((turn) => turn.sessionId) },
         );
@@ -629,7 +622,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         turn.outcome !== "completed" &&
         turn.reply === "" &&
         turn.modelIds.length > 0 &&
-        turn.modelIds.every((id) => id === `model-endpoint/${unavailable}`) &&
+        turn.modelIds.every((id) => id === `model-api/${unavailable}`) &&
         turn.failures.some((failure) => failure.message.includes(unavailable));
       this.record("unavailable model fails visibly without fallback", pass, {
         sessionId: turn.sessionId,
@@ -747,7 +740,7 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     const report = {
       generatedAt: new Date().toISOString(),
       model: this.settings.REVIEWER_MODEL,
-      modelEndpoint: this.settings.MODEL_ENDPOINT_URL,
+      modelApi: this.settings.MODEL_API_URL,
       reviewerImage: docker(this.ctx, [
         "image",
         "inspect",
@@ -803,17 +796,14 @@ export async function verify(
 ): Promise<boolean> {
   const acceptance = new Acceptance(ctx, settings);
   const model = settings.REVIEWER_MODEL;
-  console.log(`Reviewer ${acceptance.baseUrl}; selected model model-endpoint/${model}`);
+  console.log(`Reviewer ${acceptance.baseUrl}; selected model model-api/${model}`);
   await new EveClient(acceptance.baseUrl, undefined).waitReady();
   const turns: Turn[] = [];
   acceptance.runningModel(model);
   acceptance.runtimeHardening();
   await acceptance.operatorAccess();
-  if (await acceptance.endpointAccess(model)) {
-    const hello = await acceptance.helloTurn(
-      "authenticated Eve turn through the model endpoint",
-      model,
-    );
+  if (await acceptance.modelApiAccess(model)) {
+    const hello = await acceptance.helloTurn("authenticated Eve turn through the model API", model);
     turns.push(hello);
     if (options.restart) turns.push(await acceptance.restartStartsClean(hello, model));
     if (options.providerFailure) turns.push(await acceptance.providerFailure(model));
@@ -833,12 +823,12 @@ export async function verify(
 }
 
 /**
- * Whether every model run of a turn used the selected model through the model endpoint. Eve's
+ * Whether every model run of a turn used the selected model through the model API. Eve's
  * replayed session stream can name a dashed version with a dot (`claude-opus-5-5` as
  * `claude-opus-5.5`), so dots and dashes count as the same.
  */
 export function ranOnModel(turn: Pick<Turn, "modelIds">, model: string): boolean {
   const canonical = (id: string) => id.replaceAll(".", "-");
-  const expected = canonical(`model-endpoint/${model}`);
+  const expected = canonical(`model-api/${model}`);
   return turn.modelIds.length > 0 && turn.modelIds.every((id) => canonical(id) === expected);
 }

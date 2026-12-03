@@ -2,20 +2,30 @@
 
 This guide takes you from nothing to a working PR reviewer. Do the steps in order. Each step ends with a check. Do not go to the next step until the check passes.
 
-Steps 2–4 are one-time manual steps outside this repository: the model endpoint, the GitHub App and the bridge's Vercel project. Step 5 is one command, `pnpm factory setup`, which does the local setup and starts the reviewer.
+Steps 2–4 are one-time manual steps outside this repository: the model API, the GitHub App and the bridge's Vercel project. Step 5 is one command, `pnpm factory setup`, which does the local setup and starts the reviewer.
 
 This guide gives the order, the checks and what is proven. `pnpm factory --help` lists every command and its options.
+
+> [!TIP]
+> To set up with a coding agent, open it in this repository and give it this prompt:
+>
+> ```text
+> Guide me through docs/setup.md one step at a time. Read the step, explain what it does and why,
+> and give me the commands to run. Wait until I tell you the result, then help me with its check.
+> Do not go to the next step until the check passes. Ask before you run any command yourself.
+> Never read, print or ask me to paste a secret, key, token or pairing code.
+> ```
 
 ## What you set up
 
 ```mermaid
 flowchart LR
-    ME[model endpoint<br/>provider login]
+    ME[model API<br/>provider login]
     subgraph Host["Your machine (Docker)"]
         R[reviewer<br/>Eve agent]
     end
     subgraph Vercel
-        B[GitHub bridge]
+        B[bridge]
         BD[(Board)]
     end
     GH[GitHub App<br/>enabled repositories]
@@ -26,21 +36,21 @@ flowchart LR
     B -- review, reactions --> GH
 ```
 
-| Part           | Where               | Holds                                                            |
-| -------------- | ------------------- | ---------------------------------------------------------------- |
-| model endpoint | outside the factory | the provider login, the client key it issued                     |
-| reviewer       | your machine        | repository caches, the model client key, its own agent key       |
-| GitHub bridge  | Vercel project      | GitHub App key, webhook secret, agent admin secret, Board access |
-| Board          | Vercel team         | review tasks, reports, publication records, the agent registry   |
-| GitHub App     | GitHub owner        | the permissions on the enabled repositories                      |
+| Part       | Where               | Holds                                                            |
+| ---------- | ------------------- | ---------------------------------------------------------------- |
+| model API  | outside the factory | the provider login, the client key it issued                     |
+| reviewer   | your machine        | repository caches, the model client key, its own agent key       |
+| bridge     | Vercel project      | GitHub App key, webhook secret, agent admin secret, Board access |
+| Board      | Vercel team         | review tasks, reports, publication records, the agent registry   |
+| GitHub App | GitHub owner        | the permissions on the enabled repositories                      |
 
 ## Before you start
 
 You need:
 
-- A Vercel team on the **Pro or Enterprise** plan, with Board. The five-minute cron jobs fail to deploy on Hobby.
+- A Vercel team with Board. Hobby is for personal, non-commercial use only, so use Pro or Enterprise for an organization's repositories.
 - Owner or admin rights on the GitHub user or organization that owns the repositories to review.
-- A running OpenAI-compatible model endpoint, and a file with the client key it issued for the reviewer.
+- A running OpenAI-compatible model API, and a file with the client key it issued for the reviewer.
 - Docker with Compose v2, Node 24 and pnpm 10.
 
 Optional:
@@ -77,25 +87,25 @@ pnpm validate
 
 Check: `pnpm validate` passes.
 
-## Step 2: Get the model endpoint URL and key
+## Step 2: Get the model API URL and key
 
-The model endpoint runs outside the factory. It holds the provider login. The factory needs only two things from it:
+The model API runs outside the factory. It holds the provider login. The factory needs only two things from it:
 
 - its base URL;
 - a file with the client key it issued for the reviewer.
 
 Choose the URL form:
 
-| Where the endpoint runs | URL form                                |
-| ----------------------- | --------------------------------------- |
-| another host            | `https://<host>/v1`                     |
-| this machine            | `http://host.docker.internal:<port>/v1` |
+| Where the model API runs | URL form                                |
+| ------------------------ | --------------------------------------- |
+| another host             | `https://<host>/v1`                     |
+| this machine             | `http://host.docker.internal:<port>/v1` |
 
 The factory refuses plain `http://` for every other host. This keeps the key off a real network in clear text.
 
-For an endpoint on this machine, publish its port on the host. On Linux, it must listen on an address the Docker bridge reaches, not only on `127.0.0.1`.
+For a model API on this machine, publish its port on the host. On Linux, it must listen on an address the Docker bridge reaches, not only on `127.0.0.1`.
 
-Check: from your machine, `curl -s -o /dev/null -w '%{http_code}\n' <base URL>/models` prints `401`. The endpoint is up and wants a key. For `host.docker.internal`, use `localhost` in this check. Step 5 checks the key too.
+Check: from your machine, `curl -s -o /dev/null -w '%{http_code}\n' <base URL>/models` prints `401`. The model API is up and wants a key. For `host.docker.internal`, use `localhost` in this check. Step 5 checks the key too.
 
 ## Step 3: Make the GitHub App
 
@@ -113,7 +123,7 @@ Check: from your machine, `curl -s -o /dev/null -w '%{http_code}\n' <base URL>/m
    | GitHub App name                   | the name the reviews show, for example `Access Guild Reviewer` |
    | Homepage URL                      | any URL                                                        |
    | Callback URL, Setup URL, OAuth    | empty; "Request user authorization" off                        |
-   | Webhook → Active                  | **off for now**. The bridge has no domain until Step 4.        |
+   | Webhook → Active                  | **off for now**. You turn it on at the end of Step 4.          |
    | Webhook secret                    | the contents of `~/.access-guild/github-webhook-secret`        |
    | Pull requests                     | Read and write (reviews and PR reactions)                      |
    | Issues                            | Read-only                                                      |
@@ -143,26 +153,26 @@ Check: the App shows the installed repositories and the permissions above. You h
 
 Choose one:
 
-- **Dashboard:** **Add New → Project**, import the repository, and choose your Pro team.
-- **CLI:** `cd apps/github && vercel link`, then answer "Link to existing project?" with No.
+- **Dashboard:** **Add New → Project**, import the repository, and choose your team.
+- **CLI:** `cd apps/bridge && vercel link`, then answer "Link to existing project?" with No.
 
 Use these settings:
 
 | Setting                                       | Value               |
 | --------------------------------------------- | ------------------- |
-| Root Directory                                | `apps/github`       |
+| Root Directory                                | `apps/bridge`       |
 | Framework Preset                              | Other               |
 | Include files outside the root directory      | On                  |
 | Node.js Version                               | 24.x                |
 | Deployment Protection → Vercel Authentication | Standard Protection |
 
-Leave Build and Output Settings as they are: `apps/github/vercel.json` sets them. Standard Protection keeps the production domain public, which GitHub needs, and protects previews.
+Leave Build and Output Settings as they are: `apps/bridge/vercel.json` sets them. Standard Protection keeps the production domain public, which GitHub needs, and protects previews.
 
 With the dashboard, the first deploy runs without variables. The bridge then answers every request with an error until you set the variables below. This is expected.
 
 Write down:
 
-- the **project id** (`prj_…`), from **Settings → General**, or from `apps/github/.vercel/project.json` after `vercel link`;
+- the **project id** (`prj_…`), from **Settings → General**, or from `apps/bridge/.vercel/project.json` after `vercel link`;
 - the **production domain**, for example `https://<project>.vercel.app`, from **Settings → Domains**.
 
 The bridge's Board principal is `vercel:project:<project id>:production`.
@@ -170,31 +180,21 @@ The bridge's Board principal is `vercel:project:<project id>:production`.
 Link this checkout to the project, so that `vercel env` commands and Step 5 find it:
 
 ```sh
-cd apps/github
+cd apps/bridge
 vercel link --scope <team> --project <project name> --yes
 ```
 
-### Turn the GitHub webhook on
-
-In the GitHub App, open **General**:
-
-1. Turn **Webhook → Active** on.
-2. Set the webhook URL to `https://<production domain>/api/github/webhook`. Use the production domain, never a per-deployment URL: Standard Protection protects those, and GitHub cannot log in. Check that the secret is still there.
-3. Under **Permissions & events → Subscribe to events**, tick **Pull request**.
-4. Save.
-
 ### Set the variables
 
-Make a cron secret and the agent admin secret:
+Make the agent admin secret:
 
 ```sh
-openssl rand -hex 24 | tr -d '\n' > ~/.access-guild/cron-secret && chmod 600 ~/.access-guild/cron-secret
 openssl rand -hex 32 | tr -d '\n' > ~/.access-guild/admin-secret && chmod 600 ~/.access-guild/admin-secret
 ```
 
 The admin secret makes pairing codes and signs session tokens. Keep your copy only on a trusted machine. `pnpm factory pair create`, `agents` and `agents revoke` read it from `~/.access-guild/admin-secret` (or `--admin-secret-file`). The factory never sends it to Vercel for you.
 
-From `apps/github`, add the production variables. The secrets come from files, so no value is in your shell history.
+From `apps/bridge`, add the production variables. The secrets come from files, so no value is in your shell history.
 
 ```sh
 printf '%s' '<App ID>' | vercel env add GITHUB_APP_ID production
@@ -202,7 +202,6 @@ vercel env add GITHUB_APP_PRIVATE_KEY production --sensitive < ~/.access-guild/g
 vercel env add GITHUB_WEBHOOK_SECRET production --sensitive < ~/.access-guild/github-webhook-secret
 printf '%s' '<owner>/*' | vercel env add GITHUB_ALLOWED_REPOSITORIES production
 printf '%s' 'review' | vercel env add BOARD_REVIEW_CHANNEL production
-vercel env add CRON_SECRET production --sensitive < ~/.access-guild/cron-secret
 vercel env add AGENT_ADMIN_SECRET production --sensitive < ~/.access-guild/admin-secret
 printf '%s' 'vercel:project:<project id>:production+reviewer' | vercel env add BOARD_REVIEWER_ACTOR production
 ```
@@ -214,20 +213,17 @@ printf '%s' 'vercel:project:<project id>:production+reviewer' | vercel env add B
 | `GITHUB_WEBHOOK_SECRET`       | secret: the App's webhook secret                       |
 | `GITHUB_ALLOWED_REPOSITORIES` | `owner/name` or `owner/*`, comma separated (see below) |
 | `BOARD_REVIEW_CHANNEL`        | `review`                                               |
-| `CRON_SECRET`                 | secret: 16+ random letters and digits                  |
 | `BOARD_REVIEWER_ACTOR`        | `vercel:project:<project id>:production+reviewer`      |
 | `AGENT_ADMIN_SECRET`          | secret: 32+ random characters (your `admin-secret`)    |
 
 Optional variables:
 
-| Variable                       | Value                                                                                                                                        |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BOARD_NAME`                   | a named team board instead of the default one (it must exist)                                                                                |
-| `BOARD_PRODUCER_PROFILE`       | the profile the bridge creates tasks as, default `github-bridge`. Do not change it once tasks exist: a profile can cancel only its own tasks |
-| `GITHUB_API_URL`               | the GitHub API base, default `https://api.github.com`                                                                                        |
-| `BOARD_PUBLICATION_WATCHER`    | `paused` only for `publication-verify --recovery`                                                                                            |
-| `BOARD_AGENT_REGISTRY_CHANNEL` | the private channel of the agent registry, default `agents`                                                                                  |
-| `REVIEWER_ACCESS_KEY`          | legacy: the shared reviewer access key, for machines not paired yet (`setup --legacy-key`). Remove it once every machine is paired           |
+| Variable                       | Value                                                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `BOARD_NAME`                   | a named team board instead of the default one (it must exist)                                                                         |
+| `BOARD_PRODUCER_PROFILE`       | the profile the bridge creates tasks as, default `bridge`. Do not change it once tasks exist: a profile can cancel only its own tasks |
+| `GITHUB_API_URL`               | the GitHub API base, default `https://api.github.com`                                                                                 |
+| `BOARD_AGENT_REGISTRY_CHANNEL` | the private channel of the agent registry, default `agents`                                                                           |
 
 A deployment keeps the values it was built with. Redeploy after you change a variable.
 
@@ -243,7 +239,14 @@ npx @vercel/board@0.54.0 grants create --project <project name> \
 npx @vercel/board@0.54.0 grants explain review
 ```
 
-Also close `review` to other projects. The default grant lets every project post, previews too.
+Also close `review` to every other principal. The default grant lets every project post, previews too:
+
+```sh
+npx @vercel/board@0.54.0 grants create --everyone --can 'review=none'
+npx @vercel/board@0.54.0 grants explain review
+```
+
+Check: `grants explain review` shows that only the bridge's production deployments may post. To read the channel yourself, see [When something goes wrong](#when-something-goes-wrong).
 
 The agent registry channel (`agents`, or your `BOARD_AGENT_REGISTRY_CHANNEL`) must be closed to every other principal. Only the bridge may write it. You may read it:
 
@@ -266,15 +269,20 @@ Check: `grants explain agents` shows that only the bridge's production deploymen
    curl -X POST https://<production domain>/api/board/watchers
    ```
 
-Check:
+The bridge has no cron jobs. It acts only on events: GitHub's webhook deliveries and Board's wake-ups.
 
-- `vercel crons list` shows `/api/github/reconcile` and `/api/github/publication-recovery`, every five minutes.
-- A reconcile run passes. `owner/*` entries report `listed` with the number of repositories:
+### Turn the GitHub webhook on
 
-  ```sh
-  pnpm factory bridge-reconcile --url https://<production domain>/api/github/reconcile \
-    --cron-secret-file ~/.access-guild/cron-secret
-  ```
+Turn the webhook on last, when the bridge has its variables. Before that, every delivery fails.
+
+In the GitHub App, open **General**:
+
+1. Turn **Webhook → Active** on.
+2. Set the webhook URL to `https://<production domain>/api/github/webhook`. Use the production domain, never a per-deployment URL: Standard Protection protects those, and GitHub cannot log in. Check that the secret is still there.
+3. Under **Permissions & events → Subscribe to events**, tick **Pull request**.
+4. Save.
+
+Check: in the GitHub App, **Advanced → Recent deliveries** shows no failed delivery. If GitHub sent a `ping`, the bridge answered it with 200.
 
 ## Step 5: Run the setup wizard
 
@@ -290,8 +298,8 @@ The wizard does these steps. It skips the steps that are done and asks only for 
 | --- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | Prerequisites     | Checks Node 24 (not 24.5) and a running Docker with Compose v2.                                                                                                   |
 | 2   | Local credentials | Makes the reviewer's credentials in `.state/` (`bootstrap`).                                                                                                      |
-| 3   | Model endpoint    | Asks for the URL and the key file. Checks that the endpoint refuses no key and accepts the key, then copies the key.                                              |
-| 4   | Bridge            | Asks for the production domain. Reads the project id from `apps/github/.vercel/project.json`, or asks.                                                            |
+| 3   | Model API         | Asks for the URL and the key file. Checks that the model API refuses no key and accepts the key, then copies the key.                                             |
+| 4   | Bridge            | Asks for the production domain. Reads the project id from `apps/bridge/.vercel/project.json`, or asks.                                                            |
 | 5   | Pair this machine | Asks for a machine name and a pairing code, makes this machine's agent key and pairs it. Then proves a session through the Board gateway with one read-only call. |
 | 6   | Start             | Starts the reviewer (`up`) and waits until it is ready.                                                                                                           |
 | 7   | Prove             | Offers `verify`: one real model turn and the runtime checks.                                                                                                      |
@@ -322,14 +330,12 @@ Manage the registry from the trusted machine:
 - `pnpm factory pair rotate` on a paired machine replaces its key. The old key signs the new one. Then restart the reviewer: `pnpm factory down && pnpm factory up`.
 - A new `AGENT_ADMIN_SECRET` (and a redeploy) ends every pairing code and session token. Paired keys stay valid.
 
-The legacy shared key still works while the bridge has `REVIEWER_ACCESS_KEY`: `pnpm factory setup --legacy-key` makes it and shows the command that stores it on the bridge. A machine that has only the legacy key keeps using it until you pair it.
-
-Every answer is also a flag: `--endpoint-url`, `--key-file`, `--bridge-url`, `--project-id`, `--name`, `--pairing-code`, `--admin-secret-file`, `--legacy-key`, `--verify` and `--no-verify`. A flag with a new value changes that step. Without a terminal, the wizard asks nothing: a missing answer names its flag.
+Every answer is also a flag: `--model-api-url`, `--key-file`, `--bridge-url`, `--project-id`, `--name`, `--pairing-code`, `--admin-secret-file`, `--verify` and `--no-verify`. A flag with a new value changes that step. Without a terminal, the wizard asks nothing: a missing answer names its flag.
 
 The wizard never prints a secret. The `verify` step proves that:
 
-- the model endpoint and the reviewer refuse missing or bad keys;
-- one real, authenticated Eve turn works through the model endpoint;
+- the model API and the reviewer refuse missing or bad keys;
+- one real, authenticated Eve turn works through the model API;
 - the container is hardened, and no secret is in the image, the logs or the reviewer's environment.
 
 Check: the wizard ends with "Setup done". The reviewer log shows `[board-worker] Board identity <project principal>+reviewer through the Board gateway; … (paired machine <machine>)`.
@@ -337,59 +343,115 @@ Check: the wizard ends with "Setup done". The reviewer log shows `[board-worker]
 Then prove the review analysis with the real model. It needs no GitHub access:
 
 ```sh
-pnpm factory verify --review --evidence docs/evidence/<run name>
+pnpm factory verify --review --evidence .evidence/review
 ```
 
 Check: the fixture reviews come back with the expected verdicts (FAIL, INCOMPLETE, and the Spec cases).
 
 ## Step 6: Prove the hosted path
 
-Run these in order. Each one adds to the one before. Keep `--evidence` on each run. `journey-verify` reads that evidence.
+Run these in order. Each one adds to the one before. Keep `--evidence .evidence/<name>` on each run: `.evidence/` is local and never committed. `journey-verify` reads the `verify --review`, `verify --restart` and `board-verify` results from `.evidence/review`, `.evidence/runtime` and `.evidence/board`.
 
-| #   | Command                               | Proves                                                                       | Status  |
+| #   | Run                                   | Proves                                                                       | Status  |
 | --- | ------------------------------------- | ---------------------------------------------------------------------------- | ------- |
 | 1   | `bridge-verify` (reviewer stopped)    | signed intake, refused unsigned and tampered deliveries, no duplicates       | not run |
 | 2   | `bridge-verify --repository-access`   | the paired machine gets a read-only token for the task's repository only     | not run |
-| 3   | `bridge-verify --missed-pr`           | the cron job admits a PR whose webhook was missed                            | not run |
-| 4   | `publication-verify`                  | a completed review is published once (APPROVE for PASS); forged ones are not | not run |
-| 5   | `publication-verify --recovery`       | the cron job publishes a completion whose wake-up was missed                 | not run |
-| 6   | `verify --restart --provider-failure` | the reviewer starts clean after restarts; a model failure is visible         | not run |
-| 7   | `board-verify`                        | the reviewer's Board lifecycle on the hosted Board                           | not run |
-| 8   | `journey-verify`                      | the full path, GitHub to Board to reviewer to GitHub                         | not run |
-| 9   | agent pairing (manual, below)         | pairing, a reused code, revocation and rotation on the deployed bridge       | not run |
+| 3   | `publication-verify`                  | a completed review is published once (APPROVE for PASS); forged ones are not | not run |
+| 4   | `verify --restart --provider-failure` | the reviewer starts clean after restarts; a model failure is visible         | not run |
+| 5   | `board-verify`                        | the reviewer's Board lifecycle on the hosted Board                           | not run |
+| 6   | `journey-verify`                      | the full path, GitHub to Board to reviewer to GitHub                         | not run |
+| 7   | agent pairing (manual, below)         | pairing, a reused code, revocation and rotation on the deployed bridge       | not run |
 
-Agent pairing on the deployed bridge has no `*-verify` command yet. Prove it by hand after the bridge is deployed with `AGENT_ADMIN_SECRET` and the registry grants:
+Before you start, set these values. Each example below uses them:
 
-1. `pnpm factory pair create --name <machine> --agents reviewer`, then `pnpm factory setup --name <machine>` with that code. Check the `✓ Paired` line.
-2. Pair again with the same code. Check that the bridge refuses it as `already_used`. This proves the hosted `duplicate_id` behaviour.
-3. `pnpm factory agents`. Check the machine is `active`, and `LAST SEEN` is set after the reviewer ran.
-4. `pnpm factory pair rotate`, then `down` and `up`. Check that the reviewer log names the machine, and `agents` shows the old key as `rotated`.
-5. `pnpm factory agents revoke <machine>`. Check that the reviewer stops within 15 minutes with a "revoked" message, and pair it again.
+```sh
+URL=https://<bridge production domain>
+REPO=<owner>/<acceptance repository>       # enabled for the GitHub App
+PRINCIPAL=vercel:project:<project id>:production
+SECRET=<path to the webhook secret file>
+```
 
-`pnpm factory --help` gives the options of each command.
+- `--producer` is the bridge's principal, `$PRINCIPAL`. The bridge writes as `$PRINCIPAL+bridge`.
+- `--reviewer-actor` is the reviewer's Board actor, `$PRINCIPAL+reviewer`.
+- `--team` is your Vercel team slug.
+
+1. Stop the reviewer (`pnpm factory down`). Open a non-draft PR in `$REPO`. Then run:
+
+   ```sh
+   pnpm factory bridge-verify --url $URL --repo $REPO --pr <PR> \
+     --webhook-secret-file $SECRET --producer $PRINCIPAL --evidence .evidence/bridge
+   ```
+
+2. Run the same command with `--repository-access` added. Add `--disallowed-repo <owner>/<a repository the App cannot read>` to also check the token's scope.
+3. Start the reviewer (`pnpm factory up`). Then run:
+
+   ```sh
+   pnpm factory publication-verify --url $URL --repo $REPO --pr <PR> \
+     --producer $PRINCIPAL --reviewer-actor $PRINCIPAL+reviewer --evidence .evidence/publication
+   ```
+
+4. Run:
+
+   ```sh
+   pnpm factory verify --restart --provider-failure --evidence .evidence/runtime
+   ```
+
+5. Write the fixture branches once, and push them to `$REPO`:
+
+   ```sh
+   pnpm factory board-verify --fixture-repository <empty folder>
+   ```
+
+   Add `REVIEW_ACCEPTANCE_FIXTURES=on` to `.env` and run `pnpm factory up`. Then run the command below. It asks you to open the acceptance PR between the fixture branches.
+
+   ```sh
+   pnpm factory board-verify --team <team> --repo $REPO --evidence .evidence/board
+   ```
+
+   Remove `REVIEW_ACCEPTANCE_FIXTURES` from `.env` and run `pnpm factory up` again. The reviewer reads staged fixtures only while it is on.
+
+6. Seed PRs in `$REPO`: one general PR with no linked requirements, and if you can, one Spec PR and one PR that gives INCOMPLETE. Then run:
+
+   ```sh
+   pnpm factory journey-verify --url $URL --repo $REPO --webhook-secret-file $SECRET \
+     --producer $PRINCIPAL --reviewer-actor $PRINCIPAL+reviewer --team <team> \
+     --general-pr <PR> [--spec-pr <PR>] [--incomplete-pr <PR>] --evidence .evidence/journey
+   ```
+
+   It names every missing prerequisite as a blocker, and exits 0 only when nothing is blocked.
+
+7. Agent pairing on the deployed bridge has no `*-verify` command yet. Prove it by hand after the bridge is deployed with `AGENT_ADMIN_SECRET` and the registry grants:
+   1. `pnpm factory pair create --name <machine> --agents reviewer`, then `pnpm factory setup --name <machine>` with that code. Check the `✓ Paired` line.
+   2. Pair again with the same code. Check that the bridge refuses it as `already_used`. This proves the hosted `duplicate_id` behavior.
+   3. `pnpm factory agents`. Check the machine is `active`, and `LAST SEEN` is set after the reviewer ran.
+   4. `pnpm factory pair rotate`, then `down` and `up`. Check that the reviewer log names the machine, and `agents` shows the old key as `rotated`.
+   5. `pnpm factory agents revoke <machine>`. Check that the reviewer stops within 15 minutes with a "revoked" message, and pair it again.
+
+`pnpm factory --help` gives every option of each command.
 
 ## Step 7: First real review
 
 1. Open a non-draft PR in an enabled repository.
-2. On Board, see the review task in the `review` channel. The bridge is its owner.
+2. On Board, see the review task in the `review` channel. Its producer is the bridge (`<principal>+bridge`).
 3. In the reviewer log, see the claim, the review and the completion.
 4. On the PR, see 👀 while the reviewer works, then one review on the reviewed commit: an approval for a PASS, a comment otherwise. 👀 changes to 👍 (PASS), 👎 (FAIL) or 😕 (INCOMPLETE).
 5. On the task, see the `publication=published` label.
+
+When a new commit gets its review, the bridge dismisses its own earlier approvals on the PR. The PR then shows only the latest verdict as an approval. A person's approval is never dismissed.
 
 If a review fails, close and reopen the PR to retry it. Nothing else retries it. A new commit on the PR gets a new review and supersedes the old task.
 
 ## When something goes wrong
 
 - **See the review channel:** `pnpm factory board` (open tasks), `board read` (threads and labels), `board tail` (live events). When `review` is closed to everyone but the bridge, give yourself read access first: `npx @vercel/board@0.54.0 grants create --user <your Vercel email> --can 'review=read'`.
-- **A PR has no review task:** run `pnpm factory bridge-reconcile` (Step 4). It admits every eligible open PR that has no task, and duplicates nothing.
-- **A review was not published:** recover now instead of waiting for the five-minute schedule:
-
-  ```sh
-  curl -X POST -H "Authorization: Bearer $(cat ~/.access-guild/cron-secret)" \
-    https://<production domain>/api/github/publication-recovery
-  ```
-
-  A `failed` delivery is never retried on schedule. Its `publication` record names the cause (`permission`, `config`, `github` or `unavailable`). Fix the cause, then add `?task=<task id>&redeliver=1` to the same request. This does not reopen the task or run the review again.
+- **A PR has no review task:** the bridge missed or refused the delivery, for example while it or Board was down. The bridge does not check for missed deliveries itself. Do one of these:
+  1. In the GitHub App's settings, open **Advanced → Recent deliveries**, find the failed `pull_request` delivery and click **Redeliver**.
+  2. Push a new commit to the PR.
+- **A review was not published:** read the task's `publication` label and its last publication record (`pnpm factory board read`).
+  - `pending` with cause `unavailable`: GitHub did not answer. Board runs the watcher again after a wait. A publication gets at most five delivery attempts in all. After the fifth, the record is `failed`.
+  - `pending` with no cause: a delivery attempt started and was interrupted, for example when the function timed out. The next run treats an attempt older than two minutes as interrupted. It first looks on GitHub for a review it already posted, so it never posts a second one.
+  - `failed` or `withheld`: the record names the cause (`permission`, `config`, `github`, `unavailable`, `authority`, `report` or `stale`). Nothing delivers it again. There is no manual redelivery yet. Fix the cause, then push a new commit to the PR to get a new review.
+  - No publication record: the completion's wake-up never reached the bridge, for example because the watcher was not registered. Register it (Step 4), then push a new commit to the PR.
 - **The reviewer stopped claiming work:** a configuration or login failure stops the worker. Its log names the fix. Fix it, then run `pnpm factory up`.
 - **The bridge refuses this machine's key** (`unknown_key`, `key_revoked`): the key was revoked, rotated or replaced. Make a new pairing code and run `pnpm factory setup --name <machine>` again.
 
@@ -399,6 +461,5 @@ If a review fails, close and reopen the PR to retry it. Nothing else retries it.
 - **Unconfirmed Vercel behaviour:**
   - the watcher wake-up through Deployment Protection;
   - whether hosted `task.completed` events name the completing actor;
-  - the hosted `duplicate_id` behaviour;
-  - whether the plan allows the 300 s publication recovery function.
+  - the hosted `duplicate_id` behavior.
 - **Agent pairing rate limit is per function instance.** The pair and session routes count attempts in each running instance only, so the limit is best-effort.

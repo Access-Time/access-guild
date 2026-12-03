@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 /**
- * The agent pairing exchange between an agent machine and the GitHub bridge: pairing codes,
+ * The agent pairing exchange between an agent machine and the bridge: pairing codes,
  * pairing a machine's public key, session tokens and key rotation. The bridge's agent registry
  * holds each paired machine's record; these are only the requests and answers that cross HTTP,
  * and the exact texts a machine signs.

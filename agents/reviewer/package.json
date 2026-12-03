@@ -30,6 +30,6 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@access-guild/github": "workspace:*"
+    "@access-guild/bridge": "workspace:*"
   }
 }

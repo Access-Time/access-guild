@@ -3,7 +3,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
 import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
-import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { type Board, BoardError, type ThreadSummaryView } from "@vercel/board";
 import {
   bearerOf,
@@ -38,34 +37,15 @@ export interface BridgeAcceptanceOptions {
    * delivery must have superseded the older head's tasks.
    */
   expectSupersession?: boolean;
-  /** Check recovery of intake GitHub never delivered. */
-  recovery?: RecoveryOptions;
   /** Check the reviewer's repository access for the admitted task while it is claimed. */
   repositoryAccess?: RepositoryAccessCheck;
   evidenceDir?: string;
 }
 
 /**
- * Recovery exercise: before the run, with the App's webhook inactive (or the bridge
- * redeploying), the operator opened a non-draft PR in the repository, then made the webhook
- * active again. Only reconciliation can admit it.
- */
-export interface RecoveryOptions {
-  /** Deployed reconciliation URL, e.g. https://<project>.vercel.app/api/github/reconcile. */
-  url: string;
-  /** Operator-held copy of the bridge project's `CRON_SECRET`. */
-  cronSecret: string;
-  /** The PR opened while webhook delivery was off. */
-  missedPr: number;
-  /** Seconds to wait for a scheduled run to recover it; runs come every five minutes. */
-  scheduleWaitSeconds: number;
-}
-
-/**
  * Repository access exercise: the reviewer claims the admitted task through the deployed
  * bridge's Board gateway, then asks its repository-access route for access, both with the
- * reviewer's bearer: a session token for this machine's paired agent key, or the legacy reviewer
- * access key (the bridge project's `REVIEWER_ACCESS_KEY`).
+ * reviewer's bearer: a session token for this machine's paired agent key.
  */
 export interface RepositoryAccessCheck {
   /** e.g. https://<project>.vercel.app/api/github/repository-access */
@@ -78,71 +58,11 @@ export interface RepositoryAccessCheck {
   githubApiUrl?: string;
 }
 
-/** One PR as a reconciliation run reports it. */
-export interface ReconciledPullRequest {
-  repository: string;
-  pr: number;
-  outcome: string;
-  taskId?: string;
-  reason?: string;
-}
-
-export interface ReconciliationRun {
-  status: number;
-  outcome: string | undefined;
-  scan?: { total: number; from: number; visited: number; next: number; unreached?: number };
-  repositories: { repository: string; outcome: string; reason?: string }[];
-  pullRequests: ReconciledPullRequest[];
-}
-
-/**
- * Runs reconciliation on demand over every enabled repository's open PRs, one window after
- * another from the start of the list, as the operator does when enabling or recovering the
- * bridge. Never prints the secret.
- */
-export async function reconcileOnDemand(
-  url: string,
-  cronSecret: string,
-  doFetch: typeof fetch = fetch,
-): Promise<ReconciliationRun[]> {
-  const runs: ReconciliationRun[] = [];
-  let from = 0;
-  do {
-    const target = new URL(url);
-    target.searchParams.set("from", String(from));
-    const response = await doFetch(target, {
-      method: "POST",
-      headers: { authorization: `Bearer ${cronSecret}` },
-    });
-    let json: Partial<ReconciliationRun> = {};
-    try {
-      json = (await response.json()) as Partial<ReconciliationRun>;
-    } catch {}
-    const run: ReconciliationRun = {
-      status: response.status,
-      outcome: json.outcome,
-      ...(json.scan ? { scan: json.scan } : {}),
-      repositories: json.repositories ?? [],
-      pullRequests: json.pullRequests ?? [],
-    };
-    runs.push(run);
-    // Stop on a run that did not scan, or that stopped short of its window.
-    if (!run.scan || run.scan.unreached) break;
-    from = run.scan.next;
-  } while (from !== 0 && runs.length < 100);
-  return runs;
-}
-
 export interface BridgeAcceptanceDependencies {
   /** The operator's handle on the team Board (their Vercel login), never the bridge's. */
   board: Board;
   /** Whether the Docker reviewer is running; admission must not depend on it. */
   reviewerRunning: () => boolean;
-  /**
-   * Cron jobs registered for the project's production deployment as Vercel reports them, or
-   * null when they could not be read. Needed with `recovery`.
-   */
-  deployedCrons?: () => Promise<{ path: string; schedule: string }[] | null>;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   /** Milliseconds clock timing deliveries against GitHub's deadline. */
@@ -410,7 +330,7 @@ export async function bridgeAcceptance(
       taskId,
       `${(await bearerOf(check.key)).slice(0, -2)}${(await bearerOf(check.key)).endsWith("xx") ? "yy" : "xx"}`,
     );
-    record("repository access refuses a wrong reviewer access key", wrong.status === 401, {
+    record("repository access refuses a wrong session token", wrong.status === 401, {
       status: wrong.status,
     });
     const granted = await askForAccess(check, taskId, await bearerOf(check.key));
@@ -553,7 +473,6 @@ export async function bridgeAcceptance(
       status: refused.status,
     });
   }
-  if (options.recovery) await recoveryChecks(options.recovery);
 
   // GitHub's own deliveries are timed only in its delivery log; the operator's signed ones
   // travel the same admission path and are timed here.
@@ -573,159 +492,11 @@ export async function bridgeAcceptance(
   );
   return finish();
 
-  /**
-   * Missed-intake recovery: the schedule is registered and protected, a scheduled run recovered
-   * the PR whose delivery was missed, and an operator run converges on existing work.
-   */
-  async function recoveryChecks(recovery: RecoveryOptions): Promise<void> {
-    const crons = (await deps.deployedCrons?.()) ?? null;
-    record(
-      "reconciliation is scheduled every five minutes on the production deployment",
-      crons?.some(
-        (cron) => cron.path === RECONCILE_CRON.path && cron.schedule === RECONCILE_CRON.schedule,
-      ) === true,
-      {
-        crons,
-        hint:
-          crons === null
-            ? "Could not read the project's cron jobs: run from a linked checkout with the Vercel CLI logged in."
-            : undefined,
-      },
-    );
-
-    const invoke = async (authorization: string | null) => {
-      const headers: Record<string, string> = {};
-      if (authorization !== null) headers.authorization = authorization;
-      const response = await doFetch(recovery.url, { method: "POST", headers });
-      let json: Record<string, unknown> | null = null;
-      try {
-        json = (await response.json()) as Record<string, unknown>;
-      } catch {}
-      return { status: response.status, json };
-    };
-    for (const [name, authorization] of [
-      ["without a secret", null],
-      ["with a wrong secret", `Bearer acceptance-wrong-${randomUUID()}`],
-    ] as const) {
-      const refused = await invoke(authorization);
-      record(
-        `reconciliation ${name} is refused by the bridge itself`,
-        refused.status === 401 && refused.json?.outcome === "rejected",
-        {
-          status: refused.status,
-          hint: refused.json
-            ? undefined
-            : "Not the bridge's answer: is Deployment Protection intercepting the route?",
-        },
-      );
-    }
-
-    // A scheduled run, not the operator, admits the PR whose opening was never delivered.
-    const sourceOf = (summary: ThreadSummaryView) => {
-      try {
-        return parseReviewTaskText(summary.message.text).source;
-      } catch {
-        return undefined;
-      }
-    };
-    let missed: ThreadSummaryView[] = [];
-    let recovered: ThreadSummaryView | undefined;
-    for (let waited = 0; ; waited += 15) {
-      missed = await tasksFor(options.repository, recovery.missedPr);
-      recovered = missed.find((task) => {
-        const source = sourceOf(task);
-        return source?.kind === "github-reconciliation" && source.run === "scheduled";
-      });
-      if (recovered || waited >= recovery.scheduleWaitSeconds) break;
-      await sleep(15_000);
-    }
-    const delivered = missed.filter((task) => sourceOf(task)?.kind === "github-webhook");
-    record("no webhook delivery admitted the missed PR", delivered.length === 0, {
-      pr: recovery.missedPr,
-      hint:
-        delivered.length === 0
-          ? undefined
-          : "Open the PR while the App's webhook is inactive, then reactivate it.",
-    });
-    const recoveredSource = recovered ? sourceOf(recovered) : undefined;
-    record("the five-minute schedule recovered the missed PR", recovered !== undefined, {
-      pr: recovery.missedPr,
-      taskId: recovered?.message.id ?? null,
-      owner: recovered?.message.task?.owner,
-      source: recoveredSource,
-      hint: recovered
-        ? undefined
-        : "No scheduled run admitted it: is the team on Pro or Enterprise, is CRON_SECRET set on the current production deployment, and does the Cron Jobs tab list the job?",
-    });
-    if (recovered) {
-      record(
-        "recovered task's owner is the whitelisted bridge principal",
-        recovered.message.task?.owner === options.producer,
-        { owner: recovered.message.task?.owner },
-      );
-    }
-
-    // On demand, as when enabling or recovering the bridge: work already on Board is current.
-    const runs = await reconcileOnDemand(recovery.url, recovery.cronSecret, doFetch);
-    const reported = runs.flatMap((run) => run.pullRequests);
-    record(
-      "operator-invoked reconciliation completes",
-      runs.every((run) => run.status === 200 && run.outcome === "reconciled"),
-      {
-        runs: runs.map((run) => ({
-          status: run.status,
-          outcome: run.outcome,
-          scan: run.scan,
-          failed: [...run.repositories, ...run.pullRequests].filter(
-            (entry) => entry.outcome !== "listed" && entry.outcome !== "current",
-          ),
-        })),
-      },
-    );
-    const of = (pr: number) =>
-      reported.find((entry) => entry.repository === options.repository && entry.pr === pr);
-    const missedOutcome = of(recovery.missedPr);
-    record(
-      "operator run finds the missed PR's recovered task without a second one",
-      recovered !== undefined &&
-        missedOutcome?.outcome === "current" &&
-        missedOutcome.taskId === recovered.message.id,
-      { outcome: missedOutcome?.outcome ?? null, taskId: missedOutcome?.taskId },
-    );
-    const deliveredOutcome = of(options.pr);
-    record(
-      "operator run finds GitHub's delivered task without a second one",
-      deliveredOutcome?.outcome === "current" && deliveredOutcome.taskId === task.id,
-      { outcome: deliveredOutcome?.outcome ?? null, taskId: deliveredOutcome?.taskId },
-    );
-    const automaticPerHead = async (pr: number) => {
-      const counts = new Map<string, number>();
-      for (const summary of await tasksFor(options.repository, pr)) {
-        if (summary.message.labels?.trigger !== "automatic") continue;
-        const headOf = summary.message.labels?.head ?? "";
-        counts.set(headOf, (counts.get(headOf) ?? 0) + 1);
-      }
-      return [...counts.values()];
-    };
-    const counts = [
-      ...(await automaticPerHead(options.pr)),
-      ...(await automaticPerHead(recovery.missedPr)),
-    ];
-    record(
-      "reconciliation left one automatic task per head",
-      counts.length > 0 && counts.every((count) => count === 1),
-      { counts },
-    );
-  }
-
   async function finish(): Promise<boolean> {
     const passed = checks.length > 0 && checks.every((check) => check.status === "PASS");
     if (options.evidenceDir) {
       const report = `${JSON.stringify({ at: new Date().toISOString(), url: options.url, checks }, null, 2)}\n`;
-      if (
-        report.includes(options.webhookSecret) ||
-        (options.recovery && report.includes(options.recovery.cronSecret))
-      ) {
+      if (report.includes(options.webhookSecret)) {
         console.log("FAIL  evidence would contain a secret; not written");
         return false;
       }

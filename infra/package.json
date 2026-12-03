@@ -13,7 +13,7 @@
   "dependencies": {
     "@access-guild/agent-runtime": "workspace:*",
     "@access-guild/contracts": "workspace:*",
-    "@access-guild/github": "workspace:*",
+    "@access-guild/bridge": "workspace:*",
     "@vercel/board": "0.54.0"
   },
   "devDependencies": {

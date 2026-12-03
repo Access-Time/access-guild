@@ -7,6 +7,7 @@ import { parseReviewReport, parseReviewResult } from "@access-guild/contracts/re
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acceptanceFixtures } from "./acceptance-fixtures.ts";
 import { boardVerifyFixtures } from "./acceptance-review.ts";
+import { reviewerCredential } from "./board-access.ts";
 import { runtimeAnalysis } from "./board-runtime.ts";
 import { type ReviewWorker, startReviewWorker } from "./review-worker.ts";
 import {
@@ -129,6 +130,7 @@ async function startReviewer({ fixtures = true }: { fixtures?: boolean } = {}) {
     analysis: runtimeAnalysis(
       { REVIEW_WORKSPACE_DIR: root, ...(fixtures ? { REVIEW_ACCEPTANCE_FIXTURES: "on" } : {}) },
       eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "reviewer" }),
+      reviewerCredential(board.settings),
     ),
     log: (line) => logs.push(line),
     retryDelayMs: 0,
@@ -236,7 +238,7 @@ describe("review tasks worked through the reviewer's real analysis", () => {
       (state) => state?.state === "failed",
       20_000,
     );
-    expect(task?.reason).toMatch(/^config: Repository access is not set up: GITHUB_BRIDGE_URL/);
+    expect(task?.reason).toMatch(/^config: Repository access is not set up: BRIDGE_URL/);
     expect(eve?.sessions).toEqual([]);
     // The worker logs the halt only after Board took the failure, so wait for it.
     const log = await until(
@@ -244,7 +246,7 @@ describe("review tasks worked through the reviewer's real analysis", () => {
       (text) => /halted: /.test(text),
       5_000,
     );
-    expect(log).toMatch(/halted: .*bridge-access/);
+    expect(log).toMatch(/halted: .*pnpm factory setup/);
   }, 30_000);
 
   it("serves a staged bridge request through the bridge while acceptance fixtures are off", async () => {
@@ -258,7 +260,7 @@ describe("review tasks worked through the reviewer's real analysis", () => {
       (state) => state?.state === "failed",
       20_000,
     );
-    expect(task?.reason).toMatch(/GITHUB_BRIDGE_URL/);
+    expect(task?.reason).toMatch(/BRIDGE_URL/);
     expect(eve?.sessions).toEqual([]);
   }, 30_000);
 
@@ -280,7 +282,7 @@ describe("review tasks worked through the reviewer's real analysis", () => {
       (state) => state?.state === "failed",
       20_000,
     );
-    expect(task?.reason).toMatch(/GITHUB_BRIDGE_URL/);
+    expect(task?.reason).toMatch(/BRIDGE_URL/);
     expect(eve?.sessions).toEqual([]);
   }, 30_000);
 });

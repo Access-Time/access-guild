@@ -10,7 +10,7 @@ import {
   type BoardGateway,
   GATEWAY_ADMIN_SECRET,
   startBoardGateway,
-} from "@access-guild/github/board-gateway";
+} from "@access-guild/bridge/board-gateway";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   agentsTable,

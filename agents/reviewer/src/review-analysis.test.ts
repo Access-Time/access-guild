@@ -550,14 +550,10 @@ describe("general review of a pinned PR snapshot", () => {
   it("stops for the operator only when repository access is not set up, and fails just the task when it is refused", async () => {
     repo = createFixtureRepository();
     for (const [error, kind, message] of [
-      [
-        new RepositoryAccessUnconfigured("GITHUB_BRIDGE_URL is not set"),
-        "config",
-        /GITHUB_BRIDGE_URL/,
-      ],
+      [new RepositoryAccessUnconfigured("BRIDGE_URL is not set"), "config", /BRIDGE_URL/],
       [
         new RepositoryAccessRefused(
-          "GitHub bridge refused repository access (403: acme/web is not an enabled repository)",
+          "bridge refused repository access (403: acme/web is not an enabled repository)",
         ),
         "access-refused",
         /acme\/web.*not an enabled repository/,

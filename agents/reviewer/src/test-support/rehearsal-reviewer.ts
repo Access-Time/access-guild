@@ -3,7 +3,7 @@ import { startBoardRuntime } from "../board-runtime.ts";
 /**
  * The reviewer's Board runtime as its own process, for rehearsals of hosted acceptance: the
  * runtime the Eve server starts in the container, configured by the same environment
- * (`BOARD_REVIEW_CHANNEL`, `BOARD_TRUSTED_PRODUCER`, `GITHUB_BRIDGE_URL`, `BRIDGE_KEY_FILE`,
+ * (`BOARD_REVIEW_CHANNEL`, `BOARD_TRUSTED_PRODUCER`, `BRIDGE_URL`, `AGENT_KEY_FILE`,
  * `REVIEW_WORKSPACE_DIR`, `PORT` and `EVE_KEY_FILE` of the Eve API), with short leases from
  * `REHEARSAL_LEASE_SECONDS`. It logs to stdout as the container does. SIGKILL ends it without
  * releasing its claim, as a killed container does; SIGTERM stops it as a shutdown does.

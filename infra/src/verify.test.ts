@@ -7,19 +7,17 @@ const reviewer = (overrides: {
 }) => ({
   Mounts: overrides.mounts ?? [
     {
-      Source: "/srv/factory/.state/reviewer/bridge-key",
-      Destination: "/run/secrets/reviewer_bridge_key",
+      Source: "/srv/factory/.state/reviewer/agent-key",
+      Destination: "/run/secrets/reviewer_agent_key",
     },
   ],
   Config: {
-    Env: overrides.env ?? [
-      "GITHUB_BRIDGE_URL=https://bridge.example.test/api/github/repository-access",
-    ],
+    Env: overrides.env ?? ["BRIDGE_URL=https://bridge.example.test/api/github/repository-access"],
   },
 });
 
 describe("Board credentials in the reviewer container", () => {
-  it("finds none when the reviewer has only its reviewer access key", () => {
+  it("finds none when the reviewer has only its agent key", () => {
     expect(boardCredentialsInReviewer(reviewer({}))).toEqual([]);
   });
 
@@ -61,13 +59,13 @@ describe("Board credentials in the reviewer container", () => {
 describe("ranOnModel", () => {
   it("accepts the dotted version Eve's replayed stream gives for a dashed model id", () => {
     const turn = {
-      modelIds: ["model-endpoint/claude-opus-5-5", "model-endpoint/claude-opus-5.5"],
+      modelIds: ["model-api/claude-opus-5-5", "model-api/claude-opus-5.5"],
     };
     expect(ranOnModel(turn, "claude-opus-5-5")).toBe(true);
   });
 
   it("refuses another model, and a turn with no model run", () => {
-    expect(ranOnModel({ modelIds: ["model-endpoint/gpt-6.2-sol"] }, "claude-opus-5-5")).toBe(false);
+    expect(ranOnModel({ modelIds: ["model-api/gpt-6.2-sol"] }, "claude-opus-5-5")).toBe(false);
     expect(ranOnModel({ modelIds: [] }, "claude-opus-5-5")).toBe(false);
   });
 });

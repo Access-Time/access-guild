@@ -284,14 +284,14 @@ describe("a Board worker for another task type", () => {
     const first = await admit();
     const second = await admit();
     const { worker } = await start(async () => {
-      throw new AttemptError("auth", "the model endpoint refused the client key", "renew the key");
+      throw new AttemptError("auth", "the model API refused the client key", "renew the key");
     });
 
     expect((await worker.consider(first)).outcome).toBe("failed");
-    expect((await taskOf(first))?.reason).toBe("auth: the model endpoint refused the client key");
+    expect((await taskOf(first))?.reason).toBe("auth: the model API refused the client key");
     expect(await worker.consider(second)).toEqual({
       outcome: "skipped",
-      reason: "worker halted: auth failure: the model endpoint refused the client key",
+      reason: "worker halted: auth failure: the model API refused the client key",
     });
     expect((await taskOf(second))?.state).toBe("ready");
   });
@@ -301,12 +301,12 @@ describe("a Board worker for another task type", () => {
     const run = vi.fn(built);
     const down = await start(run, {
       modelCheck: async () => {
-        throw new Error("503 from the model endpoint");
+        throw new Error("503 from the model API");
       },
     });
     expect(await down.worker.consider(id)).toEqual({
       outcome: "released",
-      reason: "the model endpoint cannot serve the model: 503 from the model endpoint",
+      reason: "the model API cannot serve the model: 503 from the model API",
     });
     expect((await taskOf(id))?.state).toBe("ready");
     expect(await recordKinds(id)).toEqual([]);

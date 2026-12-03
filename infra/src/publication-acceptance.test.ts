@@ -1,14 +1,14 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { delivery, pullRequestEvent } from "@access-guild/github/deliveries";
+import { delivery, pullRequestEvent } from "@access-guild/bridge/deliveries";
 import {
   BRIDGE_PRINCIPAL,
   REVIEWER_ACTOR,
   type Rehearsal,
   reviewerCompletes,
   startRehearsal,
-} from "@access-guild/github/rehearsal";
+} from "@access-guild/bridge/rehearsal";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { publicationAcceptance } from "./publication-acceptance.ts";
 
@@ -72,7 +72,7 @@ describe("publication-verify rehearsal", () => {
       },
       {
         board: rehearsal.team,
-        registeredWatchers: async () => ["github-publisher"],
+        registeredWatchers: async () => ["publisher"],
         // The double serves reads only to its own installation tokens: the latest one stands in
         // for the operator's read token at GitHub.
         fetch: (input, init) =>

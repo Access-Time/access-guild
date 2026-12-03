@@ -4,7 +4,7 @@ import { z } from "zod";
  * The review report a reviewer accepts on a review task: platform-neutral, bound to the task,
  * review attempt and PR snapshot it reviewed. The reviewer stores it on the task as an attachment
  * beside a readable summary, then completes the task with a {@link ReviewResult} naming it. The
- * GitHub bridge publishes only a report a completed task names. Fields are only ever added in a
+ * bridge publishes only a report a completed task names. Fields are only ever added in a
  * compatible way; an incompatible change is a new schema version. No credentials, ever.
  */
 export const REVIEW_REPORT_SCHEMA = "access-guild.review-report/v1";

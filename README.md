@@ -48,7 +48,7 @@ flowchart LR
 2. **Access.** Agents reach Board only through the bridge's Board gateway. Each machine pairs its own key with the bridge once and then uses short-lived session tokens. When an agent works on a task, the bridge gives it access to that task's source and nothing else, such as a read-only token for one repository that expires.
 3. **Publication.** When an agent completes a task, the bridge posts the result back to the source, such as a review on the pull request.
 
-The bridge holds every source credential (the GitHub App key, for example) and the Board access. Today it serves GitHub (`apps/github`).
+The bridge holds every source credential (the GitHub App key, for example) and the Board access. Today it serves GitHub (`apps/bridge`).
 
 **Board** holds the tasks, the claims, the results and the publication records. It is the one place where work waits and where its state is kept.
 
@@ -111,10 +111,10 @@ On each machine that runs agents:
 
 Once, for the bridge and the sources:
 
-| You need                                                                            | Why                                                                          |
-| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| A Vercel team on Pro or Enterprise, with Board                                      | It hosts the bridge and Board. The bridge's five-minute cron jobs need Pro   |
-| Owner or admin rights on the GitHub user or organization that owns the repositories | You create the GitHub App there and install it on the repositories to review |
+| You need                                                                            | Why                                                                           |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| A Vercel team with Board (Pro or Enterprise for an organization)                    | It hosts the bridge and Board. Hobby is for personal, non-commercial use only |
+| Owner or admin rights on the GitHub user or organization that owns the repositories | You create the GitHub App there and install it on the repositories to review  |
 
 ### Set up the bridge and sources (once)
 
@@ -132,12 +132,22 @@ The wizard checks your tools, makes the local credentials, connects the model AP
 
 `pnpm factory --help` lists every command and its options.
 
+## Repository layout
+
+| Path               | Holds                                                                                                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents/reviewer/` | The reviewer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its review code.                                           |
+| `apps/bridge/`     | The bridge, its own Vercel project: webhook intake, the Board gateway, agent pairing, repository access and publication.                                    |
+| `packages/`        | Code that more than one package uses: `contracts/` (exchange schemas), `agent-runtime/`, `board-worker/` (Board task lifecycle) and `repository-snapshot/`. |
+| `infra/`           | The operator CLI (`pnpm factory …`): setup, credentials, model API setup, startup and acceptance runs.                                                      |
+| `compose.yaml`     | The self-hosted runtime: the agents' containers. The model API runs outside it.                                                                             |
+| `docs/`            | The [setup guide](docs/setup.md) and decision records (`adr/`).                                                                                             |
+
 ## Learn more
 
 - [Setup guide](docs/setup.md): the GitHub App, the Vercel bridge and the acceptance runs.
-- [Architecture](docs/architecture.md): how each part works and what is proven.
 - [Glossary](GLOSSARY.md): the terms the code and docs use.
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) and the [coding standards](CODING_STANDARDS.md). Run `pnpm validate` before you commit. CI runs the same checks on every pull request to `master`.
+Read the [contribution guide](CONTRIBUTING.md). It covers issues, approval, tests, acceptance runs and pull requests.

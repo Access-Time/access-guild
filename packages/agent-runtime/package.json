@@ -11,7 +11,7 @@
     "./bearer-auth": "./src/bearer-auth.ts",
     "./credentials": "./src/credentials.ts",
     "./eve-session": "./src/eve-session.ts",
-    "./model-endpoint": "./src/model-endpoint.ts"
+    "./model-api": "./src/model-api.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

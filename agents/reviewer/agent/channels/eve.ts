@@ -11,7 +11,7 @@ const authenticate: EveAuthFn = (request) => authenticateOperator(request, keyFi
 export default eveChannel({
   auth: authenticate,
   // An operator-authenticated caller (the Board worker) tags the session with its review attempt
-  // as `clientContext.attempt`. It becomes the session title, which diagnostics record, and an
+  // as `clientContext.attempt`. It becomes the session title and an
   // attribute of the session's authenticated identity, which selects the attempt's snapshot for
   // the review tools. The model sees neither and cannot change them.
   onMessage(ctx) {

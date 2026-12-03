@@ -1,11 +1,11 @@
 import { AgentSessionRefused } from "@access-guild/agent-runtime/agent-session";
 import { type EveSessions, eveSessions } from "@access-guild/agent-runtime/eve-session";
-import { checkModel } from "@access-guild/agent-runtime/model-endpoint";
+import { checkModel } from "@access-guild/agent-runtime/model-api";
 import { BoardError } from "@vercel/board";
 import { acceptanceFixtures, acceptanceFixturesEnabled } from "./acceptance-fixtures.ts";
 import { boardSettings, type ReviewerCredential, reviewerBoardAccess } from "./board-access.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
-import { endpointModelConfig } from "./model-endpoint.ts";
+import { modelApiConfig } from "./model-api.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
 import { bridgeRepositorySource, repositoryWorkspace } from "./review-repository.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
@@ -38,19 +38,19 @@ async function eveReady(baseUrl: string, signal: AbortSignal): Promise<void> {
 
 /**
  * The review analysis the Board worker runs: real Eve sessions over the attempt's pinned snapshot,
- * with repository access from the GitHub bridge for the task the reviewer holds. Only when the
+ * with repository access from the bridge for the task the reviewer holds. Only when the
  * operator set `REVIEW_ACCEPTANCE_FIXTURES=on` for `pnpm factory board-verify`, a task the bridge
  * admitted for that run is read from the fixture it staged for its request instead (see
  * `acceptanceFixtures`); otherwise staged files are never read. Repository access is checked
- * when a review needs it, with `credential` (the reviewer's paired session or its legacy key,
- * read from `BRIDGE_KEY_FILE` when none is given): a missing bridge URL or a refused credential
+ * when a review needs it, with `credential`, the reviewer's paired session: a missing bridge URL
+ * or a refused credential
  * fails that task as a configuration problem and halts the worker, with the fix in the cause; a
  * repository the bridge refuses fails only its task.
  */
 export function runtimeAnalysis(
   env: NodeJS.ProcessEnv,
   sessions: EveSessions,
-  credential?: ReviewerCredential,
+  credential: ReviewerCredential,
 ): ReviewAnalysis {
   const workspace = repositoryWorkspace(env.REVIEW_WORKSPACE_DIR ?? DEFAULT_WORKSPACE_DIR);
   const fixtures = acceptanceFixturesEnabled(env) ? acceptanceFixtures(workspace.root) : null;
@@ -60,10 +60,8 @@ export function runtimeAnalysis(
     sourceFor: ({ request, taskId, signal }) =>
       fixtures?.sourceFor(request) ??
       bridgeRepositorySource({
-        bridgeUrl: env.GITHUB_BRIDGE_URL?.trim() ?? "",
-        ...(credential
-          ? { credential }
-          : { keyFile: env.BRIDGE_KEY_FILE ?? DEFAULT_SECRET_FILES.bridgeKey }),
+        bridgeUrl: env.BRIDGE_URL?.trim() ?? "",
+        credential,
         taskId,
         repository: { id: request.repository.id, fullName: request.repository.fullName },
         headSha: request.pullRequest.head.sha,
@@ -78,10 +76,10 @@ export interface BoardRuntime {
 
 /**
  * Starts the reviewer's Board lifecycle inside the Eve server process: it waits for Eve to be
- * ready, gets its first session token when the machine is paired, confirms the actor the Board
- * gateway gives it, then runs the review worker. Returns null when no review channel is
- * configured. A partial configuration, or neither a paired agent key nor a legacy reviewer access
- * key, throws, which stops startup with the cause. A bridge that refuses the machine's key, or a
+ * ready, gets its first session token for the machine's paired agent key, confirms the actor the
+ * Board gateway gives it, then runs the review worker. Returns null when no review channel is
+ * configured. A partial configuration, or no paired agent key, throws, which stops startup with
+ * the cause. A bridge that refuses the machine's key, or a
  * gateway that rejects its credential (401), is a configuration error: nothing is claimed until
  * the operator fixes it and restarts the reviewer. A bridge or gateway that cannot answer is
  * retried, as a Board outage is.
@@ -133,9 +131,8 @@ export function startBoardRuntime(
       try {
         await access.ready();
         const me = await board.me();
-        const machine = credential.session?.name();
         log(
-          `Board identity ${me.actor} through the Board gateway; working channel ${settings.channel} for ${settings.trustedProducer} (${machine ? `paired machine ${machine}` : "legacy reviewer access key"})`,
+          `Board identity ${me.actor} through the Board gateway; working channel ${settings.channel} for ${settings.trustedProducer} (paired machine ${credential.session.name()})`,
         );
         break;
       } catch (error) {
@@ -147,9 +144,7 @@ export function startBoardRuntime(
         }
         if (error instanceof BoardError && error.status === 401) {
           log(
-            credential.mode === "paired"
-              ? `halted: config failure: Board gateway rejected this machine's session token (401 ${error.code}). Pair this machine again (\`pnpm factory setup\` with a new pairing code) and restart the reviewer (\`pnpm factory up\`); no work is claimed.`
-              : "halted: config failure: Board gateway rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ. Fix it (run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY, or pair this machine with `pnpm factory setup`) and restart the reviewer (`pnpm factory up`); no work is claimed.",
+            `halted: config failure: Board gateway rejected this machine's session token (401 ${error.code}). Pair this machine again (\`pnpm factory setup\` with a new pairing code) and restart the reviewer (\`pnpm factory up\`); no work is claimed.`,
           );
           return;
         }
@@ -183,11 +178,10 @@ export function startBoardRuntime(
       trustedProducer: settings.trustedProducer,
       deadlineMs: settings.deadlineMs,
       analysis,
-      credential: credential.mode,
       // Each claimed task first checks that this reviewer's model can serve it; when it cannot,
       // the task goes back to ready for any reviewer whose model can.
-      ...(env.MODEL_ENDPOINT_URL
-        ? { modelCheck: (signal: AbortSignal) => checkModel(endpointModelConfig(env), signal) }
+      ...(env.MODEL_API_URL
+        ? { modelCheck: (signal: AbortSignal) => checkModel(modelApiConfig(env), signal) }
         : {}),
       log,
     });

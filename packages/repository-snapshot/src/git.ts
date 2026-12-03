@@ -62,7 +62,7 @@ const HARDENED: Record<string, string> = {
 
 /**
  * Environment variables that would make git print requests (and their headers) or read other
- * configuration, and the agent's Board connection (`BOARD_TOKEN` holds the agent's access key).
+ * configuration, and the agent's Board connection (`BOARD_TOKEN` holds the agent's session token).
  */
 const STRIPPED = /^(GIT_|BOARD_|SSH_ASKPASS$|XDG_CONFIG_HOME$)/;
 

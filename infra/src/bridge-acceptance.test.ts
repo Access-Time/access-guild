@@ -1,20 +1,13 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { delivery, pullRequestEvent, WEBHOOK_SECRET } from "@access-guild/github/deliveries";
-import {
-  BRIDGE_PRINCIPAL,
-  CRON_SECRET,
-  REVIEWER_ACCESS_KEY,
-  type Rehearsal,
-  startRehearsal,
-} from "@access-guild/github/rehearsal";
+import { delivery, pullRequestEvent, WEBHOOK_SECRET } from "@access-guild/bridge/deliveries";
+import { BRIDGE_PRINCIPAL, type Rehearsal, startRehearsal } from "@access-guild/bridge/rehearsal";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   type BridgeAcceptanceDependencies,
   type BridgeAcceptanceOptions,
   bridgeAcceptance,
-  type RecoveryOptions,
 } from "./bridge-acceptance.ts";
 
 /**
@@ -27,24 +20,11 @@ const OPENED = { ...repo, number: 12, headSha: "1".repeat(40), baseSha: "2".repe
 const DRAFT = { ...OPENED, number: 13, draft: true };
 const FORK = { ...OPENED, number: 14, fork: { fullName: "contributor/web", id: 5005 } };
 const UNCHANGED = { ...OPENED, number: 15 };
-/** Opened while the App's webhook was inactive: GitHub never delivers it. */
-const MISSED = { ...OPENED, number: 16, headSha: "4".repeat(40) };
-
 let rehearsal: Rehearsal;
+/** The session token of the reviewer machine paired with the rehearsal's bridge. */
+let sessionToken: string;
 let options: BridgeAcceptanceOptions;
 let deps: BridgeAcceptanceDependencies;
-
-/** A run of the five-minute cron, as Vercel's scheduler invokes the production deployment. */
-async function scheduleFires() {
-  const response = await fetch(rehearsal.reconcileUrl, {
-    headers: {
-      "user-agent": "vercel-cron/1.0",
-      "x-vercel-cron-schedule": "*/5 * * * *",
-      authorization: `Bearer ${CRON_SECRET}`,
-    },
-  });
-  expect(response.status).toBe(200);
-}
 
 /** A delivery as GitHub itself sends it to the bridge. */
 async function githubDelivers(event: Record<string, unknown>) {
@@ -74,15 +54,8 @@ beforeAll(async () => {
   rehearsal.github.addPullRequest(pushed);
   await githubDelivers(pullRequestEvent(pushed, { action: "synchronize" }));
   await githubDelivers(pullRequestEvent(UNCHANGED));
-  rehearsal.github.addPullRequest(MISSED);
-  await scheduleFires();
-  deps = {
-    board: rehearsal.team,
-    reviewerRunning: () => false,
-    // What the deployment registers from its build output.
-    deployedCrons: async () =>
-      JSON.parse(readFileSync(join(rehearsal.outputDir, "config.json"), "utf8")).crons,
-  };
+  ({ sessionToken } = await rehearsal.pairReviewer("bridge-verify"));
+  deps = { board: rehearsal.team, reviewerRunning: () => false };
   options = {
     url: rehearsal.webhookUrl,
     repository: "acme/web",
@@ -95,16 +68,10 @@ beforeAll(async () => {
     forkPr: FORK.number,
     disallowedRepository: "acme/secret-project",
     expectSupersession: true,
-    recovery: {
-      url: rehearsal.reconcileUrl,
-      cronSecret: CRON_SECRET,
-      missedPr: MISSED.number,
-      scheduleWaitSeconds: 0,
-    },
     repositoryAccess: {
       url: rehearsal.repositoryAccessUrl,
       gatewayUrl: rehearsal.boardGatewayUrl,
-      key: REVIEWER_ACCESS_KEY,
+      key: sessionToken,
       githubApiUrl: rehearsal.github.url,
     },
   };
@@ -123,8 +90,7 @@ describe("bridge acceptance", () => {
     expect(lines.filter((line) => line.startsWith("FAIL"))).toEqual([]);
     expect(passed).toBe(true);
     expect(lines.join("\n")).not.toContain(WEBHOOK_SECRET);
-    expect(lines.join("\n")).not.toContain(CRON_SECRET);
-    expect(lines.join("\n")).not.toContain(REVIEWER_ACCESS_KEY);
+    expect(lines.join("\n")).not.toContain(sessionToken);
     for (const token of rehearsal.github.mintedTokens)
       expect(lines.join("\n")).not.toContain(token);
     expect(lines).toContainEqual(
@@ -140,9 +106,6 @@ describe("bridge acceptance", () => {
     );
     expect(lines).toContainEqual(
       expect.stringContaining("PASS  repository access is refused once the claim is released"),
-    );
-    expect(lines).toContainEqual(
-      expect.stringContaining("PASS  the five-minute schedule recovered the missed PR"),
     );
     expect(lines).toContainEqual(
       expect.stringContaining(
@@ -192,64 +155,6 @@ describe("bridge acceptance", () => {
     });
   }, 30_000);
 
-  it("fails when only the operator, not the schedule, recovered the missed PR", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    const unscheduled = { ...MISSED, number: 17, headSha: "5".repeat(40) };
-    rehearsal.github.addPullRequest(unscheduled);
-
-    const passed = await bridgeAcceptance(
-      {
-        ...options,
-        recovery: { ...(options.recovery as RecoveryOptions), missedPr: unscheduled.number },
-      },
-      deps,
-    );
-
-    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
-    log.mockRestore();
-    expect(passed).toBe(false);
-    expect(failed).toEqual([
-      expect.stringContaining("the five-minute schedule recovered the missed PR"),
-      expect.stringContaining("operator run finds the missed PR's recovered task"),
-    ]);
-  }, 30_000);
-
-  it("fails when the deployment registers no reconciliation schedule", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-
-    const passed = await bridgeAcceptance(options, { ...deps, deployedCrons: async () => [] });
-
-    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
-    log.mockRestore();
-    expect(passed).toBe(false);
-    expect(failed).toEqual([expect.stringContaining("scheduled every five minutes")]);
-  }, 30_000);
-
-  it("fails when reconciliation accepts a run without the secret", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    // A bridge whose reconciliation route answers everyone, as an unprotected route would.
-    const open: typeof fetch = async (input, init) => {
-      const url = String(input instanceof Request ? input.url : input);
-      if (url.startsWith(rehearsal.reconcileUrl)) {
-        return fetch(input, {
-          ...init,
-          headers: { authorization: `Bearer ${CRON_SECRET}` },
-        });
-      }
-      return fetch(input, init);
-    };
-
-    const passed = await bridgeAcceptance(options, { ...deps, fetch: open });
-
-    const failed = log.mock.calls.map(([line]) => String(line)).filter((l) => l.startsWith("FAIL"));
-    log.mockRestore();
-    expect(passed).toBe(false);
-    expect(failed).toEqual([
-      expect.stringContaining("reconciliation without a secret is refused"),
-      expect.stringContaining("reconciliation with a wrong secret is refused"),
-    ]);
-  }, 30_000);
-
   it("fails when the task's owner is not the whitelisted producer", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
@@ -274,14 +179,14 @@ describe("bridge acceptance", () => {
     expect(failed).toEqual([expect.stringContaining("older head's task is superseded")]);
   }, 30_000);
 
-  it("fails the repository access check when the gateway refuses the reviewer's key", async () => {
+  it("fails the repository access check when the gateway refuses the reviewer's session token", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const check = options.repositoryAccess as NonNullable<
       BridgeAcceptanceOptions["repositoryAccess"]
     >;
 
     const passed = await bridgeAcceptance(
-      { ...options, repositoryAccess: { ...check, key: `${REVIEWER_ACCESS_KEY}-rotated` } },
+      { ...options, repositoryAccess: { ...check, key: "forged-session-token" } },
       deps,
     );
 

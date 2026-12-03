@@ -407,16 +407,13 @@ describe("failures only the operator can fix", () => {
     const first = await admitReviewTask(board.bridge);
     const { analysis, calls } = recordingAnalysis(board.bridge, async ({ recordSession }) => {
       recordSession("ses_auth");
-      throw new ReviewAnalysisError(
-        "auth",
-        "model provider rejected the model endpoint's login (401)",
-      );
+      throw new ReviewAnalysisError("auth", "model provider rejected the model API's login (401)");
     });
     const reviewer = start(analysis);
 
     const task = await settled(first.id, "failed");
     expect(calls).toHaveLength(1);
-    expect(task?.reason).toMatch(/^auth: model provider rejected the model endpoint's login/);
+    expect(task?.reason).toMatch(/^auth: model provider rejected the model API's login/);
     const evidence = await incompleteEvidence(first.id);
     expect(evidence).toMatchObject({ verdict: "INCOMPLETE", cause: "auth" });
     expect(evidence.attempts[0].sessions).toEqual(["ses_auth"]);
@@ -447,7 +444,7 @@ describe("failures only the operator can fix", () => {
         refuse = false;
         throw new ReviewAnalysisError(
           "access-refused",
-          "Repository access refused: GitHub bridge refused repository access (403: acme/web is not an enabled repository)",
+          "Repository access refused: bridge refused repository access (403: acme/web is not an enabled repository)",
         );
       }
       return failingReview;

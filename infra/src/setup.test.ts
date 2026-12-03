@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { agentKeyFingerprint } from "@access-guild/contracts/agent-pairing";
 import { beforeEach, describe, expect, it } from "vitest";
 import { type SetupAnswers, type SetupDeps, setup } from "./setup.ts";
-import { AGENT_KEY_FILE, BRIDGE_KEY_FILE, type HostUser, readComposeSettings } from "./state.ts";
+import { AGENT_KEY_FILE, type HostUser, readComposeSettings } from "./state.ts";
 
 const mac: HostUser = { platform: "darwin", uid: 501, gid: 20 };
 const ENDPOINT = "http://host.docker.internal:8317/v1";
@@ -33,16 +33,11 @@ beforeEach(() => {
   writeFileSync(adminSecretFile, `${ADMIN_SECRET}\n`, { mode: 0o600 });
 });
 
-/** The bridge's legacy reviewer access key as setup generated it, or "" when there is none. */
-const bridgeKey = () => {
-  const path = join(stateDir, BRIDGE_KEY_FILE);
-  return existsSync(path) ? readFileSync(path, "utf8").trim() : "";
-};
 /** This machine's agent key as setup stored it. */
 const agentKey = () => readFileSync(join(stateDir, AGENT_KEY_FILE), "utf8");
 
 interface Endpoints {
-  /** The model endpoint's `/models` answer without a key, and with the right key. */
+  /** The model API's `/models` answer without a key, and with the right key. */
   models?: { anonymous: number; withKey: number } | "down";
   /** The bridge gateway's `/me` answers, one per check, as status and actor or error reason. */
   gateway?: ({ status: 200; actor: string } | { status: number; reason: string } | "down")[];
@@ -55,7 +50,7 @@ interface Registry {
   codes: Map<string, string>;
 }
 
-/** A fake network: the model endpoint as seen from the host, and the bridge's Board gateway. */
+/** A fake network: the model API as seen from the host, and the bridge's Board gateway. */
 function network(endpoints: Endpoints) {
   const requests: { url: string; authorization: string | null; body?: string }[] = [];
   const registry: Registry = {
@@ -137,11 +132,7 @@ function network(endpoints: Endpoints) {
     if (url === `${BRIDGE}/api/board-gateway/me`) {
       const answer = gateway.length > 1 ? gateway.shift() : gateway[0];
       if (!answer || answer === "down") throw new TypeError("fetch failed");
-      const legacy = bridgeKey();
-      if (
-        authorization !== `Bearer ${SESSION}` &&
-        !(legacy && authorization === `Bearer ${legacy}`)
-      ) {
+      if (authorization !== `Bearer ${SESSION}`) {
         return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
       }
       return "actor" in answer
@@ -230,7 +221,7 @@ function run(
 
 /** Every answer as flags, so no question is asked. */
 const flags = (extra: Partial<SetupAnswers> = {}): SetupAnswers => ({
-  endpointUrl: ENDPOINT,
+  modelApiUrl: ENDPOINT,
   keyFile,
   bridgeUrl: BRIDGE,
   projectId: PROJECT,
@@ -274,10 +265,10 @@ describe("pnpm factory setup: first run", () => {
     expect(passed).toBe(true);
     expect(asked).toEqual([]);
     const env = readComposeSettings(envFile);
-    expect(env.MODEL_ENDPOINT_URL).toBe(ENDPOINT);
+    expect(env.MODEL_API_URL).toBe(ENDPOINT);
     expect(env.BOARD_REVIEW_CHANNEL).toBe("review");
-    expect(env.BOARD_TRUSTED_PRODUCER).toBe(`${PRINCIPAL}+github-bridge`);
-    expect(env.GITHUB_BRIDGE_URL).toBe(`${BRIDGE}/api/github/repository-access`);
+    expect(env.BOARD_TRUSTED_PRODUCER).toBe(`${PRINCIPAL}+bridge`);
+    expect(env.BRIDGE_URL).toBe(`${BRIDGE}/api/github/repository-access`);
     expect(calls).toEqual(["checkHost", "start", "verify"]);
     expect(output).toContain(`${PRINCIPAL}+reviewer`);
     // No secret ever reaches the output.
@@ -287,11 +278,11 @@ describe("pnpm factory setup: first run", () => {
     expect(output).not.toContain(agentKey().split("\n")[1]);
   });
 
-  it("asks for what it cannot find, suggesting the local endpoint and reading the linked project", async () => {
+  it("asks for what it cannot find, suggesting the local model API and reading the linked project", async () => {
     const { passed, asked } = await run(
       {},
       {
-        // Endpoint URL (empty takes the suggestion), key file, bridge URL, machine name (empty
+        // Model API URL (empty takes the suggestion), key file, bridge URL, machine name (empty
         // takes the one made from the host name), pairing code, run verify?
         script: ["", keyFile, BRIDGE, "", PAIRING_CODE, false],
         linkedProjectId: PROJECT,
@@ -303,10 +294,10 @@ describe("pnpm factory setup: first run", () => {
     expect(asked[0]).toContain(ENDPOINT);
     expect(asked[3]).toContain("[reviewer-box]");
     expect(asked[4]).toContain("pnpm factory pair create --name reviewer-box --agents reviewer");
-    expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBe(`${PRINCIPAL}+github-bridge`);
+    expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBe(`${PRINCIPAL}+bridge`);
   });
 
-  it("asks for the project id when apps/github is not linked, and refuses one that is not a project id", async () => {
+  it("asks for the project id when apps/bridge is not linked, and refuses one that is not a project id", async () => {
     const { projectId: _, ...withoutProject } = flags();
     const { passed, output } = await run(withoutProject, {
       script: ["access-guild-github"],
@@ -317,16 +308,16 @@ describe("pnpm factory setup: first run", () => {
   });
 });
 
-describe("pnpm factory setup: the model endpoint check", () => {
-  it("names the host-side URL when the endpoint does not answer", async () => {
+describe("pnpm factory setup: the model API check", () => {
+  it("names the host-side URL when the model API does not answer", async () => {
     const { passed, output } = await run(flags(), { endpoints: { models: "down" } });
 
     expect(passed).toBe(false);
     expect(output).toContain("http://127.0.0.1:8317/v1/models");
-    expect(readComposeSettings(envFile).MODEL_ENDPOINT_URL).toBeUndefined();
+    expect(readComposeSettings(envFile).MODEL_API_URL).toBeUndefined();
   });
 
-  it("refuses an endpoint that answers without a key", async () => {
+  it("refuses a model API that answers without a key", async () => {
     const { passed, output } = await run(flags(), {
       endpoints: { models: { anonymous: 200, withKey: 200 } },
     });
@@ -335,7 +326,7 @@ describe("pnpm factory setup: the model endpoint check", () => {
     expect(output).toMatch(/without a key/);
   });
 
-  it("refuses a key the endpoint rejects", async () => {
+  it("refuses a key the model API rejects", async () => {
     const { passed, output } = await run(flags(), {
       endpoints: { models: { anonymous: 401, withKey: 401 } },
     });
@@ -360,8 +351,7 @@ describe("pnpm factory setup: pairing this machine", () => {
     const body = requests.find((request) => request.url.endsWith("/api/agents/pair"))?.body ?? "";
     expect(body).not.toContain("PRIVATE");
     expect(body).not.toContain(agentKey().split("\n")[1]);
-    // The gateway saw the session token, never a legacy key.
-    expect(bridgeKey()).toBe("");
+    // The gateway saw the session token.
     expect(
       requests.find((request) => request.url.endsWith("/api/board-gateway/me"))?.authorization,
     ).toBe(`Bearer ${SESSION}`);
@@ -426,52 +416,6 @@ describe("pnpm factory setup: pairing this machine", () => {
   });
 });
 
-describe("pnpm factory setup: the legacy reviewer access key", () => {
-  it("shows the one Vercel command when the bridge rejects the key, then checks again", async () => {
-    const { passed, output, asked, calls } = await run(flags({ legacyKey: true }), {
-      endpoints: {
-        gateway: [
-          { status: 500, reason: "bridge misconfigured: REVIEWER_ACCESS_KEY is unset" },
-          { status: 200, actor: `${PRINCIPAL}+reviewer` },
-        ],
-      },
-      script: [true],
-    });
-
-    expect(passed).toBe(true);
-    expect(output).toContain("REVIEWER_ACCESS_KEY is unset");
-    expect(output).toContain(
-      `tr -d '\\n' < ${join(stateDir, BRIDGE_KEY_FILE)} | vercel env add REVIEWER_ACCESS_KEY production --sensitive`,
-    );
-    expect(output).toMatch(/[Rr]edeploy/);
-    expect(asked).toHaveLength(1);
-    expect(calls).toContain("start");
-  });
-
-  it("stops without starting the reviewer when the operator does not check again", async () => {
-    const { passed, calls } = await run(flags({ legacyKey: true }), {
-      endpoints: { gateway: [{ status: 401, reason: "missing or wrong reviewer access key" }] },
-      script: [false],
-    });
-
-    expect(passed).toBe(false);
-    expect(calls).not.toContain("start");
-  });
-
-  it("keeps using the legacy key on a machine that has only it, asking nothing", async () => {
-    await run(flags({ legacyKey: true }));
-    const key = bridgeKey();
-
-    const { passed, asked, output } = await run({ verify: false });
-
-    expect(passed).toBe(true);
-    expect(asked).toEqual([]);
-    expect(bridgeKey()).toBe(key);
-    expect(output).toContain("accepts the legacy reviewer access key");
-    expect(existsSync(join(stateDir, AGENT_KEY_FILE)) && agentKey().trim()).toBeFalsy();
-  });
-});
-
 describe("pnpm factory setup: the Board gateway check", () => {
   it("refuses a bridge that is another Vercel project than the one named", async () => {
     const { passed, output, calls } = await run(flags(), {
@@ -508,7 +452,7 @@ describe("pnpm factory setup: running it again", () => {
     expect(asked).toEqual([]);
     expect(agentKey()).toBe(key);
     expect(output).toMatch(/✓ This machine is paired as reviewer-box/);
-    expect(output).toMatch(/✓ Model endpoint/);
+    expect(output).toMatch(/✓ Model API/);
     expect(output).toMatch(/✓ Bridge/);
     expect(requests.some((request) => request.url.endsWith("/api/board-gateway/me"))).toBe(true);
     expect(calls).toContain("start");
@@ -529,7 +473,7 @@ describe("pnpm factory setup: running it again", () => {
 
     expect(passed).toBe(true);
     expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBe(
-      "vercel:project:prj_moved:production+github-bridge",
+      "vercel:project:prj_moved:production+bridge",
     );
   });
 

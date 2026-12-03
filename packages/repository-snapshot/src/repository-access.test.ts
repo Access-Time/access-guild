@@ -5,7 +5,7 @@ import { SourceUnavailable } from "./public-page.ts";
 import { bridgeRepositorySource, RepositoryAccessUnconfigured } from "./repository-access.ts";
 import { RepositoryAccessRefused } from "./repository-workspace.ts";
 
-const KEY = "reviewer-access-key-for-tests-0123456789abcdef";
+const SESSION_TOKEN = "session-token-for-tests-0123456789abcdef";
 const HEAD = "a".repeat(40);
 let server: Server;
 let url: string;
@@ -76,7 +76,7 @@ const grant = (token: string, permissions: Record<string, string> = { contents: 
 const source = (overrides: Partial<Parameters<typeof bridgeRepositorySource>[0]> = {}) =>
   bridgeRepositorySource({
     bridgeUrl: `${url}/api/github/repository-access`,
-    accessKey: () => KEY,
+    sessionToken: async () => SESSION_TOKEN,
     taskId: "812",
     repository: { id: 1001, fullName: "acme/web" },
     headSha: HEAD,
@@ -85,14 +85,14 @@ const source = (overrides: Partial<Parameters<typeof bridgeRepositorySource>[0]>
   });
 
 describe("repository access from the bridge", () => {
-  it("asks the bridge for the task's repository with the reviewer access key and returns its remote", async () => {
+  it("asks the bridge for the task's repository with the reviewer's session token and returns its remote", async () => {
     answers.push(grant("ghs_one"));
     const remote = await source().remote({ refresh: false });
 
     expect(remote).toEqual({ url: "https://github.com/acme/web.git", token: "ghs_one" });
     expect(seen[0]).toMatchObject({
       path: "/api/github/repository-access",
-      authorization: `Bearer ${KEY}`,
+      authorization: `Bearer ${SESSION_TOKEN}`,
       body: JSON.stringify({ taskId: "812" }),
     });
   });
@@ -112,43 +112,43 @@ describe("repository access from the bridge", () => {
     await expect(source().remote({ refresh: false })).rejects.toThrow(/another repository/);
   });
 
-  it("reports a key the bridge rejects or a missing setting as unconfigured access, naming the fix", async () => {
+  it("reports a session the bridge rejects or a missing setting as unconfigured access, naming the fix", async () => {
     answers.push({
       status: 401,
-      body: { outcome: "rejected", reason: "missing or wrong reviewer access key" },
+      body: { outcome: "rejected", reason: "missing or wrong session token" },
     });
     const rejected = await source()
       .remote({ refresh: false })
       .catch((error: unknown) => error);
     expect(rejected).toBeInstanceOf(RepositoryAccessUnconfigured);
-    expect((rejected as Error).message).toMatch(/REVIEWER_ACCESS_KEY.*bridge-access/);
-    expect((rejected as Error).message).not.toContain(KEY);
+    expect((rejected as Error).message).toMatch(/session.*pnpm factory setup/);
+    expect((rejected as Error).message).not.toContain(SESSION_TOKEN);
 
-    // The bridge's own setup is broken (App key rejected, REVIEWER_ACCESS_KEY unset): every task
+    // The bridge's own setup is broken (App key rejected, AGENT_ADMIN_SECRET unset): every task
     // would fail alike, so the reviewer stops instead of spending each task's budget.
     answers.push({
       status: 500,
-      body: { outcome: "failed", reason: "bridge misconfigured: REVIEWER_ACCESS_KEY is unset" },
+      body: { outcome: "failed", reason: "bridge misconfigured: AGENT_ADMIN_SECRET is unset" },
     });
     const misconfigured = await source()
       .remote({ refresh: false })
       .catch((error: unknown) => error);
     expect(misconfigured).toBeInstanceOf(RepositoryAccessUnconfigured);
-    expect((misconfigured as Error).message).toMatch(/bridge misconfigured.*REVIEWER_ACCESS_KEY/);
+    expect((misconfigured as Error).message).toMatch(/bridge misconfigured.*AGENT_ADMIN_SECRET/);
 
     await expect(source({ bridgeUrl: "" }).remote({ refresh: false })).rejects.toBeInstanceOf(
       RepositoryAccessUnconfigured,
     );
     await expect(
       source({
-        accessKey: () => {
-          throw new Error("Reviewer access key is missing.");
+        sessionToken: async () => {
+          throw new Error("Reviewer agent key is missing.");
         },
       }).remote({ refresh: false }),
     ).rejects.toThrow(
       expect.objectContaining({
         name: "RepositoryAccessUnconfigured",
-        message: expect.stringMatching(/Reviewer access key is missing\. .*bridge-access/),
+        message: "Reviewer agent key is missing.",
       }),
     );
   });

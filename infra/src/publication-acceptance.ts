@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  PUBLICATION_LABEL,
+  type PublicationRecord,
+  publicationRecords,
+} from "@access-guild/bridge/publication-record";
 import { parseReviewTaskText } from "@access-guild/contracts";
 import {
   formatReviewResult,
@@ -10,17 +15,11 @@ import {
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
 import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
-import {
-  PUBLICATION_LABEL,
-  type PublicationRecord,
-  publicationRecords,
-} from "@access-guild/github/publication-record";
-import { PUBLICATION_RECOVERY_CRON } from "@access-guild/github/publication-recovery-schedule";
 import type { Board, MessageView } from "@vercel/board";
 
 /** The publisher's watcher id and Board profile in the deployed bridge. */
-const PUBLISHER_PROFILE = "github-publisher";
-const PRODUCER_PROFILE = "github-bridge";
+const PUBLISHER_PROFILE = "publisher";
+const PRODUCER_PROFILE = "bridge";
 
 /**
  * Hosted acceptance of GitHub review publication, run by the operator against the deployed
@@ -52,17 +51,6 @@ export interface PublicationAcceptanceOptions {
    * several PRs forges once, not once per PR.
    */
   forgery?: boolean;
-  /**
-   * Proves scheduled publication recovery instead of the watcher: the operator paused the
-   * watcher (`BOARD_PUBLICATION_WATCHER=paused`, redeployed), so the completion's wake-up is
-   * missed and only a scheduled recovery run may publish it.
-   */
-  recovery?: {
-    /** Operator-held copy of the bridge project's `CRON_SECRET`; never printed. */
-    cronSecret: string;
-    /** Seconds to wait for a scheduled run to publish the completion. */
-    scheduleWaitSeconds: number;
-  };
 }
 
 export interface PublicationAcceptanceDependencies {
@@ -73,8 +61,6 @@ export interface PublicationAcceptanceDependencies {
    * Defaults to Board's listing of registrations, which needs `manage` in the channel.
    */
   registeredWatchers?: () => Promise<string[] | null>;
-  /** The bridge project's cron jobs as Vercel lists them, or null when they could not be read. */
-  deployedCrons?: () => Promise<{ path: string; schedule: string }[] | null>;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -166,45 +152,11 @@ export async function publicationAcceptance(
     registered === null
       ? { hint: "Board did not list registrations; your account needs manage in the channel." }
       : { watchers: registered };
-  const { recovery } = options;
-  const recoveryUrl = new URL(PUBLICATION_RECOVERY_CRON.path, options.url);
-  if (!recovery) {
-    record(
-      "publication watcher is registered for the bridge deployment",
-      registered?.includes(PUBLISHER_PROFILE) === true,
-      listing,
-    );
-  } else {
-    record(
-      "publication watcher is paused: no wake-up reaches the bridge, only the schedule",
-      registered !== null && !registered.includes(PUBLISHER_PROFILE),
-      { ...listing, hint: "Set BOARD_PUBLICATION_WATCHER=paused on the bridge and redeploy." },
-    );
-    const crons = (await deps.deployedCrons?.()) ?? null;
-    record(
-      "deployment registered the publication recovery cron",
-      crons?.some(
-        (cron) =>
-          cron.path === PUBLICATION_RECOVERY_CRON.path &&
-          cron.schedule === PUBLICATION_RECOVERY_CRON.schedule,
-      ) === true,
-      crons === null ? { hint: "`vercel crons list --json` failed in apps/github." } : { crons },
-    );
-    const refusals = await Promise.all(
-      [undefined, "Bearer wrong-secret-for-acceptance-0123456789"].map(async (authorization) => {
-        const answer = await doFetch(recoveryUrl, {
-          method: "POST",
-          headers: authorization ? { authorization } : {},
-        }).catch(() => null);
-        return answer?.status;
-      }),
-    );
-    record(
-      "publication recovery refuses runs without the deployment's CRON_SECRET",
-      refusals.every((status) => status === 401),
-      { statuses: refusals },
-    );
-  }
+  record(
+    "publication watcher is registered for the bridge deployment",
+    registered?.includes(PUBLISHER_PROFILE) === true,
+    listing,
+  );
 
   // 2. The reviewer completed the admitted task for the PR's current head.
   let task: MessageView | undefined;
@@ -239,16 +191,14 @@ export async function publicationAcceptance(
   const taskId = task?.id as string;
   const result = parseReviewResult(task?.task?.result ?? "");
 
-  // 3. The publisher recorded a published publication record, separate from the completed task: in a
-  // recovery run, made by a scheduled recovery run, as only the scheduler could deliver it.
+  // 3. The publisher recorded a published publication record, separate from the completed task.
   let published: PublicationRecord | undefined;
   let all: PublicationRecord[] = [];
-  const wait = recovery ? recovery.scheduleWaitSeconds : options.waitSeconds;
   for (let waited = 0; ; waited += 5) {
     all = await publications(taskId);
     published = all.find((entry) => entry.status === "published");
     const settled = all.some((entry) => entry.status === "withheld" || entry.status === "failed");
-    if (published || settled || waited >= wait) break;
+    if (published || settled || waited >= options.waitSeconds) break;
     await sleep(5_000);
   }
   if (
@@ -262,13 +212,6 @@ export async function publicationAcceptance(
     })
   ) {
     return finish();
-  }
-  if (recovery) {
-    record(
-      "a scheduled publication recovery run delivered the missed completion",
-      published?.delivery?.by === "scheduled",
-      { delivery: published?.delivery },
-    );
   }
   const { message: root } = await deps.board.thread(taskId, { limit: 1 });
   record(
@@ -320,31 +263,6 @@ export async function publicationAcceptance(
   record("exactly one review on the PR carries the publication's marker", marked.length === 1, {
     marked: marked.map((entry) => entry.id),
   });
-  if (recovery) {
-    // Deployment recovery, as the operator runs it after a deploy: the task is already settled.
-    const answer = await doFetch(new URL(`?task=${encodeURIComponent(taskId)}`, recoveryUrl), {
-      method: "POST",
-      headers: { authorization: `Bearer ${recovery.cronSecret}` },
-    }).catch(() => null);
-    const body = (await answer?.json().catch(() => null)) as {
-      run?: string;
-      tasks?: { taskId: string; outcome: string }[];
-    } | null;
-    const again = (await reviewsOnPr()).filter(
-      (entry) => published?.marker && entry.body.includes(published.marker),
-    );
-    const { message: after } = await deps.board.thread(taskId, { limit: 1 });
-    record(
-      "an operator recovery run finds the task already published, posting nothing more",
-      answer?.status === 200 &&
-        body?.run === "operator" &&
-        body.tasks?.[0]?.outcome === "already-published" &&
-        again.length === 1 &&
-        after.task?.state === "completed" &&
-        after.task.epoch === root.task?.epoch,
-      { status: answer?.status, tasks: body?.tasks, marked: again.length },
-    );
-  }
   const replies = await thread(taskId);
   const reportReply = replies.find((reply) => reply.id === result.report.message);
   let report: ReviewReport | null = null;
@@ -475,7 +393,7 @@ export async function publicationAcceptance(
     const passed = checks.length > 0 && checks.every((check) => check.status === "PASS");
     if (options.evidenceDir) {
       const report = `${JSON.stringify({ at: new Date().toISOString(), url: options.url, repository: options.repository, pr: options.pr, checks }, null, 2)}\n`;
-      const secrets = [options.githubToken, options.recovery?.cronSecret].filter(Boolean);
+      const secrets = [options.githubToken].filter(Boolean);
       if (secrets.some((secret) => report.includes(secret as string))) {
         console.log("FAIL  evidence would contain a secret; not written");
         return false;

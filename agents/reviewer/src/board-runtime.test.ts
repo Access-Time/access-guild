@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GATEWAY_ADMIN_SECRET } from "@access-guild/bridge/board-gateway";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type BoardRuntime, startBoardRuntime } from "./board-runtime.ts";
 import { admitReviewTask, type LocalBoard, startLocalBoard } from "./test-support/local-board.ts";
@@ -39,8 +40,8 @@ function env(): NodeJS.ProcessEnv {
     BOARD_REVIEW_CHANNEL: "review",
     BOARD_TRUSTED_PRODUCER: board.trustedProducer,
     // The bridge's origin: the runtime derives the gateway (`/api/board-gateway`) from it.
-    GITHUB_BRIDGE_URL: new URL(board.settings.gatewayUrl).origin,
-    BRIDGE_KEY_FILE: board.settings.keyFile,
+    BRIDGE_URL: new URL(board.settings.gatewayUrl).origin,
+    AGENT_KEY_FILE: board.settings.agentKeyFile,
   };
 }
 
@@ -58,19 +59,20 @@ describe("the reviewer's Board runtime", () => {
     expect(logged.join("\n")).not.toContain(board.reviewerToken);
   });
 
-  it("claims nothing and names the fix when the gateway rejects the reviewer access key", async () => {
-    board.gateway.config.reviewerAccessKey = "another-reviewer-access-key-0123456789";
+  it("claims nothing and names the fix when the gateway rejects the session token", async () => {
+    // The gateway checks tokens with another admin secret than the one that issued them.
+    board.gateway.config.agentAdminSecret = "another-agent-admin-secret-0123456789";
     runtime = startBoardRuntime(env());
 
     const logged = await until(
       async () => lines,
-      (seen) => seen.some((line) => line.includes("reviewer access key")),
+      (seen) => seen.some((line) => line.includes("halted:")),
     );
-    const refused = logged.find((line) => line.includes("reviewer access key")) ?? "";
-    expect(refused).toMatch(/Board gateway rejected the reviewer access key \(401\)/);
-    expect(refused).toMatch(/pnpm factory bridge-access/);
+    const refused = logged.find((line) => line.includes("halted:")) ?? "";
+    expect(refused).toMatch(/Board gateway rejected this machine's session token \(401/);
+    expect(refused).toMatch(/pnpm factory setup/);
 
-    board.gateway.config.reviewerAccessKey = board.reviewerToken;
+    board.gateway.config.agentAdminSecret = GATEWAY_ADMIN_SECRET;
     const { id } = await admitReviewTask(board.bridge);
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect((await board.bridge.thread(id)).message.task?.epoch).toBe(0);
@@ -78,7 +80,7 @@ describe("the reviewer's Board runtime", () => {
 
   it("works as a paired machine with session tokens, never logging its key or a token", async () => {
     await board.pair("laptop");
-    runtime = startBoardRuntime({ ...env(), AGENT_KEY_FILE: board.settings.agentKeyFile });
+    runtime = startBoardRuntime(env());
 
     const logged = await until(
       async () => lines,
@@ -95,7 +97,7 @@ describe("the reviewer's Board runtime", () => {
   it("claims nothing and says to pair again when the bridge revoked this machine", async () => {
     await board.pair("laptop");
     await board.revoke("laptop");
-    runtime = startBoardRuntime({ ...env(), AGENT_KEY_FILE: board.settings.agentKeyFile });
+    runtime = startBoardRuntime(env());
 
     const logged = await until(
       async () => lines,
@@ -109,16 +111,16 @@ describe("the reviewer's Board runtime", () => {
     expect((await board.bridge.thread(id)).message.task?.epoch).toBe(0);
   });
 
-  it("refuses to start when the machine is neither paired nor holds the legacy key", () => {
+  it("refuses to start when the machine is not paired", () => {
     const empty = join(mkdtempSync(join(tmpdir(), "reviewer-unpaired-")), "empty");
     writeFileSync(empty, "");
-    expect(() =>
-      startBoardRuntime({ ...env(), BRIDGE_KEY_FILE: empty, AGENT_KEY_FILE: empty }),
-    ).toThrow(/not paired.*pnpm factory setup/);
+    expect(() => startBoardRuntime({ ...env(), AGENT_KEY_FILE: empty })).toThrow(
+      /not paired.*pnpm factory setup/,
+    );
   });
 
   it("refuses to start without the bridge's URL, naming the setting", () => {
-    const { GITHUB_BRIDGE_URL: _, ...rest } = env();
-    expect(() => startBoardRuntime(rest)).toThrow(/GITHUB_BRIDGE_URL/);
+    const { BRIDGE_URL: _, ...rest } = env();
+    expect(() => startBoardRuntime(rest)).toThrow(/BRIDGE_URL/);
   });
 });

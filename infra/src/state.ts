@@ -14,10 +14,10 @@ import { join } from "node:path";
 export interface ComposeSettings {
   FACTORY_STATE_DIR: string;
   /**
-   * The OpenAI-compatible model endpoint the reviewer calls, set by `pnpm factory model-endpoint`.
+   * The OpenAI-compatible model API the reviewer calls, set by `pnpm factory model-api`.
    * It runs outside this project.
    */
-  MODEL_ENDPOINT_URL?: string;
+  MODEL_API_URL?: string;
   REVIEWER_MODEL: string;
   REVIEWER_PORT: string;
   /** Host uid/gid the reviewer's `node` user is built with, so it can read its 0400 secrets. */
@@ -25,15 +25,15 @@ export interface ComposeSettings {
   REVIEWER_GID: string;
   /** Board review work, set by `pnpm factory board-setup`; absent leaves the Board worker off. */
   BOARD_REVIEW_CHANNEL?: string;
-  /** The bridge producer actor, `<bridge principal>+github-bridge`. */
+  /** The bridge producer actor, `<bridge principal>+bridge`. */
   BOARD_TRUSTED_PRODUCER?: string;
   /** Review deadline in minutes: a review task's execution budget; the reviewer defaults to 20. */
   REVIEW_DEADLINE_MINUTES?: string;
   /**
-   * The bridge's repository-access URL, set by `pnpm factory bridge-access`. The reviewer derives
-   * the Board gateway (`<origin>/api/board-gateway`) from the same origin.
+   * The bridge's repository-access URL, set by `pnpm factory setup`. The reviewer derives the
+   * Board gateway (`<origin>/api/board-gateway`) from the same origin.
    */
-  GITHUB_BRIDGE_URL?: string;
+  BRIDGE_URL?: string;
   /**
    * `on` lets fixtures `pnpm factory board-verify` stages serve the bridge's review tasks for
    * that run; anything else, or absent, keeps them off. The operator sets it by hand for the run.
@@ -42,19 +42,6 @@ export interface ComposeSettings {
 }
 
 const BOARD_SETTINGS = ["BOARD_REVIEW_CHANNEL", "BOARD_TRUSTED_PRODUCER"] as const;
-/**
- * Settings older setups wrote and nothing reads now: the Board team and name (the Board gateway
- * fixes them), a login volume and a Docker network for the model endpoint (the endpoint is now
- * only a URL and a client key), and the retention of local diagnostic evidence (removed).
- */
-const RETIRED_SETTINGS = [
-  "BOARD_TEAM",
-  "BOARD_NAME",
-  "PROXY_AUTH_VOLUME",
-  "MODEL_NETWORK",
-  "DIAGNOSTIC_RETENTION_DAYS",
-] as const;
-
 /** The `node` user's ids in the reviewer base image. */
 export const IMAGE_NODE_ID = "1000";
 
@@ -106,12 +93,7 @@ function reviewerIds(host: HostUser): { uid: string; gid: string } {
  */
 export function checkReviewerSecretAccess(settings: ComposeSettings, host: HostUser): void {
   if (host.platform !== "linux") return;
-  for (const file of [
-    MODEL_KEY_FILE,
-    SECRET_FILES.reviewerEveKey,
-    AGENT_KEY_FILE,
-    BRIDGE_KEY_FILE,
-  ]) {
+  for (const file of [MODEL_KEY_FILE, SECRET_FILES.reviewerEveKey, AGENT_KEY_FILE]) {
     const path = join(settings.FACTORY_STATE_DIR, file);
     if (!existsSync(path)) continue;
     const owner = statSync(path).uid;
@@ -166,38 +148,22 @@ export const SECRET_FILES = {
 } as const;
 
 /**
- * The client key the model endpoint issued for the reviewer. Bootstrap creates it empty;
- * `pnpm factory model-endpoint` copies it from the file the endpoint's operator gave.
+ * The client key the model API issued for the reviewer. Bootstrap creates it empty;
+ * `pnpm factory model-api` copies it from the file the model API's operator gave.
  */
 export const MODEL_KEY_FILE = "reviewer/model-key";
 
 /**
- * Where older setups stored the reviewer's Vercel token for Board. The reviewer now holds no
- * Board credential: `board-setup` deletes this file, and `up` refuses to start while it exists.
- */
-export const RETIRED_BOARD_TOKEN_FILE = "reviewer/board-token";
-
-/**
- * This machine's agent key: an Ed25519 private key (PKCS#8 PEM) paired with the GitHub bridge,
+ * This machine's agent key: an Ed25519 private key (PKCS#8 PEM) paired with the bridge,
  * which signs for the session tokens the bridge accepts for repository access and its Board
  * gateway. It never leaves the machine. Bootstrap creates it empty; `pnpm factory setup` pairs
  * the machine and writes it; `pnpm factory pair rotate` replaces it.
  */
 export const AGENT_KEY_FILE = "reviewer/agent-key";
 
-/**
- * The legacy reviewer access key the GitHub bridge accepts while its `REVIEWER_ACCESS_KEY` is set.
- * Bootstrap creates it empty; `pnpm factory bridge-access` (or `setup --legacy-key`) generates it.
- * The reviewer uses it only while this machine is not paired.
- */
-export const BRIDGE_KEY_FILE = "reviewer/bridge-key";
-
 const REPOSITORY_ACCESS_PATH = "/api/github/repository-access";
-/** The bridge's Board gateway, as the reviewer derives it from the bridge origin. */
-const BOARD_GATEWAY_PATH = "/api/board-gateway";
-/** The profile the bridge's own admissions write as, and the one the gateway gives the reviewer. */
-const BRIDGE_PRODUCER_PROFILE = "github-bridge";
-const REVIEWER_PROFILE = "reviewer";
+/** The profile the bridge's own admissions write as. */
+const BRIDGE_PRODUCER_PROFILE = "bridge";
 
 const SECRET_MODE = 0o400;
 const PRIVATE_DIR_MODE = 0o700;
@@ -238,8 +204,7 @@ export function readComposeSettings(envFile: string): Partial<ComposeSettings> {
 }
 
 /**
- * The settings Compose will use: the generated `.env`, with defaults for keys added after
- * older bootstraps. Compose prefers shell-exported variables over `.env`, so any exported
+ * The settings Compose will use: the generated `.env`, with defaults for the reviewer ids. Compose prefers shell-exported variables over `.env`, so any exported
  * value that disagrees is refused: it would build or run the reviewer with settings the
  * factory's own checks and preflights never saw.
  */
@@ -273,7 +238,6 @@ function writeComposeSettings(envFile: string, settings: ComposeSettings): void 
   const lines = [
     "# Generated by `pnpm factory bootstrap`. Non-secret Compose settings only.",
     ...Object.entries(settings)
-      .filter(([key]) => !(RETIRED_SETTINGS as readonly string[]).includes(key))
       .filter(([, value]) => value !== undefined && value !== "")
       .map(([key, value]) => `${key}=${value}`),
   ];
@@ -282,7 +246,7 @@ function writeComposeSettings(envFile: string, settings: ComposeSettings): void 
 
 /**
  * Provisions local runtime credentials once, then leaves them untouched. Provider logins are
- * not here at all: they belong to the model endpoint, which runs outside this project.
+ * not here at all: they belong to the model API, which runs outside this project.
  */
 export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   const { stateDir, envFile } = options;
@@ -300,7 +264,7 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
 
   const created = present.length === 0;
   if (created) writeSecret(join(stateDir, SECRET_FILES.reviewerEveKey), `${newKey()}\n`);
-  for (const file of [MODEL_KEY_FILE, AGENT_KEY_FILE, BRIDGE_KEY_FILE]) {
+  for (const file of [MODEL_KEY_FILE, AGENT_KEY_FILE]) {
     const path = join(stateDir, file);
     if (!existsSync(path)) writeSecret(path, "");
   }
@@ -313,7 +277,7 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
     REVIEWER_UID: ids.uid,
     REVIEWER_GID: ids.gid,
   };
-  for (const key of [...BOARD_SETTINGS, "GITHUB_BRIDGE_URL", "MODEL_ENDPOINT_URL"] as const) {
+  for (const key of [...BOARD_SETTINGS, "BRIDGE_URL", "MODEL_API_URL"] as const) {
     const value = previous[key];
     if (value) settings[key] = value;
   }
@@ -322,25 +286,21 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
 }
 
 /** A principal ID (`<where>:<who>`), optionally naming the bridge producer profile. */
-const BRIDGE_PRINCIPAL = /^([a-z]+:[^\s+]+)(\+github-bridge)?$/;
+const BRIDGE_PRINCIPAL = /^([a-z]+:[^\s+]+)(\+bridge)?$/;
 
 export interface BoardSetup {
   envFile: string;
   channel: string;
-  /** The bridge's principal, or its bridge producer actor `<principal>+github-bridge`. */
+  /** The bridge's principal, or its bridge producer actor `<principal>+bridge`. */
   producer: string;
 }
 
 /**
  * Points the reviewer at its review channel and the bridge producer actor it trusts. Writes
- * non-secret settings only: the reviewer reaches Board through the bridge's Board gateway with
- * its reviewer access key, so an old reviewer Board token and the Board team and name settings
- * older setups wrote are removed. Needs a bootstrapped state directory.
+ * non-secret settings only: the reviewer reaches Board through the bridge's Board gateway and
+ * holds no Board credential. Needs a bootstrapped state directory.
  */
-export function configureBoard(setup: BoardSetup): {
-  trustedProducer: string;
-  removedBoardToken: boolean;
-} {
+export function configureBoard(setup: BoardSetup): { trustedProducer: string } {
   const previous = readComposeSettings(setup.envFile);
   if (!previous.FACTORY_STATE_DIR) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
@@ -354,39 +314,34 @@ export function configureBoard(setup: BoardSetup): {
   if (!/^[A-Za-z0-9_./-]+$/.test(setup.channel)) {
     throw new Error(`Invalid Board channel "${setup.channel}".`);
   }
-  const tokenPath = join(previous.FACTORY_STATE_DIR, RETIRED_BOARD_TOKEN_FILE);
-  const removedBoardToken = existsSync(tokenPath);
-  if (removedBoardToken) unlinkSync(tokenPath);
   const trustedProducer = `${principal}+${BRIDGE_PRODUCER_PROFILE}`;
   const settings = { ...previous } as ComposeSettings & Record<string, string>;
   settings.BOARD_REVIEW_CHANNEL = setup.channel;
   settings.BOARD_TRUSTED_PRODUCER = trustedProducer;
   writeComposeSettings(setup.envFile, settings);
-  return { trustedProducer, removedBoardToken };
+  return { trustedProducer };
 }
 
 /**
- * Preflight for `pnpm factory up`: the reviewer needs the model endpoint URL and its client key,
- * the bridge URL and a credential for it (this machine's paired agent key, or the legacy reviewer
- * access key) for repository access and the Board gateway, and the state directory must hold no
- * old reviewer Board token. Names what is missing and the command that fixes it; never prints a
- * key.
+ * Preflight for `pnpm factory up`: the reviewer needs the model API URL and its client key,
+ * the bridge URL and this machine's paired agent key for repository access and the Board gateway. Names what is missing and the command
+ * that fixes it; never prints a key.
  */
 export function checkReviewerStartable(settings: ComposeSettings): void {
   const modelProblems: string[] = [];
-  if (!settings.MODEL_ENDPOINT_URL) modelProblems.push("MODEL_ENDPOINT_URL is not set");
+  if (!settings.MODEL_API_URL) modelProblems.push("MODEL_API_URL is not set");
   const modelKeyPath = join(settings.FACTORY_STATE_DIR, MODEL_KEY_FILE);
   if (!existsSync(modelKeyPath) || readFileSync(modelKeyPath, "utf8").trim() === "") {
-    modelProblems.push(`the model endpoint key (${modelKeyPath}) is missing or empty`);
+    modelProblems.push(`the model API key (${modelKeyPath}) is missing or empty`);
   }
   if (modelProblems.length > 0) {
     throw new Error(
-      `Cannot start the reviewer: ${modelProblems.join(" and ")}. Run \`pnpm factory model-endpoint --url <endpoint URL> --key-file <client key file>\` (docs/setup.md), then \`pnpm factory up\`.`,
+      `Cannot start the reviewer: ${modelProblems.join(" and ")}. Run \`pnpm factory model-api --url <model API URL> --key-file <client key file>\` (docs/setup.md), then \`pnpm factory up\`.`,
     );
   }
   const problems: string[] = [];
-  if (!settings.GITHUB_BRIDGE_URL) problems.push("GITHUB_BRIDGE_URL is not set");
-  if (!isPaired(settings) && !hasLegacyKey(settings)) {
+  if (!settings.BRIDGE_URL) problems.push("BRIDGE_URL is not set");
+  if (!isPaired(settings)) {
     problems.push(
       `this machine is not paired with the bridge (${join(settings.FACTORY_STATE_DIR, AGENT_KEY_FILE)} is missing or empty)`,
     );
@@ -396,22 +351,11 @@ export function checkReviewerStartable(settings: ComposeSettings): void {
       `Cannot start the reviewer: ${problems.join(" and ")}. Run \`pnpm factory setup\` to pair it with a pairing code (docs/setup.md), then \`pnpm factory up\`.`,
     );
   }
-  const tokenPath = join(settings.FACTORY_STATE_DIR, RETIRED_BOARD_TOKEN_FILE);
-  if (existsSync(tokenPath)) {
-    throw new Error(
-      `An old reviewer Board token is still in ${tokenPath}; the reviewer reaches Board through the bridge's Board gateway now. Run \`pnpm factory board-setup\` to remove it, then \`pnpm factory up\`.`,
-    );
-  }
 }
 
 /** Whether this machine holds a paired agent key. */
 export function isPaired(settings: Pick<ComposeSettings, "FACTORY_STATE_DIR">): boolean {
   return hasContent(join(settings.FACTORY_STATE_DIR, AGENT_KEY_FILE));
-}
-
-/** Whether this machine holds the legacy reviewer access key. */
-export function hasLegacyKey(settings: Pick<ComposeSettings, "FACTORY_STATE_DIR">): boolean {
-  return hasContent(join(settings.FACTORY_STATE_DIR, BRIDGE_KEY_FILE));
 }
 
 function hasContent(path: string): boolean {
@@ -433,29 +377,13 @@ export interface BridgeAccessSetup {
   envFile: string;
   /** The bridge's production domain or its repository-access URL. */
   url: string;
-  /** Replace an existing key (the bridge's `REVIEWER_ACCESS_KEY` must then be updated too). */
-  rotate?: boolean;
-  /**
-   * Make the legacy reviewer access key when there is none; true by default. Setup's pairing
-   * passes false: a paired machine needs no shared key.
-   */
-  legacyKey?: boolean;
 }
 
 /**
- * Points the reviewer at the bridge (its repository-access route; the reviewer derives the Board
- * gateway from the same origin) and makes sure it has a reviewer
- * access key (random, 0400, generated once; kept unless rotating, since the bridge holds a copy).
- * The key is never printed or written to `.env`.
+ * Points the reviewer at the bridge: its repository-access route, from whose origin the reviewer
+ * derives the Board gateway and agent pairing.
  */
-export function configureBridgeAccess(setup: BridgeAccessSetup): {
-  url: string;
-  /** The Board gateway the reviewer derives from the same origin. */
-  gatewayUrl: string;
-  generated: boolean;
-  /** The actor the reviewer writes as, once `board-setup` named the bridge producer. */
-  reviewerActor?: string;
-} {
+export function configureBridgeAccess(setup: BridgeAccessSetup): { url: string } {
   const previous = readComposeSettings(setup.envFile);
   if (!previous.FACTORY_STATE_DIR) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
@@ -477,41 +405,30 @@ export function configureBridgeAccess(setup: BridgeAccessSetup): {
       `The bridge URL must be the production domain or its ${REPOSITORY_ACCESS_PATH} route.`,
     );
   }
-  ensurePrivateDir(join(previous.FACTORY_STATE_DIR, "reviewer"));
-  const keyPath = join(previous.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
-  const existing = existsSync(keyPath) ? readFileSync(keyPath, "utf8").trim() : "";
-  const generated = setup.rotate === true || (existing === "" && setup.legacyKey !== false);
-  if (generated) replaceSecret(keyPath, `${newKey()}\n`);
   const settings = { ...previous } as ComposeSettings;
-  settings.GITHUB_BRIDGE_URL = url.toString();
+  settings.BRIDGE_URL = url.toString();
   writeComposeSettings(setup.envFile, settings);
-  const principal = settings.BOARD_TRUSTED_PRODUCER?.split("+")[0];
-  return {
-    url: url.toString(),
-    gatewayUrl: `${url.origin}${BOARD_GATEWAY_PATH}`,
-    generated,
-    ...(principal ? { reviewerActor: `${principal}+${REVIEWER_PROFILE}` } : {}),
-  };
+  return { url: url.toString() };
 }
 
 /** Docker's alias for the machine that runs the reviewer container (see `extra_hosts` in Compose). */
 const SAME_MACHINE_HOST = "host.docker.internal";
 
-export interface ModelEndpointSetup {
+export interface ModelApiSetup {
   envFile: string;
   /** The OpenAI-compatible base URL, such as https://models.example.com/v1. */
   url: string;
-  /** The file holding the client key the model endpoint issued for the reviewer. */
+  /** The file holding the client key the model API issued for the reviewer. */
   keyFile: string;
 }
 
 /**
- * Points the reviewer at an OpenAI-compatible model endpoint that runs outside this project, and
+ * Points the reviewer at an OpenAI-compatible model API that runs outside this project, and
  * copies the client key it issued into the state directory (0400). The key is never printed or
- * written to `.env`. Plain HTTP is accepted only for an endpoint on the same machine
+ * written to `.env`. Plain HTTP is accepted only for a model API on the same machine
  * (`host.docker.internal`), so the key never crosses a real network in clear text.
  */
-export function configureModelEndpoint(setup: ModelEndpointSetup): { url: string } {
+export function configureModelApi(setup: ModelApiSetup): { url: string } {
   const previous = readComposeSettings(setup.envFile);
   if (!previous.FACTORY_STATE_DIR) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
@@ -520,19 +437,19 @@ export function configureModelEndpoint(setup: ModelEndpointSetup): { url: string
   try {
     url = new URL(setup.url);
   } catch {
-    throw new Error(`Invalid model endpoint URL "${setup.url}".`);
+    throw new Error(`Invalid model API URL "${setup.url}".`);
   }
   if (!["http:", "https:"].includes(url.protocol) || url.search || url.hash) {
-    throw new Error("The model endpoint URL must be a plain http:// or https:// base URL.");
+    throw new Error("The model API URL must be a plain http:// or https:// base URL.");
   }
   if (url.username || url.password) {
     throw new Error(
-      "The model endpoint URL must not carry credentials; pass the client key with --key-file.",
+      "The model API URL must not carry credentials; pass the client key with --key-file.",
     );
   }
   if (url.protocol === "http:" && url.hostname.toLowerCase() !== SAME_MACHINE_HOST) {
     throw new Error(
-      `Plain http:// is accepted only for an endpoint on the same machine (${SAME_MACHINE_HOST}), not ${url.hostname}; use https:// so the key is never sent in clear text.`,
+      `Plain http:// is accepted only for a model API on the same machine (${SAME_MACHINE_HOST}), not ${url.hostname}; use https:// so the key is never sent in clear text.`,
     );
   }
   let key: string;
@@ -549,7 +466,7 @@ export function configureModelEndpoint(setup: ModelEndpointSetup): { url: string
   replaceSecret(join(previous.FACTORY_STATE_DIR, MODEL_KEY_FILE), `${key}\n`);
   const base = url.toString().replace(/\/+$/, "");
   const settings = { ...previous } as ComposeSettings;
-  settings.MODEL_ENDPOINT_URL = base;
+  settings.MODEL_API_URL = base;
   writeComposeSettings(setup.envFile, settings);
   return { url: base };
 }

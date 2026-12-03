@@ -1,13 +1,13 @@
-import { createEndpointModel } from "@access-guild/agent-runtime/model-endpoint";
+import { createModelApiModel } from "@access-guild/agent-runtime/model-api";
 import { defineAgent } from "eve";
-import { endpointModelConfig } from "../src/model-endpoint.ts";
+import { modelApiConfig } from "../src/model-api.ts";
 
 /** Idle time after a session's last turn before Eve ends it and deletes its content. */
 const SESSION_IDLE_MS = 10 * 60_000;
 
 export default defineAgent({
-  model: createEndpointModel(endpointModelConfig()),
-  // Conservative budget; the endpoint model is outside the AI Gateway catalog.
+  model: createModelApiModel(modelApiConfig()),
+  // Conservative budget; the model API's models are outside the AI Gateway catalog.
   modelContextWindowTokens: 32_000,
   // No framework tools: the model gets only capabilities this package authors.
   defaultTools: false,

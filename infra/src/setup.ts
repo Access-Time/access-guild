@@ -17,14 +17,12 @@ import {
 } from "./pairing.ts";
 import {
   AGENT_KEY_FILE,
-  BRIDGE_KEY_FILE,
   bootstrapState,
   type ComposeSettings,
   configureBoard,
   configureBridgeAccess,
-  configureModelEndpoint,
+  configureModelApi,
   type HostUser,
-  hasLegacyKey,
   isPaired,
   loadComposeSettings,
   MODEL_KEY_FILE,
@@ -32,15 +30,15 @@ import {
   storeAgentKey,
 } from "./state.ts";
 
-/** The local model endpoint most operators run, suggested when nothing is configured yet. */
-export const SUGGESTED_ENDPOINT_URL = "http://host.docker.internal:8317/v1";
+/** The local model API most operators run, suggested when nothing is configured yet. */
+export const SUGGESTED_MODEL_API_URL = "http://host.docker.internal:8317/v1";
 const REVIEW_CHANNEL = "review";
 const PROJECT_ID = /^prj_[A-Za-z0-9]+$/;
 const BOARD_GATEWAY_ME = "/api/board-gateway/me";
 
 /** Answers given as flags; each one the wizard would otherwise ask for. */
 export interface SetupAnswers {
-  endpointUrl?: string;
+  modelApiUrl?: string;
   keyFile?: string;
   bridgeUrl?: string;
   projectId?: string;
@@ -50,8 +48,6 @@ export interface SetupAnswers {
   pairingCode?: string;
   /** The operator's copy of `AGENT_ADMIN_SECRET`: setup then makes the pairing code itself. */
   adminSecretFile?: string;
-  /** Use the legacy reviewer access key (`REVIEWER_ACCESS_KEY`) instead of pairing. */
-  legacyKey?: boolean;
   /** Run `verify` at the end: true, false, or undefined to ask. */
   verify?: boolean;
 }
@@ -71,7 +67,7 @@ export interface SetupDeps {
   nodeVersion: string;
   /** Why Docker with Compose v2 cannot be used, or undefined when it can. */
   dockerProblem(): string | undefined;
-  /** The project id in `apps/github/.vercel/project.json`, when the bridge is linked here. */
+  /** The project id in `apps/bridge/.vercel/project.json`, when the bridge is linked here. */
   linkedProjectId(): string | undefined;
   fetch: typeof fetch;
   /** This host's name, from which the suggested machine name is made. */
@@ -102,7 +98,7 @@ export async function setup(answers: SetupAnswers, deps: SetupDeps): Promise<boo
   try {
     checkPrerequisites(deps);
     const settings = bootstrap(deps);
-    await modelEndpoint(answers, deps, settings);
+    await modelApi(answers, deps, settings);
     const principal = await bridge(answers, deps);
     await pairThisMachine(answers, deps, principal);
     deps.say("\n6. Start the reviewer");
@@ -164,39 +160,39 @@ function bootstrap(deps: SetupDeps): ComposeSettings {
   return result.settings;
 }
 
-/** The model endpoint as this machine reaches it: `host.docker.internal` is the host itself. */
+/** The model API as this machine reaches it: `host.docker.internal` is the host itself. */
 function hostSideUrl(url: string): string {
   const parsed = new URL(url);
   if (parsed.hostname === "host.docker.internal") parsed.hostname = "127.0.0.1";
   return parsed.toString().replace(/\/+$/, "");
 }
 
-async function modelEndpoint(
+async function modelApi(
   answers: SetupAnswers,
   deps: SetupDeps,
   settings: ComposeSettings,
 ): Promise<void> {
-  deps.say("\n3. Model endpoint");
+  deps.say("\n3. Model API");
   const keyPath = join(settings.FACTORY_STATE_DIR, MODEL_KEY_FILE);
-  const configured = settings.MODEL_ENDPOINT_URL;
+  const configured = settings.MODEL_API_URL;
   const storedKey = existsSync(keyPath) ? readFileSync(keyPath, "utf8").trim() : "";
   const changed =
     answers.keyFile !== undefined ||
-    (answers.endpointUrl !== undefined && answers.endpointUrl !== configured);
+    (answers.modelApiUrl !== undefined && answers.modelApiUrl !== configured);
   if (configured && storedKey && !changed) {
-    await checkModelEndpoint(deps, configured, storedKey);
-    deps.say(`✓ Model endpoint ${configured} accepts the reviewer's key`);
+    await checkModelApi(deps, configured, storedKey);
+    deps.say(`✓ Model API ${configured} accepts the reviewer's key`);
     return;
   }
   const url =
-    answers.endpointUrl ??
-    (await deps.prompt.ask(`Model endpoint base URL [${configured ?? SUGGESTED_ENDPOINT_URL}]:`, {
-      fallback: configured ?? SUGGESTED_ENDPOINT_URL,
-      flag: "--endpoint-url",
+    answers.modelApiUrl ??
+    (await deps.prompt.ask(`Model API base URL [${configured ?? SUGGESTED_MODEL_API_URL}]:`, {
+      fallback: configured ?? SUGGESTED_MODEL_API_URL,
+      flag: "--model-api-url",
     }));
   const keyFile = resolve(
     answers.keyFile ??
-      (await deps.prompt.ask("File holding the client key the endpoint issued for the reviewer:", {
+      (await deps.prompt.ask("File holding the client key the model API issued for the reviewer:", {
         flag: "--key-file",
       })),
   );
@@ -206,22 +202,22 @@ async function modelEndpoint(
   } catch {
     throw new SetupStop(`Cannot read the key file ${keyFile}.`);
   }
-  await checkModelEndpoint(deps, url, key);
+  await checkModelApi(deps, url, key);
   try {
-    configureModelEndpoint({ envFile: deps.envFile, url, keyFile });
+    configureModelApi({ envFile: deps.envFile, url, keyFile });
   } catch (error) {
     throw new SetupStop((error as Error).message);
   }
-  deps.say(`✓ Model endpoint ${url} accepts the key; copied it into the state directory`);
+  deps.say(`✓ Model API ${url} accepts the key; copied it into the state directory`);
 }
 
-/** The endpoint must refuse a request without a key and accept one with the reviewer's key. */
-async function checkModelEndpoint(deps: SetupDeps, url: string, key: string): Promise<void> {
+/** The model API must refuse a request without a key and accept one with the reviewer's key. */
+async function checkModelApi(deps: SetupDeps, url: string, key: string): Promise<void> {
   let models: string;
   try {
     models = `${hostSideUrl(url)}/models`;
   } catch {
-    throw new SetupStop(`Invalid model endpoint URL "${url}".`);
+    throw new SetupStop(`Invalid model API URL "${url}".`);
   }
   const get = async (authorization?: string) => {
     try {
@@ -230,21 +226,19 @@ async function checkModelEndpoint(deps: SetupDeps, url: string, key: string): Pr
         signal: AbortSignal.timeout(10_000),
       });
     } catch {
-      throw new SetupStop(
-        `Nothing answers at ${models}. Start the model endpoint, or check the URL.`,
-      );
+      throw new SetupStop(`Nothing answers at ${models}. Start the model API, or check the URL.`);
     }
   };
   const anonymous = await get();
   if (anonymous.ok) {
     throw new SetupStop(
-      `The model endpoint answers ${models} without a key. Configure it to require client keys.`,
+      `The model API answers ${models} without a key. Configure it to require client keys.`,
     );
   }
   const withKey = await get(`Bearer ${key}`);
   if (!withKey.ok) {
     throw new SetupStop(
-      `The model endpoint refuses the client key (${withKey.status} from ${models}). Check that the key file holds the key it issued for the reviewer.`,
+      `The model API refuses the client key (${withKey.status} from ${models}). Check that the key file holds the key it issued for the reviewer.`,
     );
   }
 }
@@ -253,9 +247,7 @@ async function checkModelEndpoint(deps: SetupDeps, url: string, key: string): Pr
 async function bridge(answers: SetupAnswers, deps: SetupDeps): Promise<string> {
   deps.say("\n4. Bridge");
   const current = readComposeSettings(deps.envFile);
-  const configuredUrl = current.GITHUB_BRIDGE_URL
-    ? new URL(current.GITHUB_BRIDGE_URL).origin
-    : undefined;
+  const configuredUrl = current.BRIDGE_URL ? new URL(current.BRIDGE_URL).origin : undefined;
   const configuredPrincipal = current.BOARD_TRUSTED_PRODUCER?.split("+")[0];
   const configuredProject = /^vercel:project:([^:]+):production$/.exec(
     configuredPrincipal ?? "",
@@ -263,7 +255,7 @@ async function bridge(answers: SetupAnswers, deps: SetupDeps): Promise<string> {
   const urlChanged = answers.bridgeUrl !== undefined && origin(answers.bridgeUrl) !== configuredUrl;
   const projectChanged = answers.projectId !== undefined && answers.projectId !== configuredProject;
   if (configuredUrl && configuredPrincipal && !urlChanged && !projectChanged) {
-    deps.say(`✓ Bridge ${configuredUrl}, Board producer ${configuredPrincipal}+github-bridge`);
+    deps.say(`✓ Bridge ${configuredUrl}, Board producer ${configuredPrincipal}+bridge`);
     return configuredPrincipal;
   }
   const url =
@@ -286,13 +278,13 @@ async function bridge(answers: SetupAnswers, deps: SetupDeps): Promise<string> {
     );
   }
   if (answers.projectId === undefined && linked) {
-    deps.say(`  Project ${linked}, from apps/github/.vercel/project.json`);
+    deps.say(`  Project ${linked}, from apps/bridge/.vercel/project.json`);
   }
   const principal = `vercel:project:${projectId}:production`;
   try {
     configureBoard({ envFile: deps.envFile, channel: REVIEW_CHANNEL, producer: principal });
-    const access = configureBridgeAccess({ envFile: deps.envFile, url, legacyKey: false });
-    deps.say(`✓ Bridge ${new URL(access.url).origin}, Board producer ${principal}+github-bridge`);
+    const access = configureBridgeAccess({ envFile: deps.envFile, url });
+    deps.say(`✓ Bridge ${new URL(access.url).origin}, Board producer ${principal}+bridge`);
   } catch (error) {
     throw new SetupStop((error as Error).message);
   }
@@ -312,8 +304,7 @@ function origin(url: string): string | undefined {
  * machine gets a session token and checks it with one read-only call through the Board gateway
  * (`GET /me`). An unpaired one makes a new agent key, pairs its public half with a pairing code
  * (typed, given as a flag, or made here from the operator's admin secret file), stores the private
- * key 0400 and checks the same way. With `--legacy-key`, or when the machine holds only the legacy
- * reviewer access key and no pairing answer is given, it checks that key instead.
+ * key 0400 and checks the same way.
  */
 async function pairThisMachine(
   answers: SetupAnswers,
@@ -322,19 +313,11 @@ async function pairThisMachine(
 ): Promise<void> {
   deps.say("\n5. Pair this machine");
   const settings = loadComposeSettings(deps.envFile, {});
-  const bridgeUrl = new URL(settings.GITHUB_BRIDGE_URL ?? "").origin;
+  const bridgeUrl = new URL(settings.BRIDGE_URL ?? "").origin;
   const pairingAnswer =
     answers.name !== undefined ||
     answers.pairingCode !== undefined ||
     answers.adminSecretFile !== undefined;
-  if (answers.legacyKey || (!isPaired(settings) && hasLegacyKey(settings) && !pairingAnswer)) {
-    if (!hasLegacyKey(settings)) {
-      configureBridgeAccess({ envFile: deps.envFile, url: bridgeUrl });
-      deps.say("  Generated the legacy reviewer access key (value not shown)");
-    }
-    await legacyKeyOnBridge(deps, principal);
-    return;
-  }
   const keyFile = join(settings.FACTORY_STATE_DIR, AGENT_KEY_FILE);
   if (isPaired(settings) && !pairingAnswer) {
     try {
@@ -483,45 +466,6 @@ function checkActor(actor: string | undefined, principal: string): void {
     throw new SetupStop(
       `The bridge gives the reviewer the actor ${actor}, not ${expected}: the bridge URL and the project id name different Vercel projects. Run setup again with --bridge-url and --project-id of the same project.`,
     );
-  }
-}
-
-/**
- * The legacy path: proves the deployed bridge holds the same reviewer access key, with one
- * read-only call through its Board gateway (`GET /me`). Until it does, shows the one command that
- * stores the key on the bridge's Vercel project, and checks again when the operator asks.
- */
-async function legacyKeyOnBridge(deps: SetupDeps, principal: string): Promise<void> {
-  const settings = loadComposeSettings(deps.envFile, {});
-  const keyPath = join(settings.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
-  const key = readFileSync(keyPath, "utf8").trim();
-  const bridgeUrl = new URL(settings.GITHUB_BRIDGE_URL ?? "").origin;
-  for (;;) {
-    const answer = await gatewayActor(deps, bridgeUrl, key);
-    if (answer.ok) {
-      checkActor(answer.actor, principal);
-      deps.say(
-        `✓ The bridge accepts the legacy reviewer access key; the reviewer acts as ${answer.actor}`,
-      );
-      return;
-    }
-    const reason = answer.reason;
-    deps.say(`  The bridge refuses the reviewer's key: ${reason}.`);
-    deps.say("  Store the key on the bridge's Vercel project, from apps/github:");
-    deps.say(
-      `    tr -d '\\n' < ${keyPath} | vercel env add REVIEWER_ACCESS_KEY production --sensitive`,
-    );
-    deps.say(
-      "  If the variable exists already, remove it first: vercel env rm REVIEWER_ACCESS_KEY production",
-    );
-    deps.say(
-      "  Then redeploy production (Deployments → ⋯ → Redeploy) so the bridge reads the new value.",
-    );
-    if (!(await deps.prompt.confirm("Check the bridge again?"))) {
-      throw new SetupStop(
-        "The bridge does not accept the reviewer's key yet. Run `pnpm factory setup` again after the redeploy.",
-      );
-    }
   }
 }
 

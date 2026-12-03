@@ -8,8 +8,8 @@ import {
 } from "./repository-workspace.ts";
 
 /**
- * Repository access is not set up for this reviewer: the bridge URL or the reviewer access key is
- * missing, or the bridge rejects the key. No task can be served until the operator fixes it.
+ * Repository access is not set up for this reviewer: the bridge URL or the paired agent key is
+ * missing, or the bridge rejects the machine's session. No task can be served until the operator fixes it.
  */
 export class RepositoryAccessUnconfigured extends Error {
   constructor(message: string) {
@@ -42,17 +42,14 @@ const combinedStatus = z.object({
 });
 
 export interface BridgeSourceOptions {
-  /** The bridge's `POST /api/github/repository-access` URL (`GITHUB_BRIDGE_URL`). */
+  /** The bridge's `POST /api/github/repository-access` URL (`BRIDGE_URL`). */
   bridgeUrl: string;
   /**
-   * The bearer the bridge accepts, at each request: a paired machine's session token or the
-   * legacy reviewer access key (a mounted secret, never kept). Throws with a message naming the
-   * unusable credential, without echoing it, when it is missing, malformed or refused; throws
-   * `BridgeCredentialUnavailable` when it cannot be had now but may be later.
+   * The bearer the bridge accepts, at each request: a paired machine's session token. Throws with
+   * a message naming the unusable credential, without echoing it, when it is missing, malformed
+   * or refused; throws `BridgeCredentialUnavailable` when it cannot be had now but may be later.
    */
-  accessKey: () => string | Promise<string>;
-  /** What the operator does when the bridge refuses the bearer (401); the legacy key's fix by default. */
-  refusedFix?: string;
+  sessionToken: () => Promise<string>;
   /** The review task the reviewer holds; the bridge derives the repository from it. */
   taskId: string;
   repository: { id: number; fullName: string };
@@ -106,7 +103,7 @@ class GitHubRefused extends Error {
 }
 
 /**
- * Repository access through the GitHub bridge: a read-only, single-repository installation token
+ * Repository access through the bridge: a read-only, single-repository installation token
  * for the review task this reviewer holds, asked for when a remote is needed and again after the
  * remote refused it. The token lives in memory for one preparation; it is never written to disk,
  * Board, model context, reports or logs. The same token reads the head commit's existing CI
@@ -118,22 +115,16 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
 
   async function grant() {
     if (!options.bridgeUrl) {
-      throw new RepositoryAccessUnconfigured(
-        "GITHUB_BRIDGE_URL is not set; run `pnpm factory bridge-access`",
-      );
+      throw new RepositoryAccessUnconfigured("BRIDGE_URL is not set; run `pnpm factory setup`");
     }
     let key: string;
     try {
-      key = await options.accessKey();
+      key = await options.sessionToken();
     } catch (error) {
       if (error instanceof BridgeCredentialUnavailable) {
-        throw new Error(`GitHub bridge credential unavailable: ${error.message}`);
+        throw new Error(`bridge credential unavailable: ${error.message}`);
       }
-      throw new RepositoryAccessUnconfigured(
-        options.refusedFix
-          ? `${(error as Error).message}`
-          : `${(error as Error).message} Set it with \`pnpm factory bridge-access\`.`,
-      );
+      throw new RepositoryAccessUnconfigured((error as Error).message);
     }
     let response: Response;
     try {
@@ -144,39 +135,37 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
         signal: options.signal,
       });
     } catch (error) {
-      throw new Error(`GitHub bridge unreachable: ${(error as Error).name}`);
+      throw new Error(`bridge unreachable: ${(error as Error).name}`);
     }
     const body = (await response.json().catch(() => ({}))) as { reason?: unknown };
     const reason = typeof body.reason === "string" ? body.reason.slice(0, 300) : "";
     if (response.status === 401) {
       // The bridge does not know this reviewer: every task would be refused alike.
       throw new RepositoryAccessUnconfigured(
-        options.refusedFix
-          ? `GitHub bridge rejected the reviewer's credential (401${reason ? `: ${reason}` : ""}); ${options.refusedFix}`
-          : "GitHub bridge rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ; run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY",
+        `bridge rejected the reviewer's session (401${reason ? `: ${reason}` : ""}); pair this machine again (\`pnpm factory setup\` with a new pairing code), then \`pnpm factory up\``,
       );
     }
     if (response.status === 403 || response.status === 404) {
       // This task or its repository is refused (not enabled, App not installed or lacking Contents
       // read, not a task the bridge admitted): other tasks may still be served.
       throw new RepositoryAccessRefused(
-        `GitHub bridge refused repository access (${response.status}${reason ? `: ${reason}` : ""})`,
+        `bridge refused repository access (${response.status}${reason ? `: ${reason}` : ""})`,
       );
     }
     if (response.status === 500 && reason.startsWith("bridge misconfigured")) {
-      // The bridge's own setup is broken (App key, REVIEWER_ACCESS_KEY): every task would fail alike.
+      // The bridge's own setup is broken (App key, AGENT_ADMIN_SECRET): every task would fail alike.
       throw new RepositoryAccessUnconfigured(
-        `GitHub bridge answered 500: ${reason}; fix the bridge's Vercel settings (see \`pnpm factory bridge-access\`)`,
+        `bridge answered 500: ${reason}; fix the bridge's Vercel settings`,
       );
     }
     if (!response.ok) {
-      throw new Error(`GitHub bridge answered ${response.status}${reason ? `: ${reason}` : ""}`);
+      throw new Error(`bridge answered ${response.status}${reason ? `: ${reason}` : ""}`);
     }
     const parsed = grantResponse.safeParse(body);
-    if (!parsed.success) throw new Error("GitHub bridge sent an unexpected repository grant");
+    if (!parsed.success) throw new Error("bridge sent an unexpected repository grant");
     if (parsed.data.repository.id !== options.repository.id) {
       throw new RepositoryAccessRefused(
-        "GitHub bridge granted access to another repository than the review task's",
+        "bridge granted access to another repository than the review task's",
       );
     }
     latest = parsed.data;

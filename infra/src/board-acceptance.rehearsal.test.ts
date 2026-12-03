@@ -3,13 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { delivery, pullRequestEvent, WEBHOOK_SECRET } from "@access-guild/github/deliveries";
-import {
-  BRIDGE_PRINCIPAL,
-  REVIEWER_ACCESS_KEY,
-  type Rehearsal,
-  startRehearsal,
-} from "@access-guild/github/rehearsal";
+import { delivery, pullRequestEvent, WEBHOOK_SECRET } from "@access-guild/bridge/deliveries";
+import { BRIDGE_PRINCIPAL, type Rehearsal, startRehearsal } from "@access-guild/bridge/rehearsal";
 import { acceptanceFixtures } from "@access-guild/reviewer/acceptance-fixtures";
 import { type ScriptedEve, startScriptedEve } from "@access-guild/reviewer/scripted-eve";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -24,7 +19,7 @@ import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptanc
  * Rehearses `pnpm factory board-verify` against the deployment rehearsal: the built bridge
  * functions (webhook, repository access, Board gateway) over real HTTP in front of a local Board,
  * the GitHub double, and the reviewer's real Board runtime as its own process, reaching Board
- * only through the gateway with its reviewer access key. Its model follows a script; the review
+ * only through the gateway with session tokens for its paired agent key. Its model follows a script; the review
  * tools, the staged fixture and the lifecycle are the reviewer's own. When the run asks for the
  * acceptance PR, GitHub's signed opening is delivered to the bridge. It proves the run end to end
  * before the operator's hosted run, never hosted behavior.
@@ -36,6 +31,8 @@ const OTHER_PR = 32;
 const REVIEWER_LEASE_SECONDS = 30;
 
 let rehearsal: Rehearsal;
+/** A session token of the reviewer machine paired with the rehearsal's bridge, as board-verify uses it. */
+let sessionToken: string;
 let eve: ScriptedEve;
 let dir: string;
 let reviewer: BoardVerifyReviewer & { close(): Promise<void> };
@@ -152,15 +149,17 @@ beforeAll(async () => {
   eve = await startScriptedEve(workspace, () => ({ calls: reading, result: review }), {
     turnMs: 400,
   });
-  const keyFile = join(dir, "reviewer-access-key");
-  writeFileSync(keyFile, `${REVIEWER_ACCESS_KEY}\n`, { mode: 0o600 });
+  const paired = await rehearsal.pairReviewer("board-verify");
+  sessionToken = paired.sessionToken;
+  const agentKeyFile = join(dir, "agent-key");
+  writeFileSync(agentKeyFile, paired.agentKey, { mode: 0o600 });
   const origin = new URL(rehearsal.webhookUrl).origin;
   reviewer = rehearsalReviewer({
     PATH: process.env.PATH,
     BOARD_REVIEW_CHANNEL: "review",
-    BOARD_TRUSTED_PRODUCER: `${BRIDGE_PRINCIPAL}+github-bridge`,
-    GITHUB_BRIDGE_URL: origin,
-    BRIDGE_KEY_FILE: keyFile,
+    BOARD_TRUSTED_PRODUCER: `${BRIDGE_PRINCIPAL}+bridge`,
+    BRIDGE_URL: origin,
+    AGENT_KEY_FILE: agentKeyFile,
     REVIEW_WORKSPACE_DIR: workspace,
     REVIEW_ACCEPTANCE_FIXTURES: "on",
     PORT: new URL(eve.url).port,
@@ -175,9 +174,9 @@ beforeAll(async () => {
   }
   options = {
     bridgeUrl: origin,
-    reviewerKey: REVIEWER_ACCESS_KEY,
+    reviewerKey: sessionToken,
     channel: "review",
-    trustedProducer: `${BRIDGE_PRINCIPAL}+github-bridge`,
+    trustedProducer: `${BRIDGE_PRINCIPAL}+bridge`,
     repository: "acme/web",
     idleSeconds: 2,
     waitSeconds: 30,
@@ -209,7 +208,7 @@ async function verify(overrides: Partial<BoardAcceptanceOptions>, opens = ACCEPT
     {
       operator: rehearsal.team,
       reviewer,
-      secrets: { "reviewer access key": REVIEWER_ACCESS_KEY, "webhook secret": WEBHOOK_SECRET },
+      secrets: { "reviewer session token": sessionToken, "webhook secret": WEBHOOK_SECRET },
       timing,
       async openPullRequest() {
         const sent = delivery(
@@ -230,9 +229,9 @@ async function verify(overrides: Partial<BoardAcceptanceOptions>, opens = ACCEPT
 }
 
 describe("board-verify against the deployment rehearsal", () => {
-  it("stops when the gateway does not take the reviewer access key it was given", async () => {
+  it("stops when the gateway does not take the session token it was given", async () => {
     const { passed, failed } = await verify({
-      reviewerKey: `${REVIEWER_ACCESS_KEY}-rotated`,
+      reviewerKey: "forged-session-token",
       evidenceDir: undefined,
     });
 
@@ -248,10 +247,10 @@ describe("board-verify against the deployment rehearsal", () => {
     expect(failed).toEqual([]);
     expect(passed).toBe(true);
     const printed = `${lines.join("\n")}\n${reviewer.logs()}`;
-    expect(printed).not.toContain(REVIEWER_ACCESS_KEY);
+    expect(printed).not.toContain(sessionToken);
     expect(printed).not.toContain(WEBHOOK_SECRET);
     const evidence = readFileSync(join(options.evidenceDir as string, "acceptance.json"), "utf8");
-    expect(evidence).not.toContain(REVIEWER_ACCESS_KEY);
+    expect(evidence).not.toContain(sessionToken);
     expect(evidence).not.toContain(WEBHOOK_SECRET);
     for (const name of [
       "the bridge admitted the acceptance PR at the fixture's commits",

@@ -76,7 +76,7 @@ export class AttemptError extends Error {
 }
 
 /**
- * A model call failed after Eve's own retries (Eve's `MODEL_CALL_FAILED`): the model endpoint may
+ * A model call failed after Eve's own retries (Eve's `MODEL_CALL_FAILED`): the model API may
  * be unable to serve the model now (a provider out of usage or down), or the task's request may be
  * one the model refuses. The worker tells the two apart with a model check.
  */
@@ -140,7 +140,7 @@ export interface BoardWorkerOptions<Request, S extends Subject, Output, Result> 
   renewIntervalMs?: number;
   /**
    * A task's execution budget across all its attempts, from the first one's start; time the task
-   * waited released because the model endpoint could not serve the model does not count.
+   * waited released because the model API could not serve the model does not count.
    */
   deadlineMs?: number;
   /** Fresh attempts after the first, within the same budget. */
@@ -148,7 +148,7 @@ export interface BoardWorkerOptions<Request, S extends Subject, Output, Result> 
   /** Pause before a retry, inside the budget. */
   retryDelayMs?: number;
   /**
-   * Sends the model one tiny request; throws when the model endpoint cannot serve the model. Run
+   * Sends the model one tiny request; throws when the model API cannot serve the model. Run
    * after a claim, before the first attempt, and after a failed model call. When it fails, the
    * task is released for any worker and no attempt counts. A failure `checkRefusal` answers means
    * no check can pass until the operator acts: the worker halts as for an `auth`/`config` failure.
@@ -179,7 +179,7 @@ export type Consideration =
   | { outcome: "denied"; reason: string }
   | { outcome: "skipped"; reason: string }
   | { outcome: "claim-lost"; attemptId: string; reason: string }
-  /** The model endpoint could not serve the model: the task went back to ready for any worker. */
+  /** The model API could not serve the model: the task went back to ready for any worker. */
   | { outcome: "released"; reason: string };
 
 export interface BoardWorker {
@@ -320,10 +320,10 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
       await options.modelCheck(signal);
     } catch (error) {
       if (signal.aborted) return null;
-      // The endpoint's own answer, redacted by the check, stays in this local log.
+      // The model API's own answer, redacted by the check, stays in this local log.
       const detail =
         error && typeof error === "object" && "detail" in error && error.detail
-          ? ` (endpoint said: ${String(error.detail).slice(0, 300)})`
+          ? ` (model API said: ${String(error.detail).slice(0, 300)})`
           : "";
       const refused = options.checkRefusal?.(error);
       if (refused) {
@@ -497,7 +497,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
     }
     const claimedAt = Date.now();
     const budgetStartedAt = history.startedAt ?? claimedAt;
-    // Time the task waited released because the model endpoint could not serve the model spends
+    // Time the task waited released because the model API could not serve the model spends
     // none of the budget: the deadline moves on by that much.
     const deadlineAt =
       budgetStartedAt + deadlineMs + releasedMs(history.released, budgetStartedAt, claimedAt);
@@ -618,7 +618,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
         return { outcome: "completed", attemptId: stored.attemptId, reconciled: true };
       }
 
-      // No attempt starts on a model the endpoint cannot serve: the task goes back to ready. A
+      // No attempt starts on a model the model API cannot serve: the task goes back to ready. A
       // refused check is this worker's own setup, not the task's: released too, and the worker halts.
       const check = await modelReady(signal);
       if (check && "refused" in check) {
@@ -627,7 +627,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
         halt(refused.kind, refused.message, refused.fix);
         return released;
       }
-      if (check) return release(`the model endpoint cannot serve the model: ${check.unavailable}`);
+      if (check) return release(`the model API cannot serve the model: ${check.unavailable}`);
 
       // An attempt cut short (crash, restart, lost lease) is not continued: it counts as one
       // attempt, and the task goes on with a fresh attempt and fresh sessions.
@@ -702,7 +702,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
               run.cause = error.message.slice(0, 500);
               return block(claim, binding, run, attempts, asOwner, lost);
             }
-            // A failed model call with a model that fails its check too: the endpoint, not this
+            // A failed model call with a model that fails its check too: the model API, not this
             // task. With a model that passes, the task's own request failed: a normal retry. A
             // refused check (the client key, the model setting) is the operator's, as auth/config.
             const check = error instanceof ModelCallFailed ? await modelReady(signal) : null;
@@ -724,7 +724,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
             }
             if (check && "unavailable" in check) {
               run.outcome = "model-unavailable";
-              run.cause = `the model endpoint cannot serve the model: ${check.unavailable}`;
+              run.cause = `the model API cannot serve the model: ${check.unavailable}`;
             } else {
               run.outcome = "transient";
               run.cause = `${kind} analysis could not finish: ${errorText(error)}`;
@@ -743,7 +743,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
         if (run.outcome === "model-unavailable") {
           const next = `Released: any ${names.worker} may take the task. This attempt does not count against the retries.`;
           if (!(await endAttempt(run, next))) return lost(run.attemptId);
-          return release(run.cause ?? "the model endpoint cannot serve the model");
+          return release(run.cause ?? "the model API cannot serve the model");
         }
 
         let result: Result | null = null;

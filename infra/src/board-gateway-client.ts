@@ -2,9 +2,8 @@ import { BoardError, type MessageView } from "@vercel/board";
 
 /**
  * The reviewer's side of the bridge's Board gateway, for acceptance runs that act as the reviewer:
- * Board's HTTP API at `<bridge>/api/board-gateway`, authenticated with the reviewer's bearer (a
- * paired machine's session token, or the legacy reviewer access key), as the reviewer container
- * reaches it. The gateway writes as `<bridge principal>+reviewer`.
+ * Board's HTTP API at `<bridge>/api/board-gateway`, authenticated with a session token for this
+ * machine's paired agent key, as the reviewer container reaches it. The gateway writes as `<bridge principal>+reviewer`.
  *
  * It speaks HTTP itself because `@vercel/board` takes a board URL and credential only from
  * `BOARD_URL` and `BOARD_TOKEN`, which are process-wide and would redirect the operator's own
@@ -40,8 +39,8 @@ export interface GatewayClaim {
 }
 
 /**
- * The reviewer's bearer: the legacy reviewer access key, or a source of session tokens for this
- * machine's paired agent key, asked at each request so a long run renews them.
+ * The reviewer's bearer: a session token for this machine's paired agent key, or a source of them
+ * asked at each request so a long run renews them.
  */
 export type ReviewerBearer = string | (() => Promise<string>);
 

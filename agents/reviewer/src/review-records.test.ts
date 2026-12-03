@@ -63,7 +63,7 @@ describe("the reviewer's Board records", () => {
       reconciled: records.reconciledRecord(stored, claim),
       rejected: records.rejectedResultRecord(stored, "its attempt reviewed another PR snapshot"),
       released: records.releasedRecord(
-        "the model endpoint cannot serve the model: 503",
+        "the model API cannot serve the model: 503",
         "2026-11-23T10:04:00.000Z",
       ),
       ended: records.attemptEnd(run, "Retrying in a fresh attempt."),

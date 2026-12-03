@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * The review request exchanged through a Board review task: the GitHub bridge writes it, a
+ * The review request exchanged through a Board review task: the bridge writes it, a
  * reviewer validates it before claiming work. It pins what to review; it carries no PR text,
  * credentials or instructions. Fields are only ever added in a compatible way; an incompatible
  * change is a new schema version.
@@ -37,7 +37,7 @@ export const requirementReference = z.discriminatedUnion("kind", [
 ]);
 
 /**
- * Why the review was requested. Automatic requests follow PR events and reconciliation; they are
+ * Why the review was requested. Automatic requests follow PR events; they are
  * the only kind today. The field stays a tagged object so another kind can be added compatibly.
  */
 export const reviewTrigger = z.object({ kind: z.literal("automatic") }).strict();
@@ -54,31 +54,16 @@ export const reviewRequest = z
     requestId: z.string().min(1).max(200),
     trigger: reviewTrigger,
     /** Where admission came from, for tracing; never authority on its own. */
-    source: z.discriminatedUnion("kind", [
-      z
-        .object({
-          kind: z.literal("github-webhook"),
-          event: z.literal("pull_request"),
-          action: z.string().min(1).max(64),
-          deliveryId: z.string().min(1).max(100),
-          installationId: positiveId,
-          receivedAt: z.iso.datetime(),
-        })
-        .strict(),
-      /**
-       * A reconciliation run found the PR's current head without its automatic request, for
-       * example after a missed delivery: on the deployment's schedule or invoked by the operator.
-       */
-      z
-        .object({
-          kind: z.literal("github-reconciliation"),
-          run: z.enum(["scheduled", "operator"]),
-          runId: z.string().min(1).max(100),
-          installationId: positiveId,
-          receivedAt: z.iso.datetime(),
-        })
-        .strict(),
-    ]),
+    source: z
+      .object({
+        kind: z.literal("github-webhook"),
+        event: z.literal("pull_request"),
+        action: z.string().min(1).max(64),
+        deliveryId: z.string().min(1).max(100),
+        installationId: positiveId,
+        receivedAt: z.iso.datetime(),
+      })
+      .strict(),
     /** The base repository the PR targets; the App's installation is scoped to it. */
     repository: z.object({ id: positiveId, fullName: repositoryFullName, url: httpsUrl }).strict(),
     pullRequest: z
@@ -117,10 +102,7 @@ export function formatReviewTaskText(request: ReviewRequest): string {
   const valid = reviewRequest.parse(request);
   const { pullRequest: pr } = valid;
   const { source } = valid;
-  const origin =
-    source.kind === "github-webhook"
-      ? `${source.event}.${source.action}`
-      : `reconciliation.${source.run}`;
+  const origin = `${source.event}.${source.action}`;
   const summary = `Review ${valid.repository.fullName}#${pr.number} at ${pr.head.sha.slice(0, 12)} (${valid.trigger.kind}, ${origin})`;
   return `${summary}\n\n${pr.url}\n\n${FENCE}\n${JSON.stringify(valid, null, 2)}\n\`\`\``;
 }

@@ -1,9 +1,9 @@
 # Self-hosted factory runtime: the reviewer Eve agent.
-# Run `pnpm factory setup` (it bootstraps, sets the model endpoint and pairs this machine with the
+# Run `pnpm factory setup` (it bootstraps, sets the model API and pairs this machine with the
 # bridge), or start with `pnpm factory up` once it has.
-# The model endpoint runs outside this project; the reviewer gets only its URL and a client key.
+# The model API runs outside this project; the reviewer gets only its URL and a client key.
 # Plain `docker compose up` skips the factory's env-override, secret-access and volume-ownership checks.
-# The GitHub bridge is deployed separately to Vercel and is intentionally absent here.
+# The bridge is deployed separately to Vercel and is intentionally absent here.
 name: access-guild-factory
 
 x-hardening: &hardening
@@ -36,32 +36,30 @@ services:
     ports:
       - "127.0.0.1:${REVIEWER_PORT:-3002}:3000"
     environment:
-      # OpenAI-compatible model endpoint and its client key (set by `pnpm factory model-endpoint`).
-      MODEL_ENDPOINT_URL: ${MODEL_ENDPOINT_URL:-}
+      # OpenAI-compatible model API and its client key (set by `pnpm factory model-api`).
+      MODEL_API_URL: ${MODEL_API_URL:-}
       MODEL_KEY_FILE: /run/secrets/reviewer_model_key
       EVE_KEY_FILE: /run/secrets/reviewer_eve_key
       # Board review work (set by `pnpm factory board-setup`); no channel leaves the worker off.
       # The reviewer holds no Board credential: it reaches Board through the bridge's Board
-      # gateway (<GITHUB_BRIDGE_URL origin>/api/board-gateway) with a session token it gets for
-      # this machine's paired agent key (or, until the machine is paired, the legacy reviewer
-      # access key).
+      # gateway (<BRIDGE_URL origin>/api/board-gateway) with a session token it gets for
+      # this machine's paired agent key.
       BOARD_REVIEW_CHANNEL: ${BOARD_REVIEW_CHANNEL:-}
       BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
       # Review deadline: execution budget per review task, across its attempts and retries.
       REVIEW_DEADLINE_MINUTES: ${REVIEW_DEADLINE_MINUTES:-20}
       # Repository access, the Board gateway and agent pairing, all from this one bridge URL (set
-      # by `pnpm factory setup` or `bridge-access`): the bridge mints a short-lived read-only token
+      # by `pnpm factory setup`): the bridge mints a short-lived read-only token
       # per held review task; the App key and Board credential never leave the bridge.
-      GITHUB_BRIDGE_URL: ${GITHUB_BRIDGE_URL:-}
+      BRIDGE_URL: ${BRIDGE_URL:-}
       AGENT_KEY_FILE: /run/secrets/reviewer_agent_key
-      BRIDGE_KEY_FILE: /run/secrets/reviewer_bridge_key
       # Repository caches and per-attempt snapshot bindings (never checked out or executed).
       REVIEW_WORKSPACE_DIR: /var/lib/reviewer/repos
       # Off unless `on`: lets fixtures that `pnpm factory board-verify` stages in reviewer-repos
       # serve the bridge's review tasks for that run. Turn it on only for board-verify.
       REVIEW_ACCEPTANCE_FIXTURES: ${REVIEW_ACCEPTANCE_FIXTURES:-off}
-    secrets: [reviewer_model_key, reviewer_eve_key, reviewer_agent_key, reviewer_bridge_key]
-    # A model endpoint on the same machine is reached at http://host.docker.internal:<port>.
+    secrets: [reviewer_model_key, reviewer_eve_key, reviewer_agent_key]
+    # A model API on the same machine is reached at http://host.docker.internal:<port>.
     # Docker Desktop defines this name; the entry also defines it on Linux.
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
@@ -71,19 +69,15 @@ services:
     pids_limit: 512
 
 secrets:
-  # Client key the model endpoint issued for the reviewer (empty until `pnpm factory model-endpoint`).
+  # Client key the model API issued for the reviewer (empty until `pnpm factory model-api`).
   reviewer_model_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/model-key
   reviewer_eve_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/eve-key
-  # This machine's agent key (Ed25519 private key), paired with the GitHub bridge: it signs for
+  # This machine's agent key (Ed25519 private key), paired with the bridge: it signs for
   # session tokens and never leaves the machine (empty until `pnpm factory setup` pairs it).
   reviewer_agent_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/agent-key
-  # Legacy reviewer access key the GitHub bridge accepts while its REVIEWER_ACCESS_KEY is set
-  # (empty unless `pnpm factory bridge-access` made it); unused once the machine is paired.
-  reviewer_bridge_key:
-    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/bridge-key
 
 volumes:
   # Disposable repository caches and attempt snapshot bindings: losing it only means cloning again.

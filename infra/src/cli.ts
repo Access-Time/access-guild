@@ -6,7 +6,6 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { agentSession } from "@access-guild/agent-runtime/agent-session";
 import { AGENT_ROLES, type AgentRole, agentName } from "@access-guild/contracts/agent-pairing";
-import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
 import { acceptanceFixturesProblem, boardAcceptance, dockerReviewer } from "./board-acceptance.ts";
 import type { ReviewerBearer } from "./board-gateway-client.ts";
@@ -17,7 +16,7 @@ import {
   openTasks,
   selectTasks,
 } from "./board-view.ts";
-import { bridgeAcceptance, reconcileOnDemand } from "./bridge-acceptance.ts";
+import { bridgeAcceptance } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
   compose,
@@ -43,16 +42,13 @@ import { BOARD_VERIFY_BRANCHES, boardVerifyRepository } from "./review-acceptanc
 import { type SetupPrompt, setup } from "./setup.ts";
 import {
   AGENT_KEY_FILE,
-  BRIDGE_KEY_FILE,
   bootstrapState,
   type ComposeSettings,
   checkReviewerSecretAccess,
   checkReviewerStartable,
   configureBoard,
-  configureBridgeAccess,
-  configureModelEndpoint,
+  configureModelApi,
   currentHost,
-  hasLegacyKey,
   isPaired,
   loadComposeSettings,
   MODEL_KEY_FILE,
@@ -64,35 +60,36 @@ import { verify } from "./verify.ts";
 
 const USAGE = `Usage: pnpm factory <command> [options]
 
-  setup [--endpoint-url URL] [--key-file PATH] [--bridge-url URL] [--project-id ID]
-        [--name MACHINE] [--pairing-code CODE | --admin-secret-file PATH] [--legacy-key]
+  setup [--model-api-url URL] [--key-file PATH] [--bridge-url URL] [--project-id ID]
+        [--name MACHINE] [--pairing-code CODE | --admin-secret-file PATH]
         [--verify | --no-verify]
                  Guided setup of this checkout, from nothing to a running reviewer: checks
-                 Node and Docker, bootstraps credentials, checks and sets the model endpoint,
+                 Node and Docker, bootstraps credentials, checks and sets the model API,
                  points the reviewer at the bridge, pairs this machine with the bridge (a new
                  agent key, kept in the state directory, and a pairing code from \`pair create\`;
                  with your admin secret file here, setup makes the code itself), proves the
                  bridge's Board gateway accepts it, starts the reviewer and offers \`verify\`.
                  Type the pairing code at the prompt rather than as a flag, so it stays out of
-                 shell history. --legacy-key uses the legacy reviewer access key instead. Needs
-                 the GitHub App and the bridge's Vercel project (docs/setup.md). Skips what is
-                 done and asks only what it cannot find; safe to run again. Never prints a secret.
+                 shell history. Needs the GitHub App and the bridge's Vercel project
+                 (docs/setup.md). Skips what is done and asks only what it cannot find; safe to
+                 run again: --bridge-url points the reviewer at another bridge. Never prints a
+                 secret.
   bootstrap [--model ID] [--port N] [--state-dir DIR]
                  Provision local credentials and Compose settings (idempotent).
-  model-endpoint --url URL --key-file PATH
-                 Points the reviewer at an OpenAI-compatible model endpoint that runs outside
+  model-api --url URL --key-file PATH
+                 Points the reviewer at an OpenAI-compatible model API that runs outside
                  this project and copies the client key it issued into the state directory.
-                 Use https:// for a remote endpoint. Plain http:// is accepted only for an
-                 endpoint on the same machine (http://host.docker.internal:<port>/...).
+                 Use https:// for a remote model API. Plain http:// is accepted only for an
+                 model API on the same machine (http://host.docker.internal:<port>/...).
                  The key is never printed.
   up             Build and start the reviewer, wait until ready. Needs
-                 \`pnpm factory setup\` (or \`model-endpoint\` and a paired machine) first.
+                 \`pnpm factory setup\` (or \`model-api\` and a paired machine) first.
   status         Show service state and reviewer health.
   down           Stop services. Never removes volumes or credentials.
   verify [--restart] [--provider-failure] [--review [--review-set all|general|spec]]
          [--evidence DIR]
                  Real acceptance: rejected credentials, authenticated Eve turn
-                 through the model endpoint, hardening and secret checks.
+                 through the model API, hardening and secret checks.
                  --restart: the reviewer starts clean (empty Eve store) after a restart and
                  after container replacement, and serves new turns.
                  --provider-failure: an unserved model fails visibly, without fallback.
@@ -106,46 +103,30 @@ const USAGE = `Usage: pnpm factory <command> [options]
   bridge-verify --url URL --repo OWNER/NAME --pr N --webhook-secret-file PATH
                 --producer PRINCIPAL [--channel NAME] [--board-name NAME] [--team SLUG]
                 [--wait SECONDS] [--draft-pr N] [--fork-pr N] [--disallowed-repo OWNER/NAME]
-                [--expect-supersession] [--repository-access]
-                [--missed-pr N --cron-secret-file PATH [--reconcile-url URL]
-                 [--schedule-wait SECONDS]] [--evidence DIR]
-                 Hosted acceptance of the deployed GitHub bridge: finds the task GitHub's own
+                [--expect-supersession] [--repository-access] [--evidence DIR]
+                 Hosted acceptance of the deployed bridge: finds the task GitHub's own
                  delivery admitted for the PR's current head, checks its producer and contract,
                  that older heads' tasks are superseded (--expect-supersession: after you pushed
                  a commit to the PR), sends unsigned, tampered and replayed deliveries (each
                  signed one that admits or finds a task must answer within GitHub's 10 s
-                 deadline), and claims then releases the task. --missed-pr checks recovery
-                 of a PR opened while the App's webhook was inactive: the five-minute schedule
-                 registered on the deployment admitted it, unauthenticated runs are refused, and
-                 an on-demand run duplicates nothing. --repository-access claims the task as
+                 deadline), and claims then releases the task. --repository-access claims the task as
                  the reviewer through the bridge's Board gateway with this machine's credential
-                 (a session for its paired agent key, else the legacy key) and checks, while it
+                 (a session for its paired agent key) and checks, while it
                  is claimed, that the bridge grants it a read-only token scoped to the task's repository that reads the
                  pinned head, cannot write or see --disallowed-repo, and is refused after release.
-                 Uses your Vercel login for Board; never prints the webhook or cron secret,
+                 Uses your Vercel login for Board; never prints the webhook secret,
                  the reviewer's credential or a granted token.
   board [tasks|read|tail|whoami] [--channel NAME] [--team SLUG] [--json]
                  Read-only Board views of the review channel, for debugging, with your Vercel
                  login: open tasks (default), the latest threads with their labels, live events
                  until Ctrl-C, or what Board lets you do. Uses the board of the bridge's linked
-                 Vercel project (apps/github) and the channel from .env, else \`review\`.
-  bridge-reconcile --url URL --cron-secret-file PATH
-                 Runs the deployed bridge's reconciliation now over every enabled repository's
-                 open PRs (when enabling or recovering the bridge) and prints each outcome.
+                 Vercel project (apps/bridge) and the channel from .env, else \`review\`.
   board-setup --producer PRINCIPAL [--channel review]
                  Points the reviewer's Board worker at the review channel and the bridge
-                 producer actor it trusts (<PRINCIPAL>+github-bridge, PRINCIPAL being the
+                 producer actor it trusts (<PRINCIPAL>+bridge, PRINCIPAL being the
                  bridge's production principal). Non-secret settings only: the reviewer
-                 reaches Board through the bridge's Board gateway as a paired machine, so an
-                 old reviewer Board token in the state directory is deleted.
+                 reaches Board through the bridge's Board gateway as a paired machine.
                  Run \`pnpm factory up\` afterwards.
-  bridge-access --url https://<bridge production domain> [--legacy-key [--rotate]]
-                 Points the reviewer at the deployed bridge: its repository-access route, its
-                 Board gateway (/api/board-gateway) and agent pairing (/api/agents), all from
-                 this one URL. --legacy-key also generates the legacy reviewer access key in
-                 the state directory once (--rotate replaces it); it is never printed: store the
-                 same file as the bridge project's sensitive REVIEWER_ACCESS_KEY (docs/setup.md).
-                 A machine that is paired needs no legacy key.
   pair create --name MACHINE --agents reviewer[,…] [--admin-secret-file PATH] [--url URL]
                  On a trusted machine: makes a one-use pairing code for MACHINE, valid for 10
                  minutes, with your copy of the bridge's AGENT_ADMIN_SECRET (default
@@ -182,7 +163,6 @@ const USAGE = `Usage: pnpm factory <command> [options]
                 --producer PRINCIPAL --reviewer-actor ACTOR [--channel NAME] [--board-name NAME]
                 [--team SLUG] [--wait SECONDS] [--denied-wait SECONDS]
                 [--github-token-file PATH] [--evidence DIR]
-                [--recovery --cron-secret-file PATH [--schedule-wait SECONDS]]
                  Hosted acceptance of review publication with your Vercel login, the deployed
                  bridge and the running reviewer: the publication watcher registered through the
                  bridge's Board route, the PR's current-head task completed by the reviewer and
@@ -190,12 +170,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  confidence, spec coverage, inline comments only on the report's locations), a
                  published publication record on the still-completed task, and a forged
                  completion (made as you) and a forged wake-up publishing nothing. --github-token-file is a read-only
-                 token for a private repository; it is never printed. --recovery proves scheduled
-                 publication recovery instead: with the watcher paused on the bridge
-                 (BOARD_PUBLICATION_WATCHER=paused, redeployed), the recovery cron is registered,
-                 the route refuses runs without CRON_SECRET, a scheduled run (within
-                 --schedule-wait, default 660) publishes the missed completion, and an operator
-                 run then finds it already published.
+                 token for a private repository; it is never printed.
   journey-verify --url https://<bridge production domain> --repo OWNER/NAME
                 --webhook-secret-file PATH --producer PRINCIPAL --reviewer-actor ACTOR
                 --general-pr N [--spec-pr N] [--incomplete-pr N] [--team SLUG]
@@ -219,7 +194,7 @@ const ctx: DockerContext = { root: ROOT };
 
 /**
  * Settings every command (and the Compose runs it starts) uses. Refuses shell-exported
- * overrides of `.env`, a root reviewer uid/gid and an invalid retention.
+ * overrides of `.env` and a root reviewer uid/gid.
  */
 function settings(): ComposeSettings {
   return loadComposeSettings(ENV_FILE);
@@ -229,7 +204,7 @@ function settings(): ComposeSettings {
 function modelReport(current: ComposeSettings): string {
   const running = runningReviewerModel(ctx);
   if (running === undefined) {
-    return `reviewer not running (selected model-endpoint/${current.REVIEWER_MODEL})`;
+    return `reviewer not running (selected model-api/${current.REVIEWER_MODEL})`;
   }
   if (running === null) {
     return "running reviewer image predates the model label; run `pnpm factory up` to rebuild";
@@ -237,8 +212,8 @@ function modelReport(current: ComposeSettings): string {
   const mismatch =
     running === current.REVIEWER_MODEL
       ? ""
-      : `; .env selects model-endpoint/${current.REVIEWER_MODEL}, run \`pnpm factory up\` to rebuild`;
-  return `model model-endpoint/${running}${mismatch}`;
+      : `; .env selects model-api/${current.REVIEWER_MODEL}, run \`pnpm factory up\` to rebuild`;
+  return `model model-api/${running}${mismatch}`;
 }
 
 /** Whether the factory's reviewer container is running; no Docker means it is not. */
@@ -268,34 +243,6 @@ function secretFile(path: string, what: string): string {
   return secret;
 }
 
-/**
- * The bridge project's cron jobs as the Vercel CLI reports them (`vercel crons list --json`,
- * run in the linked `apps/github`), or null when the CLI cannot read them. The JSON shape is
- * not documented, so every object with a `path` and `schedule` counts.
- */
-async function deployedCrons(): Promise<{ path: string; schedule: string }[] | null> {
-  const listed = spawnSync("vercel", ["crons", "list", "--json"], {
-    cwd: resolve(ROOT, "apps/github"),
-    encoding: "utf8",
-  });
-  if (listed.status !== 0) return null;
-  let json: unknown;
-  try {
-    json = JSON.parse(listed.stdout);
-  } catch {
-    return null;
-  }
-  const crons: { path: string; schedule: string }[] = [];
-  const visit = (value: unknown): void => {
-    if (typeof value !== "object" || value === null) return;
-    const { path, schedule } = value as Record<string, unknown>;
-    if (typeof path === "string" && typeof schedule === "string") crons.push({ path, schedule });
-    for (const nested of Object.values(value)) visit(nested);
-  };
-  visit(json);
-  return crons;
-}
-
 /** Builds and starts the reviewer and waits until ready; answers the running model. */
 async function up(): Promise<string> {
   const current = settings();
@@ -307,11 +254,11 @@ async function up(): Promise<string> {
   const running = runningReviewerModel(ctx);
   if (running !== current.REVIEWER_MODEL) {
     throw new Error(
-      `Reviewer runs ${running ? `model-endpoint/${running}` : "no labelled reviewer image"} but .env selects model-endpoint/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
+      `Reviewer runs ${running ? `model-api/${running}` : "no labelled reviewer image"} but .env selects model-api/${current.REVIEWER_MODEL}; check the build output and run \`pnpm factory up\` again.`,
     );
   }
   console.log(
-    `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model model-endpoint/${running}).`,
+    `Reviewer ready at http://127.0.0.1:${current.REVIEWER_PORT} (model model-api/${running}).`,
   );
   return running;
 }
@@ -322,7 +269,7 @@ function reviewerSettings(): Record<string, string | undefined> {
   return {
     BOARD_REVIEW_CHANNEL: env.BOARD_REVIEW_CHANNEL,
     BOARD_TRUSTED_PRODUCER: env.BOARD_TRUSTED_PRODUCER,
-    GITHUB_BRIDGE_URL: env.GITHUB_BRIDGE_URL,
+    BRIDGE_URL: env.BRIDGE_URL,
   };
 }
 
@@ -340,9 +287,9 @@ function dockerProblem(): string | undefined {
   return undefined;
 }
 
-/** The bridge's Vercel project id, when `apps/github` is linked in this checkout. */
+/** The bridge's Vercel project id, when `apps/bridge` is linked in this checkout. */
 function linkedProjectId(): string | undefined {
-  const path = resolve(ROOT, "apps/github/.vercel/project.json");
+  const path = resolve(ROOT, "apps/bridge/.vercel/project.json");
   if (!existsSync(path)) return undefined;
   try {
     const { projectId } = JSON.parse(readFileSync(path, "utf8")) as { projectId?: unknown };
@@ -354,7 +301,7 @@ function linkedProjectId(): string | undefined {
 
 /** The bridge's origin: `--url`, else the one `.env` points the reviewer at. */
 function bridgeOrigin(url: string | undefined): string {
-  const configured = url ?? readComposeSettings(ENV_FILE).GITHUB_BRIDGE_URL;
+  const configured = url ?? readComposeSettings(ENV_FILE).BRIDGE_URL;
   if (!configured) {
     throw new Error(
       "No bridge URL: pass --url https://<bridge production domain>, or run `pnpm factory setup`.",
@@ -369,23 +316,19 @@ function bridgeOrigin(url: string | undefined): string {
 
 /**
  * The reviewer's bearer for acceptance runs, as the reviewer itself would present it: a session
- * token for this machine's paired agent key (renewed when needed), else the legacy reviewer access
- * key. Read here, never printed.
+ * token for this machine's paired agent key (renewed when needed). Read here, never printed.
  */
 function reviewerBearer(bridgeUrl: string): ReviewerBearer {
   const current = settings();
-  if (isPaired(current)) {
-    const session = agentSession({
-      bridgeUrl,
-      keyFile: join(current.FACTORY_STATE_DIR, AGENT_KEY_FILE),
-      role: "reviewer",
-    });
-    return () => session.token();
+  if (!isPaired(current)) {
+    throw new Error("This machine is not paired with the bridge; run `pnpm factory setup` first.");
   }
-  if (hasLegacyKey(current)) {
-    return secretFile(join(current.FACTORY_STATE_DIR, BRIDGE_KEY_FILE), "reviewer access key");
-  }
-  throw new Error("This machine is not paired with the bridge; run `pnpm factory setup` first.");
+  const session = agentSession({
+    bridgeUrl,
+    keyFile: join(current.FACTORY_STATE_DIR, AGENT_KEY_FILE),
+    role: "reviewer",
+  });
+  return () => session.token();
 }
 
 /** The machine's roles from `--agents reviewer[,…]`. */
@@ -442,7 +385,7 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     allowNegative: true,
     options: {
-      "endpoint-url": { type: "string" },
+      "model-api-url": { type: "string" },
       "bridge-url": { type: "string" },
       "project-id": { type: "string" },
       verify: { type: "boolean" },
@@ -469,20 +412,14 @@ async function main(argv: string[]): Promise<number> {
       "fork-pr": { type: "string" },
       "disallowed-repo": { type: "string" },
       "expect-supersession": { type: "boolean", default: false },
-      "missed-pr": { type: "string" },
-      "cron-secret-file": { type: "string" },
-      "reconcile-url": { type: "string" },
-      "schedule-wait": { type: "string" },
       "token-file": { type: "string" },
       "vercel-login": { type: "boolean", default: false },
       "fixture-repository": { type: "string" },
       idle: { type: "string" },
-      rotate: { type: "boolean", default: false },
       "repository-access": { type: "boolean", default: false },
       "reviewer-actor": { type: "string" },
       "denied-wait": { type: "string" },
       "github-token-file": { type: "string" },
-      recovery: { type: "boolean", default: false },
       "general-pr": { type: "string" },
       "spec-pr": { type: "string" },
       "incomplete-pr": { type: "string" },
@@ -491,7 +428,6 @@ async function main(argv: string[]): Promise<number> {
       agents: { type: "string" },
       "admin-secret-file": { type: "string" },
       "pairing-code": { type: "string" },
-      "legacy-key": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -505,14 +441,13 @@ async function main(argv: string[]): Promise<number> {
     case "setup":
       return (await setup(
         {
-          ...(values["endpoint-url"] ? { endpointUrl: values["endpoint-url"] } : {}),
+          ...(values["model-api-url"] ? { modelApiUrl: values["model-api-url"] } : {}),
           ...(values["key-file"] ? { keyFile: values["key-file"] } : {}),
           ...(values["bridge-url"] ? { bridgeUrl: values["bridge-url"] } : {}),
           ...(values["project-id"] ? { projectId: values["project-id"] } : {}),
           ...(values.name ? { name: values.name } : {}),
           ...(values["pairing-code"] ? { pairingCode: values["pairing-code"] } : {}),
           ...(values["admin-secret-file"] ? { adminSecretFile: values["admin-secret-file"] } : {}),
-          ...(values["legacy-key"] ? { legacyKey: true } : {}),
           ...(values.verify === undefined ? {} : { verify: values.verify }),
         },
         {
@@ -563,26 +498,26 @@ async function main(argv: string[]): Promise<number> {
       );
       console.log(`Settings written to ${result.envFile}.`);
       console.log(
-        result.settings.MODEL_ENDPOINT_URL
+        result.settings.MODEL_API_URL
           ? "Next: `pnpm factory up`, then `pnpm factory verify`."
-          : "Next: `pnpm factory model-endpoint --url <endpoint URL> --key-file <client key file>`.",
+          : "Next: `pnpm factory model-api --url <model API URL> --key-file <client key file>`.",
       );
       return 0;
     }
-    case "model-endpoint": {
+    case "model-api": {
       const url = values.url;
       const keyFile = values["key-file"];
       if (!url || !keyFile) {
-        throw new Error("model-endpoint needs --url and --key-file; see `pnpm factory --help`.");
+        throw new Error("model-api needs --url and --key-file; see `pnpm factory --help`.");
       }
-      const result = configureModelEndpoint({
+      const result = configureModelApi({
         envFile: ENV_FILE,
         url,
         keyFile: resolve(keyFile),
       });
       const current = settings();
       checkReviewerSecretAccess(current, currentHost());
-      console.log(`Model endpoint: ${result.url}.`);
+      console.log(`Model API: ${result.url}.`);
       console.log(
         `Client key copied to ${join(current.FACTORY_STATE_DIR, MODEL_KEY_FILE)} (value not shown).`,
       );
@@ -633,10 +568,6 @@ async function main(argv: string[]): Promise<number> {
         return Number(value);
       };
       const secret = secretFile(need("webhook-secret-file"), "webhook secret");
-      const missedPr = values["missed-pr"];
-      if (missedPr && !values["cron-secret-file"]) {
-        throw new Error("--missed-pr needs --cron-secret-file with your copy of CRON_SECRET.");
-      }
       const team = board({
         ...(values.team ? { team: values.team } : {}),
         ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
@@ -654,19 +585,6 @@ async function main(argv: string[]): Promise<number> {
           ...(values["fork-pr"] ? { forkPr: number(values["fork-pr"], "fork-pr") } : {}),
           ...(values["disallowed-repo"] ? { disallowedRepository: values["disallowed-repo"] } : {}),
           expectSupersession: values["expect-supersession"],
-          ...(missedPr
-            ? {
-                recovery: {
-                  url:
-                    values["reconcile-url"] ?? new URL(RECONCILE_CRON.path, need("url")).toString(),
-                  cronSecret: secretFile(values["cron-secret-file"] ?? "", "cron secret"),
-                  missedPr: number(missedPr, "missed-pr"),
-                  scheduleWaitSeconds: values["schedule-wait"]
-                    ? number(values["schedule-wait"], "schedule-wait")
-                    : 660,
-                },
-              }
-            : {}),
           ...(values["repository-access"]
             ? {
                 repositoryAccess: {
@@ -679,7 +597,7 @@ async function main(argv: string[]): Promise<number> {
             : {}),
           ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
         },
-        { board: team, reviewerRunning: () => reviewerRunning(), deployedCrons },
+        { board: team, reviewerRunning: () => reviewerRunning() },
       ))
         ? 0
         : 1;
@@ -693,10 +611,10 @@ async function main(argv: string[]): Promise<number> {
         ...(values.team ? { team: values.team } : {}),
         json: values.json,
       });
-      const bridgeDir = resolve(ROOT, "apps/github");
+      const bridgeDir = resolve(ROOT, "apps/bridge");
       if (!values.team && !existsSync(join(bridgeDir, ".vercel/project.json"))) {
         throw new Error(
-          "No board to use: link apps/github to the bridge's Vercel project (`vercel link`) or pass --team.",
+          "No board to use: link apps/bridge to the bridge's Vercel project (`vercel link`) or pass --team.",
         );
       }
       const boardCli = (args: string[], stdout: "inherit" | "pipe") => {
@@ -738,26 +656,6 @@ async function main(argv: string[]): Promise<number> {
       console.log(selectTasks(open, channel, values.json));
       return 0;
     }
-    case "bridge-reconcile": {
-      if (!values.url || !values["cron-secret-file"]) {
-        throw new Error("bridge-reconcile needs --url and --cron-secret-file.");
-      }
-      const runs = await reconcileOnDemand(
-        values.url,
-        secretFile(values["cron-secret-file"], "cron secret"),
-      );
-      for (const run of runs) {
-        console.log(`${run.status} ${run.outcome ?? "no answer"}  ${JSON.stringify(run.scan)}`);
-        for (const entry of [...run.repositories, ...run.pullRequests]) {
-          console.log(`  ${JSON.stringify(entry)}`);
-        }
-      }
-      const passed = runs.every((run) => run.status === 200 && run.outcome === "reconciled");
-      console.log(
-        passed ? "Reconciled." : "Not everything was reconciled; see the outcomes above.",
-      );
-      return passed ? 0 : 1;
-    }
     case "board-setup": {
       if (values["token-file"] || values["vercel-login"]) {
         throw new Error(
@@ -773,52 +671,14 @@ async function main(argv: string[]): Promise<number> {
         throw new Error("board-setup needs --producer; see `pnpm factory --help`.");
       }
       const channel = values.channel ?? "review";
-      const { trustedProducer, removedBoardToken } = configureBoard({
+      const { trustedProducer } = configureBoard({
         envFile: ENV_FILE,
         channel,
         producer: values.producer,
       });
-      if (removedBoardToken) {
-        console.log("Deleted the old reviewer Board token from the state directory.");
-      }
       console.log(
         `Review channel ${channel}; the reviewer trusts tasks by ${trustedProducer} only. Next: \`pnpm factory up\`.`,
       );
-      return 0;
-    }
-    case "bridge-access": {
-      if (!values.url) throw new Error("bridge-access needs --url; see `pnpm factory --help`.");
-      const current = settings();
-      const { url, gatewayUrl, generated, reviewerActor } = configureBridgeAccess({
-        envFile: ENV_FILE,
-        url: values.url,
-        rotate: values.rotate,
-        legacyKey: values["legacy-key"],
-      });
-      const keyPath = join(current.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
-      console.log(`Reviewer repository access: ${url}`);
-      console.log(
-        `Reviewer Board gateway: ${gatewayUrl}; the reviewer writes on Board as ${reviewerActor ?? "<bridge principal>+reviewer"}.`,
-      );
-      if (generated) {
-        console.log(
-          `Generated a new legacy reviewer access key in ${keyPath} (value not shown). Store it as the bridge project's sensitive production variable, then redeploy the bridge:\n  vercel env add REVIEWER_ACCESS_KEY production --sensitive < ${keyPath}   (from apps/github)`,
-        );
-      } else if (hasLegacyKey(current)) {
-        console.log(
-          `Kept the existing legacy reviewer access key in ${keyPath}; the bridge's REVIEWER_ACCESS_KEY stays valid.`,
-        );
-      }
-      const steps = [
-        ...(current.BOARD_TRUSTED_PRODUCER
-          ? []
-          : ["`pnpm factory board-setup --producer <bridge principal>`"]),
-        ...(isPaired(current) || hasLegacyKey(current) || generated
-          ? []
-          : ["`pnpm factory setup` to pair this machine"]),
-        "`pnpm factory up`",
-      ];
-      console.log(`Next: ${steps.join(", then ")}.`);
       return 0;
     }
     case "board-verify": {
@@ -843,11 +703,9 @@ async function main(argv: string[]): Promise<number> {
       const current = settings();
       const channel = current.BOARD_REVIEW_CHANNEL;
       const trustedProducer = current.BOARD_TRUSTED_PRODUCER;
-      const bridgeUrl = current.GITHUB_BRIDGE_URL;
+      const bridgeUrl = current.BRIDGE_URL;
       if (!channel || !trustedProducer || !bridgeUrl) {
-        throw new Error(
-          "The reviewer is not set up for Board; run `pnpm factory bridge-access` and `pnpm factory board-setup` first.",
-        );
+        throw new Error("The reviewer is not set up for Board; run `pnpm factory setup` first.");
       }
       const fixturesProblem = acceptanceFixturesProblem(
         current.REVIEW_ACCEPTANCE_FIXTURES,
@@ -858,9 +716,8 @@ async function main(argv: string[]): Promise<number> {
       const reviewerKey = reviewerBearer(bridgeUrl);
       const secrets: Record<string, string> = {};
       for (const [label, file] of [
-        ["model endpoint key", MODEL_KEY_FILE],
+        ["model API key", MODEL_KEY_FILE],
         ["reviewer operator key", SECRET_FILES.reviewerEveKey],
-        ["reviewer access key", BRIDGE_KEY_FILE],
         ["agent key", AGENT_KEY_FILE],
       ] as const) {
         const path = stateFile(file);
@@ -899,9 +756,6 @@ async function main(argv: string[]): Promise<number> {
         if (!/^[1-9]\d*$/.test(value)) throw new Error(`--${flag} must be a positive number.`);
         return Number(value);
       };
-      if (values.recovery && !values["cron-secret-file"]) {
-        throw new Error("--recovery needs --cron-secret-file with your copy of CRON_SECRET.");
-      }
       const team = board({
         ...(values.team ? { team: values.team } : {}),
         ...(values["board-name"] ? { name: values["board-name"], ensure: false } : {}),
@@ -922,18 +776,8 @@ async function main(argv: string[]): Promise<number> {
             ? { githubToken: secretFile(values["github-token-file"], "GitHub read token") }
             : {}),
           ...(values.evidence ? { evidenceDir: resolve(values.evidence) } : {}),
-          ...(values.recovery
-            ? {
-                recovery: {
-                  cronSecret: secretFile(values["cron-secret-file"] ?? "", "cron secret"),
-                  scheduleWaitSeconds: values["schedule-wait"]
-                    ? number(values["schedule-wait"], "schedule-wait")
-                    : 660,
-                },
-              }
-            : {}),
         },
-        { board: team, deployedCrons },
+        { board: team },
       ))
         ? 0
         : 1;
@@ -1020,7 +864,6 @@ async function main(argv: string[]): Promise<number> {
               return null;
             }
           },
-          deployedCrons,
         },
       );
       return outcome === "PASS" ? 0 : 1;

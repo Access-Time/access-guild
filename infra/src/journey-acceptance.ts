@@ -1,14 +1,14 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { publicationRecords } from "@access-guild/bridge/publication-record";
 import { parseReviewReport, parseReviewResult } from "@access-guild/contracts/review-report";
 import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
-import { publicationRecords } from "@access-guild/github/publication-record";
 import type { Board, MessageView } from "@vercel/board";
 import { bridgeAcceptance, type RepositoryAccessCheck } from "./bridge-acceptance.ts";
 import { publicationAcceptance } from "./publication-acceptance.ts";
 
-const PRODUCER_PROFILE = "github-bridge";
-const PUBLISHER_PROFILE = "github-publisher";
+const PRODUCER_PROFILE = "bridge";
+const PUBLISHER_PROFILE = "publisher";
 
 /**
  * The complete deployed review journey, run by the operator: a controlled repository's seeded PRs
@@ -66,40 +66,25 @@ export interface CompanionRun {
 }
 
 /**
- * Acceptance runs the journey cannot repeat itself (they need a paused watcher, an inactive
- * webhook, a stand-in reviewer process or a restart), read from their recorded evidence.
+ * Acceptance runs the journey cannot repeat itself (they need fixture reviews, a stand-in reviewer
+ * process or a restart), read from their evidence in the operator's `.evidence/` folder.
  */
 export const COMPANION_RUNS: CompanionRun[] = [
   {
     covers: "real-model analysis, the reviewer's tool inventory and denied capabilities",
-    command:
-      "pnpm factory verify --review --evidence docs/evidence/pr-review-analysis/review-fixes",
-    evidence: "docs/evidence/pr-review-analysis/review-fixes/acceptance.json",
+    command: "pnpm factory verify --review --evidence .evidence/review",
+    evidence: ".evidence/review/acceptance.json",
   },
   {
     covers: "a clean start after restart and container replacement, and a visible provider failure",
-    command:
-      "pnpm factory verify --restart --provider-failure --evidence docs/evidence/factory-foundation",
-    evidence: "docs/evidence/factory-foundation/acceptance.json",
+    command: "pnpm factory verify --restart --provider-failure --evidence .evidence/runtime",
+    evidence: ".evidence/runtime/acceptance.json",
   },
   {
     covers:
       "the reviewer's hosted Board lifecycle through the gateway: untrusted and held work left alone, the accepted report, the gateway's refusals",
-    command:
-      "pnpm factory board-verify … --evidence docs/evidence/eve-board-task-execution/gateway",
-    evidence: "docs/evidence/eve-board-task-execution/gateway/acceptance.json",
-  },
-  {
-    covers: "five-minute reconciliation of a PR whose delivery GitHub never made",
-    command:
-      "pnpm factory bridge-verify … --missed-pr N --cron-secret-file F --evidence docs/evidence/github-review-intake/missed-pr",
-    evidence: "docs/evidence/github-review-intake/missed-pr/bridge-acceptance.json",
-  },
-  {
-    covers: "scheduled publication recovery of a completion whose wake-up was missed",
-    command:
-      "pnpm factory publication-verify … --recovery --cron-secret-file F --evidence docs/evidence/github-review-publication/recovery",
-    evidence: "docs/evidence/github-review-publication/recovery/publication-acceptance.json",
+    command: "pnpm factory board-verify … --evidence .evidence/board",
+    evidence: ".evidence/board/acceptance.json",
   },
 ];
 
@@ -110,13 +95,14 @@ export const COMPANION_RUNS: CompanionRun[] = [
  */
 export const FAULT_INJECTION = [
   {
-    behavior: "GitHub outage during delivery, then recovery from the saved report",
-    tests: ["apps/github/src/publication-recovery.test.ts", "infra/src/review-journey.test.ts"],
+    behavior:
+      "GitHub outage during delivery, then Board's retry of the watcher from the saved report",
+    tests: ["apps/bridge/src/publication-delivery.test.ts", "infra/src/review-journey.test.ts"],
   },
   {
     behavior:
       "timed-out GitHub write and crash between the review and its Board publication record",
-    tests: ["apps/github/src/publication-recovery.test.ts"],
+    tests: ["apps/bridge/src/publication-delivery.test.ts"],
   },
   {
     behavior:
@@ -128,7 +114,7 @@ export const FAULT_INJECTION = [
   },
   {
     behavior: "duplicate and replayed watcher events, concurrent deliveries",
-    tests: ["apps/github/src/publication-recovery.test.ts", "apps/github/src/webhook.test.ts"],
+    tests: ["apps/bridge/src/publication-delivery.test.ts", "apps/bridge/src/webhook.test.ts"],
   },
   {
     behavior: "composed rehearsal: built bridge functions, the real reviewer worker, local Board",
@@ -138,7 +124,7 @@ export const FAULT_INJECTION = [
 
 /** Prerequisites no command can prove on demand yet. */
 const UNSUPPORTED = [
-  "Headless provider credential refresh: provider logins belong to the external model endpoint, and nothing here proves on demand that they refresh without the operator; observe a review after the login's refresh interval.",
+  "Headless provider credential refresh: provider logins belong to the external model API, and nothing here proves on demand that they refresh without the operator; observe a review after the login's refresh interval.",
 ];
 
 export interface JourneyAcceptanceDependencies {
@@ -153,7 +139,6 @@ export interface JourneyAcceptanceDependencies {
   composeServices: () => string[] | null;
   /** A recorded evidence file (repository-relative path), parsed, or null when absent. */
   readEvidence: (path: string) => unknown;
-  deployedCrons?: () => Promise<{ path: string; schedule: string }[] | null>;
   registeredWatchers?: () => Promise<string[] | null>;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
@@ -230,15 +215,14 @@ export async function journeyAcceptance(
       producerActor,
     ],
     [
-      "GITHUB_BRIDGE_URL",
-      !!env.GITHUB_BRIDGE_URL &&
-        new URL(env.GITHUB_BRIDGE_URL).origin === new URL(options.url).origin,
+      "BRIDGE_URL",
+      !!env.BRIDGE_URL && new URL(env.BRIDGE_URL).origin === new URL(options.url).origin,
       `${new URL(options.url).origin}/api/github/repository-access`,
     ],
   ].filter(([, matches]) => !matches);
   for (const [name, , expected] of mismatches) {
     block(
-      `the reviewer's ${name} is ${JSON.stringify(env[name as string] ?? null)}, not ${JSON.stringify(expected)} (rerun \`pnpm factory board-setup\` or \`bridge-access\`; board-verify points it elsewhere)`,
+      `the reviewer's ${name} is ${JSON.stringify(env[name as string] ?? null)}, not ${JSON.stringify(expected)} (rerun \`pnpm factory setup\`; board-verify points it elsewhere)`,
     );
   }
   if (!options.specPr) block("no seeded spec PR (--spec-pr): Standards and Spec findings unproven");
@@ -262,7 +246,7 @@ export async function journeyAcceptance(
   for (const unsupported of UNSUPPORTED) block(unsupported);
   const services = deps.composeServices();
   record(
-    "the self-hosted runtime is only the reviewer (the model endpoint runs outside it): no coordinator, task database or tunnel",
+    "the self-hosted runtime is only the reviewer (the model API runs outside it): no coordinator, task database or tunnel",
     services !== null && [...services].sort().join(",") === "reviewer",
     { services },
   );
@@ -313,7 +297,7 @@ export async function journeyAcceptance(
     status: registration?.status,
   });
   const model = await deps.startReviewer();
-  config.model = `model-endpoint/${model}`;
+  config.model = `model-api/${model}`;
   record("the Docker reviewer started with its configured model", !!model, { model });
 
   // 3. Each seeded PR is reviewed, completed and published (publication-verify), then judged.

@@ -1,12 +1,7 @@
+import { delivery, pullRequestEvent } from "@access-guild/bridge/deliveries";
+import { publicationRecords } from "@access-guild/bridge/publication-record";
+import { BRIDGE_PRINCIPAL, type Rehearsal, startRehearsal } from "@access-guild/bridge/rehearsal";
 import { parseReviewReport, parseReviewResult } from "@access-guild/contracts/review-report";
-import { delivery, pullRequestEvent } from "@access-guild/github/deliveries";
-import { publicationRecords } from "@access-guild/github/publication-record";
-import {
-  BRIDGE_PRINCIPAL,
-  CRON_SECRET,
-  type Rehearsal,
-  startRehearsal,
-} from "@access-guild/github/rehearsal";
 import type { ReviewWorker } from "@access-guild/reviewer/review-worker";
 import { type ReviewAnalysisResult, startReviewWorker } from "@access-guild/reviewer/review-worker";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -93,7 +88,7 @@ function startReviewer(analysis = async () => generalReview) {
   worker = startReviewWorker({
     board: rehearsal.reviewer,
     channel: "review",
-    trustedProducer: `${BRIDGE_PRINCIPAL}+github-bridge`,
+    trustedProducer: `${BRIDGE_PRINCIPAL}+bridge`,
     analysis,
     retryDelayMs: 0,
     claimWaitSeconds: 1,
@@ -112,7 +107,7 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, ms 
 }
 
 const thread = async (taskId: string) => rehearsal.team.thread(taskId, { limit: 100 });
-const publisher = `${BRIDGE_PRINCIPAL}+github-publisher`;
+const publisher = `${BRIDGE_PRINCIPAL}+publisher`;
 
 describe("review journey rehearsal (built bridge, real reviewer worker, local Board)", () => {
   it("publishes the report the reviewer accepted for a signed PR event as one COMMENT review", async () => {
@@ -192,31 +187,6 @@ describe("review journey rehearsal (built bridge, real reviewer worker, local Bo
     expect(tasks).toEqual([]);
   });
 
-  it("delivers a completion the reviewer made before it stopped, by scheduled recovery alone", async () => {
-    // No watcher registered: the wake-up is missed, as a paused watcher or a lost event would.
-    const fixture = openPullRequest();
-    const { taskId } = (await (await deliver(fixture)).json()) as { taskId: string };
-    startReviewer();
-    await until(
-      () => thread(taskId),
-      (found) => found.message.task?.state === "completed",
-    );
-    await worker?.stop();
-    worker = undefined;
-
-    const run = await fetch(rehearsal.publicationRecoveryUrl, {
-      headers: {
-        "user-agent": "vercel-cron/1.0",
-        "x-vercel-cron-schedule": "*/5 * * * *",
-        authorization: `Bearer ${CRON_SECRET}`,
-      },
-    });
-    expect(run.status).toBe(200);
-    const records = publicationRecords((await thread(taskId)).replies, publisher);
-    expect(records.at(-1)).toMatchObject({ status: "published", delivery: { by: "scheduled" } });
-    expect(rehearsal.github.reviews("acme/web", fixture.number)).toHaveLength(1);
-  }, 30_000);
-
   it("keeps duplicate deliveries to one review, and a reopen after a failed review to a distinct retry", async () => {
     await fetch(`${rehearsal.boardRouteUrl}/watchers`, { method: "POST" });
     const fixture = openPullRequest();
@@ -248,7 +218,7 @@ describe("review journey rehearsal (built bridge, real reviewer worker, local Bo
     expect(publicationRecords((await thread(first.taskId)).replies, publisher)).toEqual([]);
   }, 30_000);
 
-  it("recovers delivery after a GitHub outage from the saved report, with the reviewer offline", async () => {
+  it("publishes after a GitHub outage from the saved report when Board runs the watcher again, with the reviewer offline", async () => {
     await fetch(`${rehearsal.boardRouteUrl}/watchers`, { method: "POST" });
     const fixture = openPullRequest();
     const { taskId } = (await (await deliver(fixture)).json()) as { taskId: string };
@@ -268,13 +238,12 @@ describe("review journey rehearsal (built bridge, real reviewer worker, local Bo
     const completed = (await thread(taskId)).message.task;
     rehearsal.github.outage = null;
 
-    const run = await fetch(rehearsal.publicationRecoveryUrl, {
-      method: "POST",
-      headers: { authorization: `Bearer ${CRON_SECRET}` },
-    });
-    expect(run.status).toBe(200);
-    const records = publicationRecords((await thread(taskId)).replies, publisher);
-    expect(records.at(-1)).toMatchObject({ status: "published", delivery: { attempt: 2 } });
+    const records = await until(
+      async () => publicationRecords((await thread(taskId)).replies, publisher),
+      (found) => found.some((record) => record.status === "published"),
+    );
+    expect(records.at(-1)).toMatchObject({ status: "published", delivery: { by: "watcher" } });
+    expect(records.at(-1)?.delivery?.attempt).toBeGreaterThanOrEqual(2);
     expect(rehearsal.github.reviews("acme/web", fixture.number)).toHaveLength(1);
     expect(analyses).toBe(1);
     const after = (await thread(taskId)).message.task;
@@ -282,16 +251,19 @@ describe("review journey rehearsal (built bridge, real reviewer worker, local Bo
     expect(after?.result).toBe(completed?.result);
   }, 30_000);
 
-  it("withholds a completed review once a newer head superseded it, and reviews the new head", async () => {
+  it("withholds a completed review once the PR head moved on, and reviews the new head", async () => {
+    await fetch(`${rehearsal.boardRouteUrl}/watchers`, { method: "POST" });
     const fixture = openPullRequest();
     const { taskId } = (await (await deliver(fixture)).json()) as { taskId: string };
-    startReviewer();
-    await until(
-      () => thread(taskId),
-      (found) => found.message.task?.state === "completed",
-    );
+    // A push lands while the review runs; its delivery comes after the review completed.
     const pushed = { ...fixture, headSha: "f".repeat(40) };
     rehearsal.github.updatePullRequest("acme/web", fixture.number, { headSha: pushed.headSha });
+    startReviewer();
+    const old = await until(
+      async () => publicationRecords((await thread(taskId)).replies, publisher),
+      (found) => found.some((record) => record.status !== "pending"),
+    );
+    expect(old.at(-1)).toMatchObject({ status: "withheld", cause: "stale" });
     const sent = delivery(pullRequestEvent(pushed, { action: "synchronize" }));
     const next = await fetch(rehearsal.webhookUrl, {
       method: "POST",
@@ -299,17 +271,6 @@ describe("review journey rehearsal (built bridge, real reviewer worker, local Bo
       body: await sent.text(),
     });
     const { taskId: newTask } = (await next.json()) as { taskId: string };
-    await fetch(`${rehearsal.boardRouteUrl}/watchers`, { method: "POST" });
-    await until(
-      () => thread(newTask),
-      (found) => found.message.task?.state === "completed",
-    );
-    await fetch(rehearsal.publicationRecoveryUrl, {
-      method: "POST",
-      headers: { authorization: `Bearer ${CRON_SECRET}` },
-    });
-    const old = publicationRecords((await thread(taskId)).replies, publisher);
-    expect(old.at(-1)).toMatchObject({ status: "withheld", cause: "stale" });
     const fresh = await until(
       async () => publicationRecords((await thread(newTask)).replies, publisher),
       (found) => found.some((record) => record.status === "published"),

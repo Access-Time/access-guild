@@ -51,11 +51,11 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@access-guild/github':
+      '@access-guild/bridge':
         specifier: workspace:*
-        version: link:../../apps/github
+        version: link:../../apps/bridge
 
-  apps/github:
+  apps/bridge:
     dependencies:
       '@access-guild/contracts':
         specifier: workspace:*
@@ -76,12 +76,12 @@ importers:
       '@access-guild/agent-runtime':
         specifier: workspace:*
         version: link:../packages/agent-runtime
+      '@access-guild/bridge':
+        specifier: workspace:*
+        version: link:../apps/bridge
       '@access-guild/contracts':
         specifier: workspace:*
         version: link:../packages/contracts
-      '@access-guild/github':
-        specifier: workspace:*
-        version: link:../apps/github
       '@vercel/board':
         specifier: 0.54.0
         version: 0.54.0

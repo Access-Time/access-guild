@@ -10,7 +10,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY agents/reviewer/package.json agents/reviewer/
 # Workspace dependencies: shared exchange contracts (review request and report), the agent
-# runtime (credentials, Eve sessions, model endpoint), the repository
+# runtime (credentials, Eve sessions, model API), the repository
 # snapshot library (pinned commits read from bare caches, requirement sources) and the Board
 # task lifecycle (board-worker).
 COPY packages/contracts/package.json packages/contracts/

@@ -1,13 +1,13 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { delivery, pullRequestEvent, WEBHOOK_SECRET } from "@access-guild/github/deliveries";
+import { delivery, pullRequestEvent, WEBHOOK_SECRET } from "@access-guild/bridge/deliveries";
 import {
   BRIDGE_PRINCIPAL,
   REVIEWER_ACTOR,
   type Rehearsal,
   startRehearsal,
-} from "@access-guild/github/rehearsal";
+} from "@access-guild/bridge/rehearsal";
 import {
   type ReviewAnalysisInput,
   type ReviewAnalysisResult,
@@ -140,7 +140,7 @@ function dependencies(
       worker = startReviewWorker({
         board: rehearsal.reviewer,
         channel: "review",
-        trustedProducer: `${BRIDGE_PRINCIPAL}+github-bridge`,
+        trustedProducer: `${BRIDGE_PRINCIPAL}+bridge`,
         analysis,
         retryDelayMs: 0,
         claimWaitSeconds: 1,
@@ -150,12 +150,12 @@ function dependencies(
     },
     reviewerSettings: () => ({
       BOARD_REVIEW_CHANNEL: "review",
-      BOARD_TRUSTED_PRODUCER: `${BRIDGE_PRINCIPAL}+github-bridge`,
-      GITHUB_BRIDGE_URL: `${new URL(rehearsal.webhookUrl).origin}/api/github/repository-access`,
+      BOARD_TRUSTED_PRODUCER: `${BRIDGE_PRINCIPAL}+bridge`,
+      BRIDGE_URL: `${new URL(rehearsal.webhookUrl).origin}/api/github/repository-access`,
     }),
     composeServices: () => ["reviewer"],
     readEvidence: () => ({ checks: [{ name: "recorded", status: "PASS" }] }),
-    registeredWatchers: async () => ["github-publisher"],
+    registeredWatchers: async () => ["publisher"],
     // The double serves reads only to its own installation tokens: the latest one stands in for
     // the operator's read token at GitHub.
     fetch: (input, init) =>
@@ -238,7 +238,7 @@ describe("journey-verify rehearsal", () => {
         `PR ${SPEC.number}: publication (publication-verify) passed`,
         `PR ${INCOMPLETE.number}: the review that could not finish is a failed task with INCOMPLETE evidence`,
         `PR ${INCOMPLETE.number}: a failed review task is never published`,
-        "the self-hosted runtime is only the reviewer (the model endpoint runs outside it): no coordinator, task database or tunnel",
+        "the self-hosted runtime is only the reviewer (the model API runs outside it): no coordinator, task database or tunnel",
       ]),
     );
     const names = evidence.checks.map((check: { name: string }) => check.name).join("\n");
@@ -248,7 +248,7 @@ describe("journey-verify rehearsal", () => {
     expect(outcome).toBe("BLOCKED");
     expect(evidence).toMatchObject({ kind: "rehearsal", outcome: "BLOCKED" });
     expect(evidence.note).toContain("Not deployed acceptance");
-    expect(evidence.config).toMatchObject({ model: "model-endpoint/gpt-rehearsal" });
+    expect(evidence.config).toMatchObject({ model: "model-api/gpt-rehearsal" });
     expect(evidence.blockers).toEqual([
       "rehearsal against local doubles: not deployed acceptance, whatever its checks say",
       "repository access through the deployed bridge not checked (--repository-access)",
@@ -274,7 +274,7 @@ describe("journey-verify rehearsal", () => {
 
   it("lists a companion run without passing evidence as a blocker", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
-    const missing = COMPANION_RUNS[3]?.evidence;
+    const missing = COMPANION_RUNS.at(-1)?.evidence;
 
     const outcome = await journeyAcceptance(
       options({ kind: "deployed" }),

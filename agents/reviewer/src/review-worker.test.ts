@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { ModelCheckRefused } from "@access-guild/agent-runtime/model-endpoint";
+import { ModelCheckRefused } from "@access-guild/agent-runtime/model-api";
+import { GATEWAY_ADMIN_SECRET } from "@access-guild/bridge/board-gateway";
 import { formatReviewTaskText } from "@access-guild/contracts";
 import {
   parseReviewReport,
@@ -125,7 +126,8 @@ describe("reviewer working trusted review tasks from Board", () => {
     ]) {
       expect(routes).toContain(`${route} forwarded`);
     }
-    expect(board.gateway.logs.filter((entry) => entry.outcome !== "forwarded")).toEqual([]);
+    const gatewayLogs = board.gateway.logs.filter((entry) => entry.event === "board-gateway");
+    expect(gatewayLogs.filter((entry) => entry.outcome !== "forwarded")).toEqual([]);
   });
 });
 
@@ -658,8 +660,9 @@ describe("work the reviewer refuses", () => {
 });
 
 describe("the reviewer's way to Board: the bridge's Board gateway", () => {
-  it("halts as a configuration problem when the gateway rejects the reviewer access key", async () => {
-    board.gateway.config.reviewerAccessKey = "another-reviewer-access-key-0123456789";
+  it("halts as a configuration problem when the gateway rejects the session token", async () => {
+    // The gateway checks tokens with another admin secret than the one that issued them.
+    board.gateway.config.agentAdminSecret = "another-agent-admin-secret-0123456789";
     const { analysis, calls } = recordingAnalysis(board.bridge);
     const lines: string[] = [];
     start(analysis, { claimWaitSeconds: 1, log: (line) => lines.push(line) });
@@ -669,49 +672,16 @@ describe("the reviewer's way to Board: the bridge's Board gateway", () => {
       (seen) => seen.some((line) => line.startsWith("halted:")),
     );
     const halted = logged.find((line) => line.startsWith("halted:")) ?? "";
-    expect(halted).toMatch(/Board gateway rejected the reviewer access key \(401\)/);
-    expect(halted).toMatch(/pnpm factory bridge-access/);
+    expect(halted).toMatch(/Board gateway rejected this machine's session token \(401\)/);
+    expect(halted).toMatch(/pnpm factory setup/);
     expect(halted).not.toContain(board.reviewerToken);
 
-    // Halted until restarted: a task admitted once the key matches again stays ready.
-    board.gateway.config.reviewerAccessKey = board.reviewerToken;
+    // Halted until restarted: a task admitted once the gateway takes the token again stays ready.
+    board.gateway.config.agentAdminSecret = GATEWAY_ADMIN_SECRET;
     const { id } = await admitReviewTask(board.bridge);
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect((await taskOf(id))?.epoch).toBe(0);
     expect(calls).toHaveLength(0);
-  });
-
-  it("gets repository access from the bridge for the task the gateway claimed for it", async () => {
-    const { github, url } = board.gateway.repositoryAccess;
-    const request = reviewRequest();
-    github.addPullRequest({
-      owner: "acme",
-      repo: "web",
-      repositoryId: request.repository.id,
-      number: request.pullRequest.number,
-      headSha: request.pullRequest.head.sha,
-      baseSha: request.pullRequest.base.sha,
-    });
-    github.install(77, [request.repository.id], { metadata: "read", contents: "read" });
-    const { id } = await admitReviewTask(board.bridge, request);
-    const remotes: RepositoryRemote[] = [];
-    const { analysis } = recordingAnalysis(board.bridge, async ({ taskId, signal }) => {
-      const source = bridgeRepositorySource({
-        bridgeUrl: url,
-        keyFile: board.settings.keyFile,
-        taskId,
-        repository: { id: request.repository.id, fullName: request.repository.fullName },
-        headSha: request.pullRequest.head.sha,
-        signal,
-      });
-      remotes.push(await source.remote({ refresh: false }));
-      return failingReview;
-    });
-    start(analysis);
-
-    await settled(id, "completed");
-    expect(remotes).toHaveLength(1);
-    expect(remotes[0]?.token).toBe(github.mintedTokens.at(-1));
   });
 
   it("rides out a gateway outage as a Board outage, then works the task", {
@@ -764,7 +734,6 @@ describe("the reviewer's way to Board: the bridge's Board gateway", () => {
   it("gets repository access with a paired machine's session token", async () => {
     await board.pair("laptop");
     const credential = reviewerCredential(board.settings);
-    expect(credential.mode).toBe("paired");
     const { github, url } = board.gateway.repositoryAccess;
     const request = reviewRequest();
     github.addPullRequest({
@@ -820,9 +789,9 @@ describe("the reviewer's way to Board: the bridge's Board gateway", () => {
   });
 });
 
-describe("a model the endpoint cannot serve", () => {
+describe("a model the model API cannot serve", () => {
   const unavailable = () => {
-    throw new Error("model endpoint answered 429: usage_limit_reached");
+    throw new Error("model API answered 429: usage_limit_reached");
   };
   const records = async (id: string, kind: string) =>
     (await board.bridge.thread(id)).replies.flatMap((reply) =>
@@ -891,7 +860,7 @@ describe("a model the endpoint cannot serve", () => {
     expect(attempts[1]?.budgetStartedAt).not.toBe(attempts[0]?.budgetStartedAt);
   });
 
-  it("counts a failed model call as a normal retry when the model check passes: the task, not the endpoint", async () => {
+  it("counts a failed model call as a normal retry when the model check passes: the task, not the model API", async () => {
     const { id } = await admitReviewTask(board.bridge);
     const { analysis } = recordingAnalysis(board.bridge, async () => {
       throw new ModelCallFailed("Eve session wrun_1 failed (MODEL_CALL_FAILED)");
@@ -951,8 +920,8 @@ describe("a model the endpoint cannot serve", () => {
       modelCheck: async () => {
         throw new ModelCheckRefused(
           "auth",
-          "model endpoint answered 401 for m: it refused the reviewer's client key or the provider's login",
-          "`pnpm factory model-endpoint`",
+          "model API answered 401 for m: it refused the reviewer's client key or the provider's login",
+          "`pnpm factory model-api`",
           "invalid api key",
         );
       },
@@ -965,18 +934,18 @@ describe("a model the endpoint cannot serve", () => {
     // Halted: no more claims, so queued tasks stay ready instead of being released one by one.
     expect(await worker.consider(next.id)).toMatchObject({
       outcome: "skipped",
-      reason: expect.stringMatching(/^worker halted: auth failure: model endpoint answered 401/),
+      reason: expect.stringMatching(/^worker halted: auth failure: model API answered 401/),
     });
     expect((await taskOf(next.id))?.state).toBe("ready");
     const log = lines.join("\n");
-    expect(log).toMatch(/halted: auth failure: .*Fix it \(`pnpm factory model-endpoint`\)/);
-    // The endpoint's own answer stays in the local log, never on Board.
-    expect(log).toMatch(/endpoint said: invalid api key/);
+    expect(log).toMatch(/halted: auth failure: .*Fix it \(`pnpm factory model-api`\)/);
+    // The model API's own answer stays in the local log, never on Board.
+    expect(log).toMatch(/model API said: invalid api key/);
     const thread = await board.bridge.thread(id);
     expect(thread.replies.map((reply) => reply.text).join("\n")).not.toMatch(/invalid api key/);
   });
 
-  it("fails the task and halts when a model call fails and the model check is refused: the operator's setup, not the endpoint", async () => {
+  it("fails the task and halts when a model call fails and the model check is refused: the operator's setup, not the model API", async () => {
     const { id } = await admitReviewTask(board.bridge);
     let checks = 0;
     const out = recordingAnalysis(board.bridge, async () => {
@@ -989,8 +958,8 @@ describe("a model the endpoint cannot serve", () => {
         if (checks > 1) {
           throw new ModelCheckRefused(
             "config",
-            "Model endpoint key is unreadable (ENOENT); run credential bootstrap.",
-            "`pnpm factory model-endpoint`",
+            "Model API key is unreadable (ENOENT); run credential bootstrap.",
+            "`pnpm factory model-api`",
           );
         }
       },
@@ -998,7 +967,7 @@ describe("a model the endpoint cannot serve", () => {
 
     expect(await worker.consider(id)).toMatchObject({
       outcome: "failed",
-      reason: expect.stringMatching(/^config: Model endpoint key is unreadable/),
+      reason: expect.stringMatching(/^config: Model API key is unreadable/),
     });
     const [evidence] = await records(id, "review-incomplete");
     expect(evidence).toMatchObject({ cause: "config", attempts: [{ outcome: "config" }] });

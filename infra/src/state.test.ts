@@ -1,11 +1,9 @@
 import {
   appendFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -19,7 +17,7 @@ import {
   checkReviewerStartable,
   configureBoard,
   configureBridgeAccess,
-  configureModelEndpoint,
+  configureModelApi,
   type HostUser,
   loadComposeSettings,
   readComposeSettings,
@@ -45,7 +43,7 @@ const linux: HostUser = { platform: "linux", uid: 4242, gid: 4343 };
 const secretOwner = () => statSync(join(stateDir, "reviewer/eve-key")).uid;
 const read = (path: string) => readFileSync(path, "utf8");
 const ENDPOINT = "https://models.example.test/v1";
-/** A key file as the model endpoint's operator hands it over, outside the state directory. */
+/** A key file as the model API's operator hands it over, outside the state directory. */
 const issuedKey = (value: string) => {
   const path = join(root, `issued-${value}`);
   writeFileSync(path, `${value}\n`, { mode: 0o400 });
@@ -58,22 +56,16 @@ describe("credential bootstrap", () => {
 
     const eveKey = read(join(stateDir, "reviewer/eve-key")).trim();
     expect(eveKey.length).toBeGreaterThanOrEqual(32);
-    // Filled later by `model-endpoint`, pairing in `setup`, and the legacy `bridge-access`.
+    // Filled later by `model-api` and pairing in `setup`.
     expect(read(join(stateDir, "reviewer/model-key"))).toBe("");
     expect(read(join(stateDir, "reviewer/agent-key"))).toBe("");
-    expect(read(join(stateDir, "reviewer/bridge-key"))).toBe("");
-    // Provider logins and endpoint config belong to the model endpoint, outside this project.
+    // Provider logins and model API config belong to the model API, outside this project.
     expect(readdirSync(stateDir)).toEqual(["reviewer"]);
 
     for (const dir of [stateDir, join(stateDir, "reviewer")]) {
       expect(mode(dir)).toBe(0o700);
     }
-    for (const file of [
-      "reviewer/eve-key",
-      "reviewer/model-key",
-      "reviewer/agent-key",
-      "reviewer/bridge-key",
-    ]) {
+    for (const file of ["reviewer/eve-key", "reviewer/model-key", "reviewer/agent-key"]) {
       expect(mode(join(stateDir, file))).toBe(0o400);
     }
     expect(result.created).toBe(true);
@@ -94,7 +86,7 @@ describe("credential bootstrap", () => {
 
   it("keeps existing credentials and prior settings when run again", () => {
     bootstrapState({ stateDir, envFile, reviewerPort: "3555" });
-    configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
+    configureModelApi({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
     const before = ["reviewer/eve-key", "reviewer/model-key"].map((f) => read(join(stateDir, f)));
 
     const result = bootstrapState({ stateDir, envFile });
@@ -104,22 +96,9 @@ describe("credential bootstrap", () => {
     );
     expect(readComposeSettings(envFile)).toMatchObject({
       REVIEWER_PORT: "3555",
-      MODEL_ENDPOINT_URL: ENDPOINT,
+      MODEL_API_URL: ENDPOINT,
     });
     expect(result.created).toBe(false);
-  });
-
-  it("drops the retired settings an older bootstrap wrote", () => {
-    writeFileSync(
-      envFile,
-      `FACTORY_STATE_DIR=${stateDir}\nPROXY_AUTH_VOLUME=old-auth\nMODEL_NETWORK=old-network\nDIAGNOSTIC_RETENTION_DAYS=30\n`,
-    );
-
-    bootstrapState({ stateDir, envFile, host: mac });
-
-    expect(readComposeSettings(envFile)).not.toHaveProperty("PROXY_AUTH_VOLUME");
-    expect(readComposeSettings(envFile)).not.toHaveProperty("MODEL_NETWORK");
-    expect(readComposeSettings(envFile)).not.toHaveProperty("DIAGNOSTIC_RETENTION_DAYS");
   });
 
   it("runs the reviewer as the Linux operator's uid/gid so it can read the 0400 secrets", () => {
@@ -234,13 +213,11 @@ describe("running reviewer user", () => {
 
 describe("reviewer Board setup", () => {
   const PRINCIPAL = "vercel:project:prj_bridge:production";
-  const PRODUCER = `${PRINCIPAL}+github-bridge`;
-  const tokenFile = () => join(stateDir, "reviewer/board-token");
+  const PRODUCER = `${PRINCIPAL}+bridge`;
 
   it("bootstraps no Board credential, leaving the Board worker off", () => {
     bootstrapState({ stateDir, envFile, host: mac });
 
-    expect(existsSync(tokenFile())).toBe(false);
     expect(readComposeSettings(envFile).BOARD_REVIEW_CHANNEL).toBeUndefined();
   });
 
@@ -249,7 +226,6 @@ describe("reviewer Board setup", () => {
 
     expect(configureBoard({ envFile, channel: "review", producer: PRINCIPAL })).toEqual({
       trustedProducer: PRODUCER,
-      removedBoardToken: false,
     });
     expect(readComposeSettings(envFile)).toMatchObject({
       BOARD_REVIEW_CHANNEL: "review",
@@ -258,21 +234,6 @@ describe("reviewer Board setup", () => {
     // Naming the bridge producer actor itself is the same setting.
     configureBoard({ envFile, channel: "review", producer: PRODUCER });
     expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBe(PRODUCER);
-  });
-
-  it("removes an old reviewer Board token and the Board team and name it no longer needs", () => {
-    bootstrapState({ stateDir, envFile, host: mac });
-    writeFileSync(tokenFile(), "old-vercel-token\n", { mode: 0o400 });
-    appendFileSync(envFile, "BOARD_TEAM=access-time\nBOARD_NAME=factory\n");
-
-    expect(configureBoard({ envFile, channel: "review", producer: PRINCIPAL })).toMatchObject({
-      removedBoardToken: true,
-    });
-
-    expect(existsSync(tokenFile())).toBe(false);
-    const settings = readComposeSettings(envFile);
-    expect(settings).not.toHaveProperty("BOARD_TEAM");
-    expect(settings).not.toHaveProperty("BOARD_NAME");
   });
 
   it("keeps the Board settings across bootstrap", () => {
@@ -290,11 +251,7 @@ describe("reviewer Board setup", () => {
   it("refuses a producer given as a handle or as any actor but the bridge producer", () => {
     bootstrapState({ stateDir, envFile, host: mac });
 
-    for (const producer of [
-      "github-bridge",
-      `${PRINCIPAL}+reviewer`,
-      `${PRINCIPAL}+acceptance-bridge`,
-    ]) {
+    for (const producer of ["bridge", `${PRINCIPAL}+reviewer`, `${PRINCIPAL}+acceptance-bridge`]) {
       expect(() => configureBoard({ envFile, channel: "review", producer }), producer).toThrow(
         /principal/,
       );
@@ -304,117 +261,63 @@ describe("reviewer Board setup", () => {
 });
 
 describe("starting the reviewer", () => {
-  const keyFile = () => join(stateDir, "reviewer/bridge-key");
   const bootstrapped = () => {
     bootstrapState({ stateDir, envFile, host: mac });
-    configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
+    configureModelApi({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
     return () => loadComposeSettings(envFile, {});
   };
 
-  it("refuses to start without the model endpoint and its key, naming the fix", () => {
+  it("refuses to start without the model API and its key, naming the fix", () => {
     bootstrapState({ stateDir, envFile, host: mac });
     configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
 
     const start = () => checkReviewerStartable(loadComposeSettings(envFile, {}));
-    expect(start).toThrow(/MODEL_ENDPOINT_URL.*model endpoint key.*model-endpoint --url/s);
+    expect(start).toThrow(/MODEL_API_URL.*model API key.*model-api --url/s);
   });
 
   it("refuses to start without the bridge URL and a paired agent key, naming the fix", () => {
     const settings = bootstrapped();
 
     expect(() => checkReviewerStartable(settings())).toThrow(
-      /GITHUB_BRIDGE_URL.*not paired.*pnpm factory setup/s,
+      /BRIDGE_URL.*not paired.*pnpm factory setup/s,
     );
   });
 
-  it("starts with a paired agent key alone, without the legacy key", () => {
+  it("starts with the bridge URL and a paired agent key", () => {
     const settings = bootstrapped();
-    configureBridgeAccess({ envFile, url: "https://bridge.example.test", legacyKey: false });
-    expect(read(keyFile())).toBe("");
+    configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
     storeAgentKey(stateDir, "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----");
 
     expect(() => checkReviewerStartable(settings())).not.toThrow();
     expect(mode(join(stateDir, "reviewer/agent-key"))).toBe(0o400);
   });
 
-  it("refuses to start with a bridge URL but neither an agent key nor the legacy key", () => {
+  it("refuses to start with a bridge URL but no agent key", () => {
     const settings = bootstrapped();
     appendFileSync(
       envFile,
-      "GITHUB_BRIDGE_URL=https://bridge.example.test/api/github/repository-access\n",
+      "BRIDGE_URL=https://bridge.example.test/api/github/repository-access\n",
     );
 
     expect(() => checkReviewerStartable(settings())).toThrow(/not paired/);
-    expect(() => checkReviewerStartable(settings())).not.toThrow(/GITHUB_BRIDGE_URL/);
-  });
-
-  it("refuses to start while an old reviewer Board token is still in the state directory", () => {
-    const settings = bootstrapped();
-    configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
-    writeFileSync(join(stateDir, "reviewer/board-token"), "old-vercel-token\n", { mode: 0o400 });
-
-    const start = () => checkReviewerStartable(settings());
-    expect(start).toThrow(/Board token.*board-setup/s);
-    expect(start).not.toThrow(/old-vercel-token/);
-  });
-
-  it("starts once bridge access is set up, without printing the key", () => {
-    const settings = bootstrapped();
-    configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
-
-    expect(read(keyFile()).trim()).not.toBe("");
-    expect(() => checkReviewerStartable(settings())).not.toThrow();
+    expect(() => checkReviewerStartable(settings())).not.toThrow(/BRIDGE_URL/);
   });
 });
 
-describe("repository access through the GitHub bridge", () => {
-  const keyFile = () => join(stateDir, "reviewer/bridge-key");
+describe("the bridge URL", () => {
   const URL = "https://bridge.example.test/api/github/repository-access";
 
-  it("bootstraps an empty reviewer access key until bridge access is set up", () => {
+  it("records the bridge's repository-access URL as a setting that bootstrap keeps", () => {
     bootstrapState({ stateDir, envFile, host: mac });
-
-    expect(read(keyFile())).toBe("");
-    expect(mode(keyFile())).toBe(0o400);
-    expect(readComposeSettings(envFile).GITHUB_BRIDGE_URL).toBeUndefined();
-  });
-
-  it("generates a private reviewer access key once and records the bridge URL as a setting", () => {
-    bootstrapState({ stateDir, envFile, host: mac });
+    expect(readComposeSettings(envFile).BRIDGE_URL).toBeUndefined();
 
     expect(configureBridgeAccess({ envFile, url: "https://bridge.example.test" })).toEqual({
       url: URL,
-      gatewayUrl: "https://bridge.example.test/api/board-gateway",
-      generated: true,
     });
-    const key = read(keyFile()).trim();
-    expect(key.length).toBeGreaterThanOrEqual(32);
-    expect(mode(keyFile())).toBe(0o400);
-    expect(readComposeSettings(envFile).GITHUB_BRIDGE_URL).toBe(URL);
-    expect(read(envFile)).not.toContain(key);
-
-    // Setting the URL again keeps the key the bridge already holds; rotating replaces it.
-    expect(configureBridgeAccess({ envFile, url: URL }).generated).toBe(false);
-    expect(read(keyFile()).trim()).toBe(key);
-    expect(configureBridgeAccess({ envFile, url: URL, rotate: true }).generated).toBe(true);
-    expect(read(keyFile()).trim()).not.toBe(key);
+    expect(readComposeSettings(envFile).BRIDGE_URL).toBe(URL);
 
     bootstrapState({ stateDir, envFile, host: mac });
-    expect(loadComposeSettings(envFile, {}).GITHUB_BRIDGE_URL).toBe(URL);
-  });
-
-  it("names the actor the reviewer writes as once the bridge producer is known", () => {
-    bootstrapState({ stateDir, envFile, host: mac });
-    configureBoard({
-      envFile,
-      channel: "review",
-      producer: "vercel:project:prj_bridge:production",
-    });
-
-    expect(configureBridgeAccess({ envFile, url: URL })).toMatchObject({
-      gatewayUrl: "https://bridge.example.test/api/board-gateway",
-      reviewerActor: "vercel:project:prj_bridge:production+reviewer",
-    });
+    expect(loadComposeSettings(envFile, {}).BRIDGE_URL).toBe(URL);
   });
 
   it("refuses a bridge URL that is not HTTPS", () => {
@@ -422,15 +325,15 @@ describe("repository access through the GitHub bridge", () => {
     expect(() => configureBridgeAccess({ envFile, url: "http://bridge.example.test" })).toThrow(
       /https/,
     );
-    expect(read(keyFile())).toBe("");
+    expect(readComposeSettings(envFile).BRIDGE_URL).toBeUndefined();
   });
 });
 
-describe("model endpoint outside this project", () => {
-  it("records the endpoint URL and copies the issued key as a 0400 secret", () => {
+describe("model API outside this project", () => {
+  it("records the model API URL and copies the issued key as a 0400 secret", () => {
     bootstrapState({ stateDir, envFile, host: mac });
 
-    const result = configureModelEndpoint({
+    const result = configureModelApi({
       envFile,
       url: `${ENDPOINT}/`,
       keyFile: issuedKey("issued-key-1"),
@@ -439,25 +342,23 @@ describe("model endpoint outside this project", () => {
     expect(result).toEqual({ url: ENDPOINT });
     expect(read(join(stateDir, "reviewer/model-key"))).toBe("issued-key-1\n");
     expect(mode(join(stateDir, "reviewer/model-key"))).toBe(0o400);
-    expect(readComposeSettings(envFile).MODEL_ENDPOINT_URL).toBe(ENDPOINT);
+    expect(readComposeSettings(envFile).MODEL_API_URL).toBe(ENDPOINT);
     expect(read(envFile)).not.toContain("issued-key-1");
     expect(JSON.stringify(result)).not.toContain("issued-key-1");
   });
 
-  it("replaces the key and URL on a later run and drops a network an older setup recorded", () => {
+  it("replaces the key and URL on a later run", () => {
     bootstrapState({ stateDir, envFile, host: mac });
-    configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
-    appendFileSync(envFile, "MODEL_NETWORK=old-network\n");
+    configureModelApi({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
 
     const local = "http://host.docker.internal:4000/v1";
-    configureModelEndpoint({ envFile, url: local, keyFile: issuedKey("issued-key-2") });
+    configureModelApi({ envFile, url: local, keyFile: issuedKey("issued-key-2") });
 
     expect(read(join(stateDir, "reviewer/model-key"))).toBe("issued-key-2\n");
-    expect(readComposeSettings(envFile).MODEL_ENDPOINT_URL).toBe(local);
-    expect(readComposeSettings(envFile)).not.toHaveProperty("MODEL_NETWORK");
+    expect(readComposeSettings(envFile).MODEL_API_URL).toBe(local);
   });
 
-  it("accepts https anywhere, and plain http only for an endpoint on the same machine", () => {
+  it("accepts https anywhere, and plain http only for a model API on the same machine", () => {
     bootstrapState({ stateDir, envFile, host: mac });
     const keyFile = issuedKey("issued-key-1");
     for (const url of [
@@ -466,7 +367,7 @@ describe("model endpoint outside this project", () => {
       "http://host.docker.internal:4000/v1",
       "http://HOST.DOCKER.INTERNAL:4000/v1",
     ]) {
-      expect(() => configureModelEndpoint({ envFile, url, keyFile }), url).not.toThrow();
+      expect(() => configureModelApi({ envFile, url, keyFile }), url).not.toThrow();
     }
     for (const url of [
       "http://models.example.test/v1",
@@ -475,7 +376,7 @@ describe("model endpoint outside this project", () => {
       "http://models:4000/v1",
       "http://host.docker.internal.example:4000/v1",
     ]) {
-      expect(() => configureModelEndpoint({ envFile, url, keyFile }), url).toThrow(/clear text/);
+      expect(() => configureModelApi({ envFile, url, keyFile }), url).toThrow(/clear text/);
     }
   });
 
@@ -488,21 +389,21 @@ describe("model endpoint outside this project", () => {
       "ftp://models.example.test/v1",
       "not a url",
     ]) {
-      expect(() => configureModelEndpoint({ envFile, url, keyFile }), url).toThrow();
+      expect(() => configureModelApi({ envFile, url, keyFile }), url).toThrow();
     }
     expect(() =>
-      configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: join(root, "missing") }),
+      configureModelApi({ envFile, url: ENDPOINT, keyFile: join(root, "missing") }),
     ).toThrow(/Cannot read the key file/);
     const twoKeys = join(root, "two-keys");
     writeFileSync(twoKeys, "key-1 key-2\n");
-    expect(() => configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: twoKeys })).toThrow(
+    expect(() => configureModelApi({ envFile, url: ENDPOINT, keyFile: twoKeys })).toThrow(
       /exactly one key/,
     );
   });
 
   it("needs a bootstrapped state directory", () => {
     expect(() =>
-      configureModelEndpoint({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") }),
+      configureModelApi({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") }),
     ).toThrow(/bootstrap/);
   });
 });

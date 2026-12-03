@@ -22,7 +22,7 @@ import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
 /**
  * A synthetic review for operator acceptance (`pnpm factory verify --review`), run inside the
  * reviewer container: the fixture repository arrives as a git bundle instead of from GitHub, and
- * everything else is the production path, with the real Eve server, review tools, model endpoint and model.
+ * everything else is the production path, with the real Eve server, review tools, model API and model.
  */
 export interface AcceptanceFixture {
   attemptId: string;

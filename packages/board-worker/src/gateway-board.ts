@@ -8,7 +8,9 @@ import { type Board, board } from "@vercel/board";
  *
  * `@vercel/board` reaches a board at a URL only through `BOARD_URL` and `BOARD_TOKEN` (its HTTP
  * backend takes no URL or credential of ours), so the key is handed to it there, in this process
- * only: child processes must not inherit `BOARD_*`. A rotated key applies at restart.
+ * only: child processes must not inherit `BOARD_*` (git children strip it, see
+ * `packages/repository-snapshot/src/git.ts`). A rotated key applies at restart. Remove this
+ * exception when `@vercel/board` lets a handle take a URL and token directly.
  */
 export function gatewayBoard({ url, key }: { url: string; key: string }): Board {
   if (!key) throw new Error("Board gateway key is empty.");

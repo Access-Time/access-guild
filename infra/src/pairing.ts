@@ -16,7 +16,7 @@ import {
 } from "@access-guild/contracts/agent-pairing";
 
 /**
- * The operator's side of agent pairing with the GitHub bridge (`/api/agents`): pairing codes and
+ * The operator's side of agent pairing with the bridge (`/api/agents`): pairing codes and
  * revocation with the admin secret, pairing and key rotation with this machine's own keys, and
  * the registry listing. The admin secret and private keys are sent nowhere but where named here
  * and never printed; the only secret shown is a pairing code, to the operator who made it.
