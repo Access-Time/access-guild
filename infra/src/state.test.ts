@@ -24,6 +24,7 @@ import {
   loadComposeSettings,
   readComposeSettings,
   runningReviewerUserProblem,
+  storeAgentKey,
 } from "./state.ts";
 
 let root: string;
@@ -57,8 +58,9 @@ describe("credential bootstrap", () => {
 
     const eveKey = read(join(stateDir, "reviewer/eve-key")).trim();
     expect(eveKey.length).toBeGreaterThanOrEqual(32);
-    // Filled later by `model-endpoint` and `bridge-access`.
+    // Filled later by `model-endpoint`, pairing in `setup`, and the legacy `bridge-access`.
     expect(read(join(stateDir, "reviewer/model-key"))).toBe("");
+    expect(read(join(stateDir, "reviewer/agent-key"))).toBe("");
     expect(read(join(stateDir, "reviewer/bridge-key"))).toBe("");
     // Provider logins and endpoint config belong to the model endpoint, outside this project.
     expect(readdirSync(stateDir)).toEqual(["reviewer"]);
@@ -66,7 +68,12 @@ describe("credential bootstrap", () => {
     for (const dir of [stateDir, join(stateDir, "reviewer")]) {
       expect(mode(dir)).toBe(0o700);
     }
-    for (const file of ["reviewer/eve-key", "reviewer/model-key", "reviewer/bridge-key"]) {
+    for (const file of [
+      "reviewer/eve-key",
+      "reviewer/model-key",
+      "reviewer/agent-key",
+      "reviewer/bridge-key",
+    ]) {
       expect(mode(join(stateDir, file))).toBe(0o400);
     }
     expect(result.created).toBe(true);
@@ -312,22 +319,32 @@ describe("starting the reviewer", () => {
     expect(start).toThrow(/MODEL_ENDPOINT_URL.*model endpoint key.*model-endpoint --url/s);
   });
 
-  it("refuses to start without the bridge URL and the reviewer access key, naming the fix", () => {
+  it("refuses to start without the bridge URL and a paired agent key, naming the fix", () => {
     const settings = bootstrapped();
 
     expect(() => checkReviewerStartable(settings())).toThrow(
-      /GITHUB_BRIDGE_URL.*reviewer access key.*bridge-access/s,
+      /GITHUB_BRIDGE_URL.*not paired.*pnpm factory setup/s,
     );
   });
 
-  it("refuses to start with a bridge URL but an empty reviewer access key", () => {
+  it("starts with a paired agent key alone, without the legacy key", () => {
+    const settings = bootstrapped();
+    configureBridgeAccess({ envFile, url: "https://bridge.example.test", legacyKey: false });
+    expect(read(keyFile())).toBe("");
+    storeAgentKey(stateDir, "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----");
+
+    expect(() => checkReviewerStartable(settings())).not.toThrow();
+    expect(mode(join(stateDir, "reviewer/agent-key"))).toBe(0o400);
+  });
+
+  it("refuses to start with a bridge URL but neither an agent key nor the legacy key", () => {
     const settings = bootstrapped();
     appendFileSync(
       envFile,
       "GITHUB_BRIDGE_URL=https://bridge.example.test/api/github/repository-access\n",
     );
 
-    expect(() => checkReviewerStartable(settings())).toThrow(/reviewer access key/);
+    expect(() => checkReviewerStartable(settings())).toThrow(/not paired/);
     expect(() => checkReviewerStartable(settings())).not.toThrow(/GITHUB_BRIDGE_URL/);
   });
 

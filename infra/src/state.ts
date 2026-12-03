@@ -106,8 +106,14 @@ function reviewerIds(host: HostUser): { uid: string; gid: string } {
  */
 export function checkReviewerSecretAccess(settings: ComposeSettings, host: HostUser): void {
   if (host.platform !== "linux") return;
-  for (const file of [MODEL_KEY_FILE, SECRET_FILES.reviewerEveKey, BRIDGE_KEY_FILE]) {
+  for (const file of [
+    MODEL_KEY_FILE,
+    SECRET_FILES.reviewerEveKey,
+    AGENT_KEY_FILE,
+    BRIDGE_KEY_FILE,
+  ]) {
     const path = join(settings.FACTORY_STATE_DIR, file);
+    if (!existsSync(path)) continue;
     const owner = statSync(path).uid;
     if (String(owner) !== settings.REVIEWER_UID) {
       throw new Error(
@@ -172,9 +178,17 @@ export const MODEL_KEY_FILE = "reviewer/model-key";
 export const RETIRED_BOARD_TOKEN_FILE = "reviewer/board-token";
 
 /**
- * The reviewer access key the GitHub bridge accepts for repository access and its Board gateway
- * (`REVIEWER_ACCESS_KEY` in the bridge's Vercel project). Bootstrap creates it empty;
- * `pnpm factory bridge-access` generates it.
+ * This machine's agent key: an Ed25519 private key (PKCS#8 PEM) paired with the GitHub bridge,
+ * which signs for the session tokens the bridge accepts for repository access and its Board
+ * gateway. It never leaves the machine. Bootstrap creates it empty; `pnpm factory setup` pairs
+ * the machine and writes it; `pnpm factory pair rotate` replaces it.
+ */
+export const AGENT_KEY_FILE = "reviewer/agent-key";
+
+/**
+ * The legacy reviewer access key the GitHub bridge accepts while its `REVIEWER_ACCESS_KEY` is set.
+ * Bootstrap creates it empty; `pnpm factory bridge-access` (or `setup --legacy-key`) generates it.
+ * The reviewer uses it only while this machine is not paired.
  */
 export const BRIDGE_KEY_FILE = "reviewer/bridge-key";
 
@@ -286,7 +300,7 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
 
   const created = present.length === 0;
   if (created) writeSecret(join(stateDir, SECRET_FILES.reviewerEveKey), `${newKey()}\n`);
-  for (const file of [MODEL_KEY_FILE, BRIDGE_KEY_FILE]) {
+  for (const file of [MODEL_KEY_FILE, AGENT_KEY_FILE, BRIDGE_KEY_FILE]) {
     const path = join(stateDir, file);
     if (!existsSync(path)) writeSecret(path, "");
   }
@@ -353,9 +367,10 @@ export function configureBoard(setup: BoardSetup): {
 
 /**
  * Preflight for `pnpm factory up`: the reviewer needs the model endpoint URL and its client key,
- * the bridge URL and its reviewer access key (for repository access and the Board gateway), and
- * the state directory must hold no old reviewer Board token. Names what is missing and the
- * command that fixes it; never prints a key.
+ * the bridge URL and a credential for it (this machine's paired agent key, or the legacy reviewer
+ * access key) for repository access and the Board gateway, and the state directory must hold no
+ * old reviewer Board token. Names what is missing and the command that fixes it; never prints a
+ * key.
  */
 export function checkReviewerStartable(settings: ComposeSettings): void {
   const modelProblems: string[] = [];
@@ -371,13 +386,14 @@ export function checkReviewerStartable(settings: ComposeSettings): void {
   }
   const problems: string[] = [];
   if (!settings.GITHUB_BRIDGE_URL) problems.push("GITHUB_BRIDGE_URL is not set");
-  const keyPath = join(settings.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
-  if (!existsSync(keyPath) || readFileSync(keyPath, "utf8").trim() === "") {
-    problems.push(`the reviewer access key (${keyPath}) is missing or empty`);
+  if (!isPaired(settings) && !hasLegacyKey(settings)) {
+    problems.push(
+      `this machine is not paired with the bridge (${join(settings.FACTORY_STATE_DIR, AGENT_KEY_FILE)} is missing or empty)`,
+    );
   }
   if (problems.length > 0) {
     throw new Error(
-      `Cannot start the reviewer: ${problems.join(" and ")}. Run \`pnpm factory bridge-access --url https://<bridge production domain>\` (docs/setup.md), then \`pnpm factory up\`.`,
+      `Cannot start the reviewer: ${problems.join(" and ")}. Run \`pnpm factory setup\` to pair it with a pairing code (docs/setup.md), then \`pnpm factory up\`.`,
     );
   }
   const tokenPath = join(settings.FACTORY_STATE_DIR, RETIRED_BOARD_TOKEN_FILE);
@@ -388,12 +404,42 @@ export function checkReviewerStartable(settings: ComposeSettings): void {
   }
 }
 
+/** Whether this machine holds a paired agent key. */
+export function isPaired(settings: Pick<ComposeSettings, "FACTORY_STATE_DIR">): boolean {
+  return hasContent(join(settings.FACTORY_STATE_DIR, AGENT_KEY_FILE));
+}
+
+/** Whether this machine holds the legacy reviewer access key. */
+export function hasLegacyKey(settings: Pick<ComposeSettings, "FACTORY_STATE_DIR">): boolean {
+  return hasContent(join(settings.FACTORY_STATE_DIR, BRIDGE_KEY_FILE));
+}
+
+function hasContent(path: string): boolean {
+  return existsSync(path) && readFileSync(path, "utf8").trim() !== "";
+}
+
+/**
+ * Stores this machine's agent key (0400), replacing any earlier one. The key is never printed or
+ * written anywhere else.
+ */
+export function storeAgentKey(stateDir: string, pem: string): string {
+  ensurePrivateDir(join(stateDir, "reviewer"));
+  const path = join(stateDir, AGENT_KEY_FILE);
+  replaceSecret(path, pem.endsWith("\n") ? pem : `${pem}\n`);
+  return path;
+}
+
 export interface BridgeAccessSetup {
   envFile: string;
   /** The bridge's production domain or its repository-access URL. */
   url: string;
   /** Replace an existing key (the bridge's `REVIEWER_ACCESS_KEY` must then be updated too). */
   rotate?: boolean;
+  /**
+   * Make the legacy reviewer access key when there is none; true by default. Setup's pairing
+   * passes false: a paired machine needs no shared key.
+   */
+  legacyKey?: boolean;
 }
 
 /**
@@ -434,7 +480,7 @@ export function configureBridgeAccess(setup: BridgeAccessSetup): {
   ensurePrivateDir(join(previous.FACTORY_STATE_DIR, "reviewer"));
   const keyPath = join(previous.FACTORY_STATE_DIR, BRIDGE_KEY_FILE);
   const existing = existsSync(keyPath) ? readFileSync(keyPath, "utf8").trim() : "";
-  const generated = setup.rotate === true || existing === "";
+  const generated = setup.rotate === true || (existing === "" && setup.legacyKey !== false);
   if (generated) replaceSecret(keyPath, `${newKey()}\n`);
   const settings = { ...previous } as ComposeSettings;
   settings.GITHUB_BRIDGE_URL = url.toString();

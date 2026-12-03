@@ -1,5 +1,11 @@
+import { readFileSync } from "node:fs";
+import {
+  type AgentSession,
+  agentSession,
+  readAgentKey,
+} from "@access-guild/agent-runtime/agent-session";
 import { readCredential } from "@access-guild/agent-runtime/credentials";
-import { gatewayBoard } from "@access-guild/board-worker/gateway-board";
+import { gatewayBoard, renewingGatewayBoard } from "@access-guild/board-worker/gateway-board";
 import type { Board } from "@vercel/board";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 
@@ -14,7 +20,9 @@ export interface BoardSettings {
   trustedProducer: string;
   /** The bridge's Board gateway (`<bridge origin>/api/board-gateway`), the reviewer's only way to Board. */
   gatewayUrl: string;
-  /** The mounted reviewer access key, which the gateway accepts as the reviewer. */
+  /** The mounted agent key of this paired machine; empty or absent until it is paired. */
+  agentKeyFile: string;
+  /** The mounted legacy reviewer access key, used only while no agent key is paired. */
   keyFile: string;
   /** A review task's execution budget across its attempts (`REVIEW_DEADLINE_MINUTES`). */
   deadlineMs: number;
@@ -76,14 +84,15 @@ export function boardSettings(env: NodeJS.ProcessEnv = process.env): BoardSettin
     channel,
     trustedProducer,
     gatewayUrl,
+    agentKeyFile: value("AGENT_KEY_FILE") ?? DEFAULT_SECRET_FILES.agentKey,
     keyFile: value("BRIDGE_KEY_FILE") ?? DEFAULT_SECRET_FILES.bridgeKey,
     deadlineMs: Number(deadline) * 60_000,
   };
 }
 
 /**
- * The reviewer's handle on Board: the bridge's Board gateway, authenticated with the reviewer
- * access key. Side effect: sets this process's `BOARD_URL` and `BOARD_TOKEN` and clears
+ * The reviewer's handle on Board with the legacy key: the bridge's Board gateway, authenticated
+ * with the reviewer access key. Side effect: sets this process's `BOARD_URL` and `BOARD_TOKEN` and clears
  * `BOARD_PROFILE` (a named exception in CODING_STANDARDS.md › Credentials). The reviewer holds no Board credential; the gateway sets the profile (`reviewer`)
  * and the review-channel narrowing itself. A missing or empty key fails closed, naming the key.
  * `gatewayBoard` hands the key to `@vercel/board` in this process only: git children never
@@ -92,4 +101,83 @@ export function boardSettings(env: NodeJS.ProcessEnv = process.env): BoardSettin
 export function reviewerBoard(settings: Pick<BoardSettings, "gatewayUrl" | "keyFile">): Board {
   const key = readCredential(settings.keyFile, "Reviewer access key");
   return gatewayBoard({ url: settings.gatewayUrl, key });
+}
+
+/** How the reviewer proves itself to the bridge: its paired agent key, or the legacy shared key. */
+export interface ReviewerCredential {
+  /** `paired`: session tokens for this machine's agent key; `legacy`: the reviewer access key. */
+  mode: "paired" | "legacy";
+  /** The bearer the bridge accepts now: a session token (renewed as needed) or the legacy key. */
+  bearer(): Promise<string>;
+  /** The paired session, renewed before its tokens expire; absent for the legacy key. */
+  session?: AgentSession;
+}
+
+/**
+ * The reviewer's credential for the bridge: a paired agent key when its file holds one (the bridge
+ * then gets a signature, never the key), else the legacy reviewer access key. Fails closed at
+ * once, naming both and the fix, when neither is there, or when the agent key is malformed; never
+ * echoes a value. Each file is read at use time.
+ */
+export function reviewerCredential(
+  settings: Pick<BoardSettings, "gatewayUrl" | "agentKeyFile" | "keyFile">,
+): ReviewerCredential {
+  if (hasContent(settings.agentKeyFile)) {
+    readAgentKey(settings.agentKeyFile, "Reviewer agent key");
+    const session = agentSession({
+      bridgeUrl: new URL(settings.gatewayUrl).origin,
+      keyFile: settings.agentKeyFile,
+      role: "reviewer",
+    });
+    return { mode: "paired", bearer: () => session.token(), session };
+  }
+  if (hasContent(settings.keyFile)) {
+    return {
+      mode: "legacy",
+      bearer: async () => readCredential(settings.keyFile, "Reviewer access key"),
+    };
+  }
+  throw new Error(
+    "This machine is not paired with the GitHub bridge: the reviewer agent key is empty and no legacy reviewer access key is set. Pair it with `pnpm factory setup` (docs/setup.md), then `pnpm factory up`.",
+  );
+}
+
+/** The reviewer's Board handle through the gateway, and its credential. */
+export interface ReviewerBoardAccess {
+  board: Board;
+  credential: ReviewerCredential;
+  /** Resolves once the handle has a bearer in place; rejects with why it has none. */
+  ready(): Promise<void>;
+  stop(): void;
+}
+
+/**
+ * The reviewer's handle on Board for either credential: with a paired agent key, a gateway handle
+ * whose session token is renewed before it expires (`onRenewalError` hears each failed renewal);
+ * with the legacy key, the same handle as `reviewerBoard`. Side effects as `gatewayBoard`.
+ */
+export function reviewerBoardAccess(
+  settings: Pick<BoardSettings, "gatewayUrl" | "agentKeyFile" | "keyFile">,
+  onRenewalError?: (error: unknown) => void,
+): ReviewerBoardAccess {
+  const credential = reviewerCredential(settings);
+  if (credential.mode === "legacy") {
+    const board = reviewerBoard(settings);
+    return { board, credential, ready: async () => {}, stop: () => {} };
+  }
+  const renewing = renewingGatewayBoard({
+    url: settings.gatewayUrl,
+    token: credential.bearer,
+    ...(onRenewalError ? { onError: onRenewalError } : {}),
+  });
+  return { ...renewing, credential };
+}
+
+/** Whether a credential file is there and holds something; absent or empty both mean no. */
+function hasContent(file: string): boolean {
+  try {
+    return readFileSync(file, "utf8").trim() !== "";
+  } catch {
+    return false;
+  }
 }

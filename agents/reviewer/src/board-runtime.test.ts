@@ -1,5 +1,8 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type BoardRuntime, startBoardRuntime } from "./board-runtime.ts";
 import { admitReviewTask, type LocalBoard, startLocalBoard } from "./test-support/local-board.ts";
@@ -71,6 +74,47 @@ describe("the reviewer's Board runtime", () => {
     const { id } = await admitReviewTask(board.bridge);
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect((await board.bridge.thread(id)).message.task?.epoch).toBe(0);
+  });
+
+  it("works as a paired machine with session tokens, never logging its key or a token", async () => {
+    await board.pair("laptop");
+    runtime = startBoardRuntime({ ...env(), AGENT_KEY_FILE: board.settings.agentKeyFile });
+
+    const logged = await until(
+      async () => lines,
+      (seen) => seen.some((line) => line.includes("Board identity")),
+    );
+    const identity = logged.find((line) => line.includes("Board identity")) ?? "";
+    expect(identity).toContain("(paired machine laptop)");
+    expect(board.gateway.logs.some((entry) => entry.agent === "laptop")).toBe(true);
+    const output = logged.join("\n");
+    expect(output).not.toContain(readFileSync(board.settings.agentKeyFile, "utf8").split("\n")[1]);
+    expect(output).not.toMatch(/eyJ/);
+  });
+
+  it("claims nothing and says to pair again when the bridge revoked this machine", async () => {
+    await board.pair("laptop");
+    await board.revoke("laptop");
+    runtime = startBoardRuntime({ ...env(), AGENT_KEY_FILE: board.settings.agentKeyFile });
+
+    const logged = await until(
+      async () => lines,
+      (seen) => seen.some((line) => line.startsWith("[board-worker] halted:")),
+    );
+    const halted = logged.find((line) => line.includes("halted:")) ?? "";
+    expect(halted).toMatch(/key_revoked/);
+    expect(halted).toMatch(/pnpm factory setup/);
+    const { id } = await admitReviewTask(board.bridge);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect((await board.bridge.thread(id)).message.task?.epoch).toBe(0);
+  });
+
+  it("refuses to start when the machine is neither paired nor holds the legacy key", () => {
+    const empty = join(mkdtempSync(join(tmpdir(), "reviewer-unpaired-")), "empty");
+    writeFileSync(empty, "");
+    expect(() =>
+      startBoardRuntime({ ...env(), BRIDGE_KEY_FILE: empty, AGENT_KEY_FILE: empty }),
+    ).toThrow(/not paired.*pnpm factory setup/);
   });
 
   it("refuses to start without the bridge's URL, naming the setting", () => {

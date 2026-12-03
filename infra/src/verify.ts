@@ -30,6 +30,7 @@ import {
 } from "./review-acceptance.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 import {
+  AGENT_KEY_FILE,
   BRIDGE_KEY_FILE,
   type ComposeSettings,
   MODEL_KEY_FILE,
@@ -161,10 +162,21 @@ export class Acceptance {
     } catch {
       // State that predates bridge access has no key to leak.
     }
+    let agentKey = "";
+    try {
+      // The PEM's base64 body: the private key material itself.
+      agentKey = read(AGENT_KEY_FILE)
+        .split("\n")
+        .filter((line) => !line.startsWith("-----"))
+        .join("");
+    } catch {
+      // State that predates pairing has no agent key to leak.
+    }
     this.secrets = {
       "reviewer operator key": eveKey,
       "model endpoint key": read(MODEL_KEY_FILE),
       ...(bridgeKey ? { "reviewer access key": bridgeKey } : {}),
+      ...(agentKey ? { "agent key": agentKey } : {}),
     };
     this.operator = new EveClient(this.baseUrl, `Bearer ${eveKey}`);
   }

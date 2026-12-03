@@ -526,7 +526,12 @@ export async function journeyAcceptance(
         null,
         2,
       )}\n`;
-      const secrets = [options.webhookSecret, options.githubToken, options.repositoryAccess?.key];
+      const reviewerKey = options.repositoryAccess?.key;
+      const secrets = [
+        options.webhookSecret,
+        options.githubToken,
+        typeof reviewerKey === "string" ? reviewerKey : undefined,
+      ];
       if (secrets.some((secret) => secret && report.includes(secret))) {
         console.log("FAIL  evidence would contain a secret; not written");
         return "FAIL";

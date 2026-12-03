@@ -143,6 +143,8 @@ export interface ReviewWorkerOptions
     "type" | "run" | "checkRefusal" | "boardRefused"
   > {
   analysis: ReviewAnalysis;
+  /** How the reviewer proves itself to the bridge, for the fix a refused credential (401) names. */
+  credential?: "paired" | "legacy";
 }
 
 export type ReviewWorker = BoardWorker;
@@ -150,20 +152,26 @@ export type ReviewWorker = BoardWorker;
 /**
  * The reviewer's Board worker: the shared Board task lifecycle (`@access-guild/board-worker`)
  * working review tasks in the review channel with review analysis. A model check the endpoint
- * refuses (`ModelCheckRefused`) halts it, as a Board gateway that rejects the reviewer access key
- * does.
+ * refuses (`ModelCheckRefused`) halts it, as a Board gateway that rejects the reviewer's
+ * credential does.
  */
 export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
-  const { analysis, ...worker } = options;
+  const { analysis, credential, ...worker } = options;
   return startBoardWorker({
     ...worker,
     type: reviewTaskType,
     run: analysis,
     checkRefusal: (error) => (error instanceof ModelCheckRefused ? error : null),
-    boardRefused: {
-      cause:
-        "Board gateway rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ",
-      fix: "run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY",
-    },
+    boardRefused:
+      credential === "paired"
+        ? {
+            cause: "Board gateway rejected this machine's session token (401)",
+            fix: "pair the machine again (`pnpm factory setup` with a new pairing code)",
+          }
+        : {
+            cause:
+              "Board gateway rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ",
+            fix: "run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY, or pair this machine (`pnpm factory setup`)",
+          },
   });
 }

@@ -73,6 +73,9 @@ importers:
 
   infra:
     dependencies:
+      '@access-guild/agent-runtime':
+        specifier: workspace:*
+        version: link:../packages/agent-runtime
       '@access-guild/contracts':
         specifier: workspace:*
         version: link:../packages/contracts
@@ -89,6 +92,9 @@ importers:
 
   packages/agent-runtime:
     dependencies:
+      '@access-guild/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@ai-sdk/openai-compatible':
         specifier: 3.0.94
         version: 3.0.94(zod@4.6.7)

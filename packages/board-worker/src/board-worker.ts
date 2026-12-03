@@ -19,6 +19,9 @@ export type {
 } from "./task-records.ts";
 export type { Binding, Snapshot, StoredResultRef, Subject, TaskType } from "./task-type.ts";
 
+/** What a Board gateway answers (401) for a session token that expired; the token is renewed. */
+const SESSION_EXPIRED = "session_expired";
+
 /** What one attempt gets: a verified request, under a claim the worker holds. */
 export interface AttemptInput<Request> {
   request: Request;
@@ -161,7 +164,8 @@ export interface BoardWorkerOptions<Request, S extends Subject, Output, Result> 
   modelPauseMs?: { min: number; max: number };
   /**
    * What the worker logs when Board refuses its credential (401) on claim-and-wait: the cause and
-   * the operator's fix. The worker halts.
+   * the operator's fix. The worker halts. A Board gateway's `session_expired` is no refusal: the
+   * worker's session source renews the token, and the worker asks again shortly.
    */
   boardRefused?: { cause: string; fix: string };
   log?: (line: string) => void;
@@ -986,7 +990,8 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
       );
     } catch (error) {
       if (stopping.signal.aborted) return null;
-      if (error instanceof BoardError && error.status === 401) {
+      // An expired session token is renewed by the worker's own token source: ask again shortly.
+      if (error instanceof BoardError && error.status === 401 && error.code !== SESSION_EXPIRED) {
         const refused = options.boardRefused ?? {
           cause: `Board rejected the ${names.worker}'s credential (401)`,
           fix: `check the ${names.worker}'s Board access`,

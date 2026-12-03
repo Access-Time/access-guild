@@ -18,10 +18,11 @@ describe("Board settings of the reviewer", () => {
     expect(boardSettings({})).toBeNull();
   });
 
-  it("reaches Board through the bridge's gateway with the reviewer access key, and no Board token", () => {
+  it("reaches Board through the bridge's gateway with the machine's agent key or the legacy key, and no Board token", () => {
     expect(
       boardSettings({
         ...complete,
+        AGENT_KEY_FILE: "/run/secrets/agent",
         BRIDGE_KEY_FILE: "/run/secrets/x",
         // Settings the gateway now fixes, and the old token file, are not read.
         BOARD_TEAM: "access-time",
@@ -32,6 +33,7 @@ describe("Board settings of the reviewer", () => {
       channel: "review",
       trustedProducer: BRIDGE_PRODUCER,
       gatewayUrl: "https://bridge.example.com/api/board-gateway",
+      agentKeyFile: "/run/secrets/agent",
       keyFile: "/run/secrets/x",
       deadlineMs: 20 * 60_000,
     });
@@ -44,6 +46,7 @@ describe("Board settings of the reviewer", () => {
     });
     expect(settings?.gatewayUrl).toBe("https://bridge.example.com/api/board-gateway");
     expect(settings?.keyFile).toBe("/run/secrets/reviewer_bridge_key");
+    expect(settings?.agentKeyFile).toBe("/run/secrets/reviewer_agent_key");
   });
 
   it("takes the active-review deadline in whole minutes from REVIEW_DEADLINE_MINUTES", () => {

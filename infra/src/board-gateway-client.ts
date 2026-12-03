@@ -2,8 +2,9 @@ import { BoardError, type MessageView } from "@vercel/board";
 
 /**
  * The reviewer's side of the bridge's Board gateway, for acceptance runs that act as the reviewer:
- * Board's HTTP API at `<bridge>/api/board-gateway`, authenticated with the reviewer access key, as the
- * reviewer container reaches it. The gateway writes as `<bridge principal>+reviewer`.
+ * Board's HTTP API at `<bridge>/api/board-gateway`, authenticated with the reviewer's bearer (a
+ * paired machine's session token, or the legacy reviewer access key), as the reviewer container
+ * reaches it. The gateway writes as `<bridge principal>+reviewer`.
  *
  * It speaks HTTP itself because `@vercel/board` takes a board URL and credential only from
  * `BOARD_URL` and `BOARD_TOKEN`, which are process-wide and would redirect the operator's own
@@ -38,17 +39,27 @@ export interface GatewayClaim {
   release(): Promise<MessageView>;
 }
 
+/**
+ * The reviewer's bearer: the legacy reviewer access key, or a source of session tokens for this
+ * machine's paired agent key, asked at each request so a long run renews them.
+ */
+export type ReviewerBearer = string | (() => Promise<string>);
+
+export function bearerOf(bearer: ReviewerBearer): Promise<string> {
+  return typeof bearer === "string" ? Promise.resolve(bearer) : bearer();
+}
+
 export function reviewerGateway(
   url: string,
-  key: string,
+  key: ReviewerBearer,
   doFetch: typeof fetch = fetch,
 ): ReviewerGateway {
   const base = url.replace(/\/+$/, "");
-  const request = (method: string, path: string, body?: unknown) =>
+  const request = async (method: string, path: string, body?: unknown) =>
     doFetch(`${base}${path}`, {
       method,
       headers: {
-        authorization: `Bearer ${key}`,
+        authorization: `Bearer ${await bearerOf(key)}`,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -103,7 +114,7 @@ export function reviewerGateway(
       const response = await doFetch(`${base}/attachments`, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${key}`,
+          authorization: `Bearer ${await bearerOf(key)}`,
           "content-type": type,
           "x-board-filename": encodeURIComponent(name),
         },

@@ -8,6 +8,7 @@ import {
 } from "@access-guild/contracts/review-report";
 import type { RepositoryRemote } from "@access-guild/repository-snapshot/workspace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { reviewerCredential } from "./board-access.ts";
 import { bridgeRepositorySource } from "./review-repository.ts";
 import {
   ModelCallFailed,
@@ -734,6 +735,65 @@ describe("the reviewer's way to Board: the bridge's Board gateway", () => {
     );
     expect(refused).toBe(1);
     expect(calls).toHaveLength(1);
+  });
+
+  it("asks again when the gateway answers that its session token expired, instead of halting", {
+    timeout: 20_000,
+  }, async () => {
+    let expired = 0;
+    board.intercept(({ method, path }) => {
+      if (method !== "POST" || path !== "/tasks/claim") return undefined;
+      expired += 1;
+      board.intercept(null);
+      return Response.json(
+        { error: { code: "session_expired", message: "the session token expired" } },
+        { status: 401 },
+      );
+    });
+    const { id } = await admitReviewTask(board.bridge);
+    const { analysis, calls } = recordingAnalysis(board.bridge);
+    const lines: string[] = [];
+    start(analysis, { log: (line) => lines.push(line) });
+
+    await settled(id, "completed");
+    expect(expired).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(lines.some((line) => line.startsWith("halted:"))).toBe(false);
+  });
+
+  it("gets repository access with a paired machine's session token", async () => {
+    await board.pair("laptop");
+    const credential = reviewerCredential(board.settings);
+    expect(credential.mode).toBe("paired");
+    const { github, url } = board.gateway.repositoryAccess;
+    const request = reviewRequest();
+    github.addPullRequest({
+      owner: "acme",
+      repo: "web",
+      repositoryId: request.repository.id,
+      number: request.pullRequest.number,
+      headSha: request.pullRequest.head.sha,
+      baseSha: request.pullRequest.base.sha,
+    });
+    github.install(77, [request.repository.id], { metadata: "read", contents: "read" });
+    const { id } = await admitReviewTask(board.bridge, request);
+    const remotes: RepositoryRemote[] = [];
+    const { analysis } = recordingAnalysis(board.bridge, async ({ taskId, signal }) => {
+      const source = bridgeRepositorySource({
+        bridgeUrl: url,
+        credential,
+        taskId,
+        repository: { id: request.repository.id, fullName: request.repository.fullName },
+        headSha: request.pullRequest.head.sha,
+        signal,
+      });
+      remotes.push(await source.remote({ refresh: false }));
+      return failingReview;
+    });
+    start(analysis);
+
+    await settled(id, "completed");
+    expect(remotes[0]?.token).toBe(github.mintedTokens.at(-1));
   });
 
   it("asks again after a short outage pause, not the release backoff, when Board could not read a claimed task's history", {

@@ -15,6 +15,7 @@ import {
 import { type Board, BoardError, type MessageView } from "@vercel/board";
 import {
   type GatewayClaim,
+  type ReviewerBearer,
   type ReviewerGateway,
   reviewerGateway,
 } from "./board-gateway-client.ts";
@@ -30,8 +31,8 @@ import { scanForSecrets } from "./secret-scan.ts";
 export interface BoardAcceptanceOptions {
   /** The deployed bridge's origin (`GITHUB_BRIDGE_URL`): its Board gateway. */
   bridgeUrl: string;
-  /** The reviewer access key: the reviewer's own, to act as the reviewer through the gateway. */
-  reviewerKey: string;
+  /** The reviewer's own bearer, to act as the reviewer through the gateway. */
+  reviewerKey: ReviewerBearer;
   channel: string;
   /** The bridge producer actor the reviewer trusts (`BOARD_TRUSTED_PRODUCER`). */
   trustedProducer: string;

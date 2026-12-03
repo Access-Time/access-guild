@@ -45,10 +45,14 @@ export interface BridgeSourceOptions {
   /** The bridge's `POST /api/github/repository-access` URL (`GITHUB_BRIDGE_URL`). */
   bridgeUrl: string;
   /**
-   * Reads the reviewer access key at each request (a mounted secret, never kept). Throws with a
-   * message naming the unusable credential, without echoing it, when it is missing or malformed.
+   * The bearer the bridge accepts, at each request: a paired machine's session token or the
+   * legacy reviewer access key (a mounted secret, never kept). Throws with a message naming the
+   * unusable credential, without echoing it, when it is missing, malformed or refused; throws
+   * `BridgeCredentialUnavailable` when it cannot be had now but may be later.
    */
-  accessKey: () => string;
+  accessKey: () => string | Promise<string>;
+  /** What the operator does when the bridge refuses the bearer (401); the legacy key's fix by default. */
+  refusedFix?: string;
   /** The review task the reviewer holds; the bridge derives the repository from it. */
   taskId: string;
   repository: { id: number; fullName: string };
@@ -89,6 +93,9 @@ const fileResponse = z.union([
   z.array(z.unknown()),
 ]);
 
+/** The bearer could not be had now (the bridge's session route did not answer): retry later. */
+export class BridgeCredentialUnavailable extends Error {}
+
 /** GitHub refused or lacks the content: a reason to disclose, not a failure to retry. */
 class GitHubRefused extends Error {
   readonly status: number;
@@ -117,10 +124,15 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
     }
     let key: string;
     try {
-      key = options.accessKey();
+      key = await options.accessKey();
     } catch (error) {
+      if (error instanceof BridgeCredentialUnavailable) {
+        throw new Error(`GitHub bridge credential unavailable: ${error.message}`);
+      }
       throw new RepositoryAccessUnconfigured(
-        `${(error as Error).message} Set it with \`pnpm factory bridge-access\`.`,
+        options.refusedFix
+          ? `${(error as Error).message}`
+          : `${(error as Error).message} Set it with \`pnpm factory bridge-access\`.`,
       );
     }
     let response: Response;
@@ -139,7 +151,9 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
     if (response.status === 401) {
       // The bridge does not know this reviewer: every task would be refused alike.
       throw new RepositoryAccessUnconfigured(
-        "GitHub bridge rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ; run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY",
+        options.refusedFix
+          ? `GitHub bridge rejected the reviewer's credential (401${reason ? `: ${reason}` : ""}); ${options.refusedFix}`
+          : "GitHub bridge rejected the reviewer access key (401): the bridge's REVIEWER_ACCESS_KEY and the reviewer's key differ; run `pnpm factory bridge-access` and store that key as the bridge's REVIEWER_ACCESS_KEY",
       );
     }
     if (response.status === 403 || response.status === 404) {

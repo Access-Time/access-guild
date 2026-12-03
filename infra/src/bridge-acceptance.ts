@@ -5,7 +5,12 @@ import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts
 import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { type Board, BoardError, type ThreadSummaryView } from "@vercel/board";
-import { type GatewayClaim, reviewerGateway } from "./board-gateway-client.ts";
+import {
+  bearerOf,
+  type GatewayClaim,
+  type ReviewerBearer,
+  reviewerGateway,
+} from "./board-gateway-client.ts";
 
 /**
  * Hosted acceptance of GitHub review intake: run by the operator against the deployed bridge
@@ -59,15 +64,16 @@ export interface RecoveryOptions {
 /**
  * Repository access exercise: the reviewer claims the admitted task through the deployed
  * bridge's Board gateway, then asks its repository-access route for access, both with the
- * reviewer access key the reviewer holds (the bridge project's `REVIEWER_ACCESS_KEY`).
+ * reviewer's bearer: a session token for this machine's paired agent key, or the legacy reviewer
+ * access key (the bridge project's `REVIEWER_ACCESS_KEY`).
  */
 export interface RepositoryAccessCheck {
   /** e.g. https://<project>.vercel.app/api/github/repository-access */
   url: string;
   /** The Board gateway, e.g. https://<project>.vercel.app/api/board-gateway */
   gatewayUrl: string;
-  /** The reviewer access key; never printed or written to evidence. */
-  key: string;
+  /** The reviewer's bearer; never printed or written to evidence. */
+  key: ReviewerBearer;
   /** GitHub's API, where the granted token is tried; default https://api.github.com. */
   githubApiUrl?: string;
 }
@@ -399,11 +405,15 @@ export async function bridgeAcceptance(
     reviewed: ReviewRequest,
     run: BridgeAcceptanceOptions,
   ): Promise<void> {
-    const wrong = await askForAccess(check, taskId, `${check.key.slice(0, -2)}xx`);
+    const wrong = await askForAccess(
+      check,
+      taskId,
+      `${(await bearerOf(check.key)).slice(0, -2)}${(await bearerOf(check.key)).endsWith("xx") ? "yy" : "xx"}`,
+    );
     record("repository access refuses a wrong reviewer access key", wrong.status === 401, {
       status: wrong.status,
     });
-    const granted = await askForAccess(check, taskId, check.key);
+    const granted = await askForAccess(check, taskId, await bearerOf(check.key));
     const token = granted.json.token ?? "";
     const permissions = granted.json.permissions ?? {};
     const api = (check.githubApiUrl ?? "https://api.github.com").replace(/\/+$/, "");
@@ -477,7 +487,7 @@ export async function bridgeAcceptance(
       );
       await repositoryAccessWhileClaimed(check, task.id, request, options);
       await claim.release();
-      const after = await askForAccess(check, task.id, check.key);
+      const after = await askForAccess(check, task.id, await bearerOf(check.key));
       record("repository access is refused once the claim is released", after.status === 409, {
         status: after.status,
         reason: after.json.reason ?? null,
