@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { RECONCILE_CRON } from "@access-guild/github/reconcile-schedule";
 import { board } from "@vercel/board";
 import { boardAcceptance, dockerReviewer } from "./board-acceptance.ts";
+import { boardViewCommand, canReadChannel, selectTasks } from "./board-view.ts";
 import { bridgeAcceptance, reconcileOnDemand } from "./bridge-acceptance.ts";
 import {
   checkReviewerVolumeOwnership,
@@ -108,6 +109,11 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  pinned head, cannot write or see --disallowed-repo, and is refused after release.
                  Uses your Vercel login for Board; never prints the webhook or cron secret,
                  the reviewer access key or a granted token.
+  board [tasks|read|tail|whoami] [--channel NAME] [--team SLUG] [--json]
+                 Read-only Board views of the review channel, for debugging, with your Vercel
+                 login: open tasks (default), the latest threads with their labels, live events
+                 until Ctrl-C, or what Board lets you do. Uses the board of the bridge's linked
+                 Vercel project (apps/github) and the channel from .env, else \`review\`.
   bridge-reconcile --url URL --cron-secret-file PATH
                  Runs the deployed bridge's reconciliation now over every enabled repository's
                  open PRs (when enabling or recovering the bridge) and prints each outcome.
@@ -635,6 +641,51 @@ async function main(argv: string[]): Promise<number> {
       ))
         ? 0
         : 1;
+    }
+    case "board": {
+      const channel =
+        values.channel ?? readComposeSettings(ENV_FILE).BOARD_REVIEW_CHANNEL ?? "review";
+      const view = boardViewCommand({
+        ...(argument ? { view: argument } : {}),
+        channel,
+        ...(values.team ? { team: values.team } : {}),
+        json: values.json,
+      });
+      const bridgeDir = resolve(ROOT, "apps/github");
+      if (!values.team && !existsSync(join(bridgeDir, ".vercel/project.json"))) {
+        throw new Error(
+          "No board to use: link apps/github to the bridge's Vercel project (`vercel link`) or pass --team.",
+        );
+      }
+      const boardCli = (args: string[], stdout: "inherit" | "pipe") => {
+        const run = spawnSync(resolve(import.meta.dirname, "../node_modules/.bin/board"), args, {
+          cwd: bridgeDir,
+          encoding: "utf8",
+          stdio: ["inherit", stdout, "inherit"],
+        });
+        if (run.error) throw run.error;
+        return run;
+      };
+      if (view.view !== "whoami") {
+        // Board answers a channel you may not read as empty or missing, not as refused.
+        const whoami = boardCli(
+          ["whoami", "--json", ...(values.team ? ["--scope", values.team] : [])],
+          "pipe",
+        );
+        if (whoami.status !== 0) return whoami.status ?? 1;
+        if (!canReadChannel(whoami.stdout, channel)) {
+          console.error(
+            `Board does not let you read ${channel}. Give yourself read access only:\n` +
+              `  npx @vercel/board@0.54.0 grants create --user <your Vercel email> --can '${channel}=read'`,
+          );
+          return 1;
+        }
+      }
+      const run = boardCli(view.args, view.selectsTasks ? "pipe" : "inherit");
+      if (run.status === 0 && view.selectsTasks) {
+        console.log(selectTasks(run.stdout, channel, values.json));
+      }
+      return run.status ?? 1;
     }
     case "bridge-reconcile": {
       if (!values.url || !values["cron-secret-file"]) {

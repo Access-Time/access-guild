@@ -96,6 +96,17 @@ When the bridge URL or reviewer access key is missing, or the bridge rejects the
 
 Each task gets an execution budget: the review deadline (`REVIEW_DEADLINE_MINUTES` in `.env`, 20 minutes by default) and two transient retries, kept on the task so a restarted reviewer continues it. A task that cannot finish within it is failed with an INCOMPLETE evidence reply listing its attempts and Eve sessions; a question only a person can answer blocks it (`needs_input`). A provider login or configuration failure fails the task at once with its cause and stops the worker from claiming more work until you fix it (the log names the command: `pnpm factory login codex`, `bootstrap` or `bridge-access`) and restart the reviewer (`pnpm factory up`). Reopen a failed task or unblock a held one on Board to review it again with a new budget.
 
+To see the review channel while you debug, use the read-only Board views. They use your Vercel login, the board of the bridge's linked Vercel project (`apps/github`, or `--team`) and `BOARD_REVIEW_CHANNEL` from `.env` (else `review`):
+
+```sh
+pnpm factory board          # open review tasks: state, owner, lease
+pnpm factory board read     # latest threads, with their labels (publication=…)
+pnpm factory board tail     # live events until Ctrl-C: claims, completions
+pnpm factory board whoami   # what Board lets you do, per channel
+```
+
+When `review` is closed to everyone but the bridge, Board refuses you too. Give yourself read access only: `npx @vercel/board@0.54.0 grants create --user <your Vercel email> --can 'review=read'`.
+
 #### Hosted Board acceptance
 
 `pnpm factory board-verify` proves the reviewer's Board lifecycle on the hosted board through the deployed bridge. Its trusted task is the one the bridge admits when you open the acceptance PR, so the task carries the bridge producer actor the reviewer trusts. Your Vercel login only observes, and cancels tasks as a person would.
