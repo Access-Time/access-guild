@@ -12,9 +12,13 @@
 !packages/agent-runtime/src/**
 !packages/repository-snapshot/package.json
 !packages/repository-snapshot/src/**
+!packages/board-worker/package.json
+!packages/board-worker/src/**
 agents/reviewer/src/**/*.test.ts
 agents/reviewer/src/test-support/**
 packages/contracts/src/**/*.test.ts
 packages/agent-runtime/src/**/*.test.ts
 packages/repository-snapshot/src/**/*.test.ts
+packages/board-worker/src/**/*.test.ts
 packages/repository-snapshot/src/test-support/**
+packages/board-worker/src/test-support/**

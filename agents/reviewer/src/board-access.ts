@@ -1,5 +1,6 @@
 import { readCredential } from "@access-guild/agent-runtime/credentials";
-import { type Board, board } from "@vercel/board";
+import { gatewayBoard } from "@access-guild/board-worker/gateway-board";
+import type { Board } from "@vercel/board";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 
 /** Where the Board gateway serves Board's HTTP API on the bridge. */
@@ -85,15 +86,10 @@ export function boardSettings(env: NodeJS.ProcessEnv = process.env): BoardSettin
  * access key. Side effect: sets this process's `BOARD_URL` and `BOARD_TOKEN` and clears
  * `BOARD_PROFILE` (a named exception in CODING_STANDARDS.md › Credentials). The reviewer holds no Board credential; the gateway sets the profile (`reviewer`)
  * and the review-channel narrowing itself. A missing or empty key fails closed, naming the key.
- *
- * `@vercel/board` reaches a board at a URL only through `BOARD_URL` and `BOARD_TOKEN` (its HTTP
- * backend takes no URL or credential of ours), so the key is handed to it there, in this process
- * only: git children never inherit `BOARD_*` (see `git.ts`). A rotated key applies at restart.
+ * `gatewayBoard` hands the key to `@vercel/board` in this process only: git children never
+ * inherit `BOARD_*` (see `git.ts`). A rotated key applies at restart.
  */
 export function reviewerBoard(settings: Pick<BoardSettings, "gatewayUrl" | "keyFile">): Board {
   const key = readCredential(settings.keyFile, "Reviewer access key");
-  process.env.BOARD_URL = settings.gatewayUrl;
-  process.env.BOARD_TOKEN = key;
-  delete process.env.BOARD_PROFILE;
-  return board();
+  return gatewayBoard({ url: settings.gatewayUrl, key });
 }

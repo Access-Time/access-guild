@@ -26,6 +26,9 @@ importers:
       '@access-guild/agent-runtime':
         specifier: workspace:*
         version: link:../../packages/agent-runtime
+      '@access-guild/board-worker':
+        specifier: workspace:*
+        version: link:../../packages/board-worker
       '@access-guild/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -96,6 +99,12 @@ importers:
       ai:
         specifier: 7.0.172
         version: 7.0.172(zod@4.6.7)
+
+  packages/board-worker:
+    dependencies:
+      '@vercel/board':
+        specifier: 0.54.0
+        version: 0.54.0
 
   packages/contracts:
     dependencies:

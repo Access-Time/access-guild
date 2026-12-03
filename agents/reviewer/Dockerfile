@@ -10,15 +10,18 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY agents/reviewer/package.json agents/reviewer/
 # Workspace dependencies: shared exchange contracts (review request and report), the agent
-# runtime (credentials, Eve sessions, model endpoint, session evidence) and the repository
-# snapshot library (pinned commits read from bare caches, requirement sources).
+# runtime (credentials, Eve sessions, model endpoint, session evidence), the repository
+# snapshot library (pinned commits read from bare caches, requirement sources) and the Board
+# task lifecycle (board-worker).
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/agent-runtime/package.json packages/agent-runtime/
 COPY packages/repository-snapshot/package.json packages/repository-snapshot/
+COPY packages/board-worker/package.json packages/board-worker/
 RUN pnpm install --frozen-lockfile --prod --filter "@access-guild/reviewer..."
 COPY packages/contracts/src packages/contracts/src
 COPY packages/agent-runtime/src packages/agent-runtime/src
 COPY packages/repository-snapshot/src packages/repository-snapshot/src
+COPY packages/board-worker/src packages/board-worker/src
 COPY agents/reviewer/agent agents/reviewer/agent
 COPY agents/reviewer/src agents/reviewer/src
 WORKDIR /app/agents/reviewer
