@@ -116,8 +116,6 @@ Once, for the bridge and the sources:
 | A Vercel team on Pro or Enterprise, with Board                                      | It hosts the bridge and Board. The bridge's five-minute cron jobs need Pro   |
 | Owner or admin rights on the GitHub user or organization that owns the repositories | You create the GitHub App there and install it on the repositories to review |
 
-You can do the bridge setup in the Vercel dashboard. The Vercel CLI is optional: the Board debug views and the hosted acceptance runs use your Vercel login. The factory never changes your Vercel project.
-
 ### Set up the bridge and sources (once)
 
 1. [Make the GitHub App](docs/setup.md#step-3-make-the-github-app): the event source. It sends signed pull request events and lets the bridge post results.

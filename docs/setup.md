@@ -39,9 +39,14 @@ flowchart LR
 You need:
 
 - A Vercel team on the **Pro or Enterprise** plan, with Board. The five-minute cron jobs fail to deploy on Hobby.
-- An owner account on GitHub for the repositories to review.
+- Owner or admin rights on the GitHub user or organization that owns the repositories to review.
 - A running OpenAI-compatible model endpoint, and a file with the client key it issued for the reviewer.
-- Docker with Compose v2, Node 24, pnpm 10, the Vercel CLI (`vercel login` done) and `gh`.
+- Docker with Compose v2, Node 24 and pnpm 10.
+
+Optional:
+
+- The Vercel CLI, with `vercel login` done. This guide uses it for the bridge setup, but the Vercel dashboard can do every step. The Board debug views (`pnpm factory board`) and the hosted acceptance runs need your Vercel login. The factory never changes your Vercel project: it only prints the commands for you to run.
+- `gh`, for the acceptance runs that open pull requests.
 
 Check:
 
@@ -49,7 +54,7 @@ Check:
 node -v          # v24.x, but not v24.5
 pnpm -v          # 10.x
 docker compose version
-vercel whoami
+vercel whoami    # only if you use the Vercel CLI
 ```
 
 > [!NOTE]
