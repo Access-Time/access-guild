@@ -185,7 +185,10 @@ export interface FixtureReview {
   attemptId: string;
   report?: unknown;
   error?: unknown;
+  /** The attempt's review sessions (Standards, Spec, synthesis). */
   sessions: string[];
+  /** Its explainer session, apart: the walkthrough's, not the review's. */
+  explainerSessions: string[];
 }
 
 export class Acceptance {
@@ -522,12 +525,22 @@ export class Acceptance {
       `import { acceptanceReview } from "/app/agents/reviewer/src/acceptance-review.ts";
 console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
     );
+    // The explainer's session opens with "Explainer pass": it is counted apart from the review's.
+    const recorded = output.recorded ?? [];
+    const explains = (sessionId: string) =>
+      JSON.stringify(
+        showSessions(this.ctx, sessionId)[0]?.events.find(
+          (event) => event.type === "delivery.consumed",
+        )?.data ?? "",
+      ).includes("Explainer pass");
+    const explainerSessions = recorded.filter(explains);
     const review: FixtureReview = {
       fixture: fixture.name,
       attemptId,
       ...(output.report === undefined ? {} : { report: output.report }),
       ...(output.error === undefined ? {} : { error: output.error }),
-      sessions: output.recorded ?? [],
+      sessions: recorded.filter((sessionId) => !explainerSessions.includes(sessionId)),
+      explainerSessions,
     };
     if (!prepareOnly) this.reviews.push(review);
     return { ...review, ...(output.prepared ? { prepared: output.prepared } : {}) };
@@ -597,6 +610,28 @@ console.log(JSON.stringify(await acceptanceReview(${JSON.stringify(spec)})));`,
         "review turn ran through the model endpoint",
         turn.modelIds.length > 0 && turn.modelIds.every((id) => id === `model-endpoint/${model}`),
         { sessionId: turn.sessionId, modelIds: [...new Set(turn.modelIds)] },
+      );
+    }
+
+    // The explainer: its own session beside the review's, a walkthrough with both required parts.
+    const walkthrough = (first.report as { walkthrough?: { changed?: string; works?: string } })
+      ?.walkthrough;
+    this.record(
+      "explainer pass writes a walkthrough in its own session, apart from the review sessions",
+      first.explainerSessions.length === 1 &&
+        !first.sessions.includes(first.explainerSessions[0] ?? "") &&
+        Boolean(walkthrough?.changed?.trim()) &&
+        Boolean(walkthrough?.works?.trim()),
+      {
+        explainerSessions: first.explainerSessions,
+        changed: walkthrough?.changed?.slice(0, 200) ?? null,
+      },
+    );
+    if (first.explainerSessions[0]) {
+      this.offeredOnlyReviewTools(
+        "explainer session's provider calls offered only the review tools and Eve's structured-result reply",
+        first.explainerSessions[0],
+        true,
       );
     }
 

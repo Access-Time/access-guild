@@ -12,7 +12,7 @@ import {
   publishCompletedReview,
 } from "./publication.ts";
 import { type PublicationRecord, publicationRecords } from "./publication-record.ts";
-import { type GitHubDouble, startGitHubDouble } from "./test-support/github-double.ts";
+import { APP_SLUG, type GitHubDouble, startGitHubDouble } from "./test-support/github-double.ts";
 import {
   addReviewedPullRequest,
   bridgeConfig,
@@ -83,6 +83,29 @@ async function settled(taskId: string, timeoutMs = 5_000): Promise<PublicationRe
 }
 
 const reviewsOnPr = () => github.reviews(WEB.fullName, 12);
+const reactionsOnPr = () => github.reactions(WEB.fullName, 12).map((reaction) => reaction.content);
+
+/** Waits until no reaction call is in flight: reactions follow claims and publications. */
+async function reactionsSettle(timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let seen = -1;
+  while (Date.now() < deadline) {
+    const count = github.calls.filter((call) => call.path.includes("/reactions")).length;
+    if (count === seen) return;
+    seen = count;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+
+/** Waits until the PR's reactions are what the test expects, or the timeout passes. */
+async function reactionsBecome(expected: string[], timeoutMs = 5_000): Promise<string[]> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const now = reactionsOnPr();
+    if (JSON.stringify(now) === JSON.stringify(expected) || Date.now() > deadline) return now;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
 
 describe("publishing an accepted review result to GitHub", () => {
   it("publishes a defect-finding report as one COMMENT review on the reviewed commit and records its publication record on Board", async () => {
@@ -94,10 +117,10 @@ describe("publishing an accepted review result to GitHub", () => {
     const [review] = reviews;
     expect(review?.event).toBe("COMMENT");
     expect(review?.commitId).toBe(HEAD);
-    expect(review?.body).toContain("FAIL");
-    expect(review?.body).toContain(HEAD);
-    expect(review?.body).toContain("Zero refund accepted");
-    expect(review?.body).toContain("4/5");
+    expect(review?.body).toContain("## ❌ Failed: Zero refund accepted");
+    expect(review?.body).toContain("### Confidence 4/5");
+    expect(review?.body).toContain("### Issues");
+    expect(review?.body).toContain("<details><summary>Evidence and limitations</summary>");
     expect(review?.body).toContain("Static inspection only");
     expect(review?.comments).toEqual([
       expect.objectContaining({ path: "src/payments.py", line: 42, side: "RIGHT" }),
@@ -213,7 +236,7 @@ describe("publishing an accepted review result to GitHub", () => {
     expect(review?.comments).toEqual([]);
   }, 20_000);
 
-  it("shortens an oversized summary by its findings and explanation, keeping the assessment, coverage and limitations", async () => {
+  it("shortens an oversized review by its findings, keeping the headline, confidence, spec line and limitations", async () => {
     const taskId = await completedReview({
       report: (id) => {
         const report = failingReport(id);
@@ -239,12 +262,9 @@ describe("publishing an accepted review result to GitHub", () => {
     expect(body.length).toBeLessThanOrEqual(60_000);
     const published = records.find((record) => record.status === "published");
     expect(body).toContain(`<!-- ${published?.marker} -->`);
-    expect(body).toContain("**Assessment: FAIL**");
-    expect(body).toContain("**Confidence 4/5.**");
-    expect(body).toContain("### Standards review\n\nPerformed.");
-    expect(body).toContain(
-      "No accessible specification: this is a general review. It does not claim compliance with any requirements.",
-    );
+    expect(body).toContain("## ❌ Failed: Long finding 0");
+    expect(body).toContain("### Confidence 4/5");
+    expect(body).toContain("_No linked spec: general review._");
     expect(body).toContain("- Static inspection only: no project checks were run.");
     expect(body).toContain("- Generated files were skipped.");
     expect(body).toContain("Long finding 0");
@@ -253,7 +273,7 @@ describe("publishing an accepted review result to GitHub", () => {
     expect(published?.review).toMatchObject({ inlineComments: 0, summaryOnlyFindings: 200 });
   });
 
-  it("publishes a passing general review disclosing that no specification was available", async () => {
+  it("publishes a passing general review as an approval, disclosing that no specification was available", async () => {
     const taskId = await completedReview({
       report: (id) => ({
         ...failingReport(id),
@@ -265,13 +285,13 @@ describe("publishing an accepted review result to GitHub", () => {
     await settled(taskId);
 
     const [review] = reviewsOnPr();
-    expect(review?.event).toBe("COMMENT");
+    expect(review).toMatchObject({ event: "APPROVE", state: "APPROVED", commitId: HEAD });
     expect(review?.comments).toEqual([]);
-    expect(review?.body).toContain("Assessment: PASS");
-    expect(review?.body).toContain(
-      "No accessible specification: this is a general review. It does not claim compliance with any requirements.",
-    );
-    expect(review?.body).toContain("not an approval");
+    expect(review?.body).toContain("## ✅ Approved\n");
+    expect(review?.body).toContain("_No linked spec: general review._");
+    expect(review?.body).not.toContain("### Issues");
+    const [record] = (await settled(taskId)).filter((entry) => entry.status === "published");
+    expect(record?.review?.commitId).toBe(HEAD);
   });
 
   it("publishes an INCOMPLETE report as incomplete, never as a full PASS", async () => {
@@ -290,13 +310,12 @@ describe("publishing an accepted review result to GitHub", () => {
     await settled(taskId);
 
     const body = reviewsOnPr()[0]?.body ?? "";
-    expect(body).toContain("Assessment: INCOMPLETE");
-    expect(body).toContain("not a full review");
+    expect(body).toContain("## ⚠️ Incomplete: `src/payments.py` could not be fully read");
     expect(body).toContain("Not fully inspected: `src/payments.py` (unreadable)");
-    expect(body).not.toContain("Assessment: PASS");
+    expect(body).not.toContain("Approved");
   });
 
-  it("publishes separate Standards and Spec results with each finding's requirement citation", async () => {
+  it("lists Standards and Spec issues together by axis, with the Spec result and each requirement citation", async () => {
     const taskId = await completedReview({
       report: (id) => {
         const report = failingReport(id);
@@ -339,10 +358,10 @@ describe("publishing an accepted review result to GitHub", () => {
 
     const [review] = reviewsOnPr();
     const body = review?.body ?? "";
-    expect(body).toContain("### Standards review");
-    expect(body).toContain("Result: **FAIL**. One money rule is broken.");
-    expect(body).toContain("### Spec review");
-    expect(body).toContain("Result: **FAIL**. The refund window is missing.");
+    expect(body).toContain("## ❌ Failed: 2 blocking issues");
+    expect(body).toContain("**[blocking · standards]** Zero refund accepted");
+    expect(body).toContain("**[blocking · spec]** Refund window not enforced");
+    expect(body).toContain("_Spec review: **FAIL**. The refund window is missing._");
     expect(body).toContain("Requirement source R1");
     const spec = review?.comments.find((comment) => comment.line === 43);
     expect(spec?.body).toContain('Requirement R1: "Refunds are allowed within 30 days."');
@@ -554,19 +573,30 @@ describe("delivery", () => {
     expect(records.at(-1)?.reason).toContain("BOARD_REVIEWER_ACTOR");
   });
 
-  it("mints a publication token that can only write pull request reviews", async () => {
+  it("mints tokens that can only write pull requests, and writes only the review and reactions", async () => {
     const taskId = await completedReview();
     await settled(taskId);
+    await reactionsSettle();
 
     const minted = github.calls.filter((call) => call.path.endsWith("/access_tokens"));
-    expect(minted.map((call) => call.body)).toEqual([
-      { repository_ids: [WEB.id], permissions: { pull_requests: "write" } },
-    ]);
-    const writes = github.calls.filter((call) => call.method !== "GET");
-    expect(writes.map((call) => call.path)).toEqual([
-      "/app/installations/77/access_tokens",
-      "/repos/acme/web/pulls/12/reviews",
-    ]);
+    expect(minted.length).toBeGreaterThan(0);
+    for (const call of minted) {
+      expect(call.body).toEqual({
+        repository_ids: [WEB.id],
+        permissions: { pull_requests: "write" },
+      });
+    }
+    const writes = github.calls.filter(
+      (call) => call.method !== "GET" && !call.path.endsWith("/access_tokens"),
+    );
+    expect(writes.filter((call) => call.path === "/repos/acme/web/pulls/12/reviews")).toHaveLength(
+      1,
+    );
+    for (const call of writes) {
+      expect(call.path).toMatch(
+        /^\/repos\/acme\/web\/(pulls\/12\/reviews|issues\/12\/reactions(\/\d+)?)$/,
+      );
+    }
     const visible = JSON.stringify([reviewsOnPr(), (await bridge.thread(taskId)).replies]);
     for (const token of github.mintedTokens) expect(visible).not.toContain(token);
   });
@@ -656,5 +686,258 @@ describe("delivery", () => {
     expect(first).toBeDefined();
     expect(["already-published", "published"]).toContain(again);
     expect(reviewsOnPr()).toHaveLength(1);
+  });
+});
+
+describe("showing review progress as PR reactions", () => {
+  const openTask = async (producer: Board) =>
+    (
+      await producer.tasks.create(CHANNEL, {
+        text: formatReviewTaskText(reviewRequest()),
+        labels: { kind: "review", repository: WEB.fullName, pr: "12", head: HEAD },
+        noSync: true,
+      })
+    ).task.id;
+
+  it("puts 👀 on the PR when the reviewer claims its review task", async () => {
+    const taskId = await openTask(bridge);
+    await reviewer.tasks.claim(taskId, { lease: 300 });
+
+    expect(await reactionsBecome(["eyes"])).toEqual(["eyes"]);
+    expect(reviewsOnPr()).toEqual([]);
+  });
+
+  it("puts no reaction on the PR of a task another producer made", async () => {
+    const taskId = await openTask(other);
+    await reviewer.tasks.claim(taskId, { lease: 300 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(reactionsOnPr()).toEqual([]);
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "review-reaction", outcome: "ignored", taskId }),
+    );
+  });
+
+  it.each([
+    ["FAIL", "-1"],
+    ["INCOMPLETE", "confused"],
+    ["PASS", "+1"],
+  ] as const)(
+    "replaces 👀 with the %s verdict's reaction once the review is published",
+    async (verdict, reaction) => {
+      const taskId = await completedReview({
+        report: (id) => ({
+          ...failingReport(id),
+          verdict,
+          ...(verdict === "FAIL" ? {} : { findings: [] }),
+          ...(verdict === "INCOMPLETE"
+            ? {
+                inspection: {
+                  files: ["AGENTS.md"],
+                  gaps: [{ path: "src/payments.py", reason: "unreadable" }],
+                },
+              }
+            : {}),
+        }),
+      });
+      await settled(taskId);
+
+      expect(await reactionsBecome([reaction])).toEqual([reaction]);
+    },
+  );
+
+  it("still publishes the review when GitHub refuses the reactions", async () => {
+    github.reactionFault = 403;
+    const taskId = await completedReview();
+    const records = await settled(taskId);
+
+    expect(records.map((record) => record.status)).toContain("published");
+    expect(reviewsOnPr()).toHaveLength(1);
+    expect(reactionsOnPr()).toEqual([]);
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "review-reaction",
+        reaction: "-1",
+        outcome: "failed",
+        taskId,
+      }),
+    );
+  });
+});
+
+describe("the review layout and the walkthrough comment", () => {
+  const walkthrough = {
+    changed: "Adds a refund path to payments.",
+    works:
+      "```mermaid\nflowchart LR\n  Refund --> Provider\n```\nThe refund calls the provider. Ask @octocat <img src=x>.",
+    risks: "Zero refunds are not validated.",
+  };
+  const explained = (overrides: Record<string, unknown> = {}) =>
+    completedReview({
+      report: (id) => ({
+        ...failingReport(id),
+        summary: "A zero refund reaches the payment provider.",
+        walkthrough,
+        externalEvidence: [
+          { kind: "ci", source: "GitHub check runs for the head commit", summary: "2 passed" },
+        ],
+        ...overrides,
+      }),
+    });
+  const commentsOnPr = () => github.issueComments(WEB.fullName, 12);
+
+  it("shows the review's summary under the confidence", async () => {
+    await settled(await explained());
+
+    expect(reviewsOnPr()[0]?.body).toContain(
+      "### Confidence 4/5\n<sub>A zero refund reaches the payment provider.</sub>",
+    );
+  });
+
+  it("names the one note of an approval in its headline", async () => {
+    await settled(
+      await completedReview({
+        report: (id) => ({
+          ...failingReport(id),
+          verdict: "PASS",
+          findings: [
+            { ...failingReport(id).findings[0], severity: "note", title: "Name the limit" },
+          ],
+        }),
+      }),
+    );
+
+    expect(reviewsOnPr()[0]?.body).toContain("## ✅ Approved, with notes: Name the limit");
+  });
+
+  it("posts the explainer's walkthrough as its own comment before the review", async () => {
+    await settled(await explained());
+
+    const comments = commentsOnPr();
+    expect(comments).toHaveLength(1);
+    const [comment] = comments;
+    expect(comment?.login).toBe(`${APP_SLUG}[bot]`);
+    expect(comment?.body).toContain("### 🧭 What this PR does");
+    expect(comment?.body).toContain("#### What changed and why\n\nAdds a refund path to payments.");
+    expect(comment?.body).toContain("```mermaid\nflowchart LR\n  Refund --> Provider\n```");
+    expect(comment?.body).toContain(
+      "#### Evidence\n\n- CI (not run by the agents), GitHub check runs for the head commit: 2 passed",
+    );
+    expect(comment?.body).toContain("#### Risks and follow-up\n\nZero refunds are not validated.");
+    expect(reviewsOnPr()[0]?.body).not.toContain("What changed");
+    const order = github.calls
+      .filter((call) => call.method === "POST" && !call.path.endsWith("/access_tokens"))
+      .map((call) => call.path)
+      .filter((path) => !path.includes("/reactions"));
+    expect(order).toEqual([
+      "/repos/acme/web/issues/12/comments",
+      "/repos/acme/web/pulls/12/reviews",
+    ]);
+  });
+
+  it("neither mentions anyone nor renders HTML the model wrote", async () => {
+    await settled(await explained());
+
+    const body = commentsOnPr()[0]?.body ?? "";
+    expect(body).not.toMatch(/(^|[^\w])@octocat/);
+    expect(body).toContain("@\u200boctocat");
+    expect(body).toContain("&lt;img src=x>");
+  });
+
+  it("keeps one walkthrough comment per PR, updated for each new head", async () => {
+    await settled(await explained());
+    await settled(await explained({ walkthrough: { ...walkthrough, changed: "Second head." } }));
+
+    const comments = commentsOnPr();
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.edits).toBe(1);
+    expect(comments[0]?.body).toContain("Second head.");
+  });
+
+  it("does not take a person's comment quoting the walkthrough marker as the walkthrough", async () => {
+    github.addIssueComment(WEB.fullName, 12, {
+      login: "mallory",
+      body: "<!-- access-guild:pr-walkthrough repository=acme/web pr=12 -->",
+    });
+    await settled(await explained());
+
+    const comments = commentsOnPr();
+    expect(comments).toHaveLength(2);
+    expect(comments[0]?.edits).toBe(0);
+  });
+
+  it("posts no walkthrough comment when the report carries none", async () => {
+    await settled(await completedReview());
+
+    expect(commentsOnPr()).toEqual([]);
+    expect(reviewsOnPr()).toHaveLength(1);
+  });
+
+  it("still publishes the review when GitHub refuses the walkthrough comment", async () => {
+    github.issueCommentFault = 403;
+    const records = await settled(await explained());
+
+    expect(records.map((record) => record.status)).toContain("published");
+    expect(reviewsOnPr()).toHaveLength(1);
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "review-walkthrough", outcome: "failed" }),
+    );
+  });
+});
+
+describe("one review state on the PR across heads", () => {
+  const passing = (id: string) => ({
+    ...failingReport(id),
+    verdict: "PASS" as const,
+    findings: [],
+  });
+
+  it("replaces an earlier verdict reaction instead of adding a second one", async () => {
+    await settled(await completedReview());
+    expect(await reactionsBecome(["-1"])).toEqual(["-1"]);
+
+    await settled(await completedReview({ report: passing }));
+
+    expect(await reactionsBecome(["+1"])).toEqual(["+1"]);
+  });
+
+  it("dismisses the App's earlier approval when it publishes a newer review", async () => {
+    await settled(await completedReview({ report: passing }));
+    expect(reviewsOnPr().map((review) => review.state)).toEqual(["APPROVED"]);
+
+    await settled(await completedReview());
+
+    const [earlier, later] = reviewsOnPr();
+    expect(earlier?.state).toBe("DISMISSED");
+    expect(earlier?.dismissal).toContain(`Superseded by the review of \`${HEAD.slice(0, 7)}\``);
+    expect(later?.state).toBe("COMMENTED");
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "review-approval-dismissal", outcome: "dismissed" }),
+    );
+  });
+
+  it("leaves a person's approval alone", async () => {
+    github.addReview(WEB.fullName, 12, {
+      user: { login: "alice", type: "User" },
+      body: "LGTM",
+      event: "APPROVE",
+      state: "APPROVED",
+      commitId: HEAD,
+      comments: [],
+    });
+    await settled(await completedReview());
+
+    expect(reviewsOnPr()[0]?.state).toBe("APPROVED");
+  });
+
+  it("still records the publication when GitHub refuses the dismissal", async () => {
+    await settled(await completedReview({ report: passing }));
+    github.dismissalFault = 403;
+    const records = await settled(await completedReview());
+
+    expect(records.map((record) => record.status)).toContain("published");
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "review-approval-dismissal", outcome: "failed" }),
+    );
   });
 });

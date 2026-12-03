@@ -190,14 +190,14 @@ describe("loading Compose settings", () => {
       loadComposeSettings(envFile, {
         REVIEWER_UID: "0",
         DIAGNOSTIC_RETENTION_DAYS: "1",
-        REVIEWER_MODEL: "gpt-6.1-sol",
+        REVIEWER_MODEL: "gpt-6.2-sol",
       });
     expect(load).toThrow(/REVIEWER_UID=0 \(\.env: 1000\)/);
     expect(load).toThrow(/DIAGNOSTIC_RETENTION_DAYS=1 \(\.env: 30\)/);
     expect(load).toThrow(/unset/);
     expect(load).not.toThrow(/REVIEWER_MODEL/);
     // Exported values that agree with .env change nothing and are accepted.
-    expect(loadComposeSettings(envFile, { REVIEWER_MODEL: "gpt-6.1-sol" }).REVIEWER_UID).toBe(
+    expect(loadComposeSettings(envFile, { REVIEWER_MODEL: "gpt-6.2-sol" }).REVIEWER_UID).toBe(
       "1000",
     );
   });

@@ -180,8 +180,8 @@ describe("review journey rehearsal (built bridge, real reviewer worker, local Bo
     );
     expect(records.at(-1)).toMatchObject({ status: "published" });
     const [review] = rehearsal.github.reviews("acme/web", fixture.number);
-    expect(review?.body).toContain("Assessment: INCOMPLETE");
-    expect(review?.body).not.toContain("Assessment: PASS");
+    expect(review?.body).toContain("## ⚠️ Incomplete");
+    expect(review?.body).not.toContain("Approved");
   }, 30_000);
 
   it("refuses a tampered delivery: no task, nothing for the reviewer to claim", async () => {

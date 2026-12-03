@@ -20,6 +20,25 @@ export interface PullRequestFile {
 }
 
 /** A submitted PR review as GitHub reports it. */
+/** A PR comment (an issue comment) as GitHub identifies it. */
+export interface IssueComment {
+  id: number;
+  url: string;
+}
+
+const issueCommentResponse = z.object({
+  id: z.number().int().positive(),
+  html_url: z.string(),
+  body: z.string().nullable().optional(),
+  user: z.object({ login: z.string(), type: z.string() }).nullable().optional(),
+});
+
+/** The review kinds the bridge submits: an approval for a PASS, a comment otherwise. */
+export type ReviewEvent = "APPROVE" | "COMMENT";
+
+/** The PR reactions the bridge uses: 👀 while reviewing, then the verdict's. */
+export type ReactionContent = "eyes" | "+1" | "-1" | "confused";
+
 export interface PullRequestReview {
   id: number;
   url: string;
@@ -472,14 +491,19 @@ export class GitHubApp {
   }
 
   /**
-   * Submits a COMMENT review on one commit of the PR: never an approval or a change request.
+   * Submits a review on one commit of the PR: an approval or a comment, never a change request.
    * A 422 (such as a comment off the diff) throws `GitHubReviewRefused`: nothing was made.
    */
-  async createCommentReview(
+  async createReview(
     token: string,
     repositoryFullName: string,
     number: number,
-    review: { commitId: string; body: string; comments: readonly ReviewComment[] },
+    review: {
+      event: ReviewEvent;
+      commitId: string;
+      body: string;
+      comments: readonly ReviewComment[];
+    },
   ): Promise<PullRequestReview> {
     return toReview(
       await this.#request(
@@ -490,7 +514,7 @@ export class GitHubApp {
           method: "POST",
           body: {
             commit_id: review.commitId,
-            event: "COMMENT",
+            event: review.event,
             body: review.body,
             comments: review.comments.map((comment) => ({
               path: comment.path,
@@ -506,5 +530,125 @@ export class GitHubApp {
         },
       ),
     );
+  }
+
+  /** Dismisses one approval on a PR, with the reason people see on it. */
+  async dismissReview(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    id: number,
+    message: string,
+  ): Promise<void> {
+    await this.#request(
+      z.unknown(),
+      `/repos/${repositoryFullName}/pulls/${number}/reviews/${id}/dismissals`,
+      token,
+      { method: "PUT", body: { message, event: "DISMISS" } },
+    );
+  }
+
+  /** The App's own reactions of one kind on a PR (as an issue), at most the first 100. */
+  async ownPullRequestReactions(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    content: ReactionContent,
+    login: string,
+  ): Promise<number[]> {
+    const listed = await this.#request(
+      z.array(z.object({ id: z.number().int().positive(), user: reviewResponse.shape.user })),
+      `/repos/${repositoryFullName}/issues/${number}/reactions?content=${encodeURIComponent(content)}&per_page=100`,
+      token,
+    );
+    return listed.filter((reaction) => reaction.user?.login === login).map(({ id }) => id);
+  }
+
+  /** Adds a reaction to a PR (as an issue). GitHub answers 200 when the App already added it. */
+  async addPullRequestReaction(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    content: ReactionContent,
+  ): Promise<void> {
+    await this.#request(
+      z.unknown(),
+      `/repos/${repositoryFullName}/issues/${number}/reactions`,
+      token,
+      {
+        method: "POST",
+        body: { content },
+      },
+    );
+  }
+
+  /** Removes one reaction from a PR (as an issue). */
+  async deletePullRequestReaction(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    id: number,
+  ): Promise<void> {
+    await this.#request(
+      z.unknown(),
+      `/repos/${repositoryFullName}/issues/${number}/reactions/${id}`,
+      token,
+      { method: "DELETE" },
+    );
+  }
+
+  /** The App's own comment on a PR (as an issue) whose body contains `marker`, if it has one. */
+  async findOwnIssueComment(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    login: string,
+    marker: string,
+  ): Promise<IssueComment | undefined> {
+    for (let n = 1; n <= MAX_REVIEW_PAGES; n++) {
+      const listed = await this.#request(
+        z.array(issueCommentResponse),
+        `/repos/${repositoryFullName}/issues/${number}/comments?per_page=${PER_PAGE}&page=${n}`,
+        token,
+      );
+      const own = listed.find(
+        (comment) => comment.user?.login === login && (comment.body ?? "").includes(marker),
+      );
+      if (own) return { id: own.id, url: own.html_url };
+      if (listed.length < PER_PAGE) return undefined;
+    }
+    return undefined;
+  }
+
+  /** Posts a comment on a PR (as an issue). */
+  async createIssueComment(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    body: string,
+  ): Promise<IssueComment> {
+    const made = await this.#request(
+      issueCommentResponse,
+      `/repos/${repositoryFullName}/issues/${number}/comments`,
+      token,
+      { method: "POST", body: { body } },
+    );
+    return { id: made.id, url: made.html_url };
+  }
+
+  /** Replaces the body of one comment the App made. */
+  async updateIssueComment(
+    token: string,
+    repositoryFullName: string,
+    id: number,
+    body: string,
+  ): Promise<IssueComment> {
+    const updated = await this.#request(
+      issueCommentResponse,
+      `/repos/${repositoryFullName}/issues/comments/${id}`,
+      token,
+      { method: "PATCH", body: { body } },
+    );
+    return { id: updated.id, url: updated.html_url };
   }
 }

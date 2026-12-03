@@ -13,7 +13,7 @@ const PUBLISHER_PROFILE = "github-publisher";
 /**
  * The complete deployed review journey, run by the operator: a controlled repository's seeded PRs
  * go from GitHub's signed delivery through the deployed bridge to the hosted Board, are reviewed
- * by the Docker reviewer with real analysis, and come back as GitHub COMMENT reviews with Board
+ * by the Docker reviewer with real analysis, and come back as GitHub reviews (APPROVE for a PASS, COMMENT otherwise) with Board
  * publication records. It composes `bridge-verify` and `publication-verify` and adds what only the whole
  * journey shows: per-PR review content, the trace from task to external review, and the
  * prerequisites still unmet, which it lists as blockers instead of passing them.

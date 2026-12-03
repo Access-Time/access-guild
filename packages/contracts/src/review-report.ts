@@ -197,6 +197,30 @@ export const externalEvidence = z
   .object({ kind: z.literal("ci"), source: text(500), summary: text() })
   .strict();
 
+/** Markdown whose ``` code fences all close, so it cannot swallow what follows it on GitHub. */
+const markdown = (max: number) =>
+  text(max).refine((value) => (value.match(/^\s*```/gm)?.length ?? 0) % 2 === 0, {
+    message: "every code fence must be closed",
+  });
+
+/**
+ * The explainer's walkthrough of the change for people: written by its own pass, which sees the
+ * diff but not the review's findings, and published as its own PR comment. Markdown; `works` may
+ * hold Mermaid diagrams. It describes the reviewer's reading of the diff: nothing was run.
+ */
+export const reviewWalkthrough = z
+  .object({
+    /** The previous behavior or structure, the resulting one, and the problem solved. */
+    changed: markdown(MAX_TEXT),
+    /** The important path step by step, with the smallest visual that explains it. */
+    works: markdown(8000),
+    /** Concrete compatibility, rollback or remaining-work concerns, when there are any. */
+    risks: markdown(MAX_TEXT).optional(),
+  })
+  .strict();
+
+export type ReviewWalkthrough = z.infer<typeof reviewWalkthrough>;
+
 export const reviewReport = z
   .object({
     schema: z.literal(REVIEW_REPORT_SCHEMA),
@@ -223,6 +247,10 @@ export const reviewReport = z
     confidence: z.object({ score: z.number().int().min(1).max(5), rationale: text() }).strict(),
     /** What changed, how and why, distinguishing stated intent from reviewer inference. */
     explanation: text(),
+    /** The review's result in one to three sentences, for people: what it found, not what it did. */
+    summary: text(600).optional(),
+    /** The explainer's walkthrough; absent when the explainer pass did not finish. */
+    walkthrough: reviewWalkthrough.optional(),
     coverage: z
       .object({
         standards: z.enum(["performed", "not-performed"]),

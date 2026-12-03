@@ -151,7 +151,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
                  Hosted acceptance of review publication with your Vercel login, the deployed
                  bridge and the running reviewer: the publication watcher registered through the
                  bridge's Board route, the PR's current-head task completed by the reviewer and
-                 published as one COMMENT review on the reviewed commit (marker, verdict,
+                 published as one review (APPROVE for a PASS, else COMMENT) on the reviewed commit (marker, verdict,
                  confidence, spec coverage, inline comments only on the report's locations), a
                  published publication record on the still-completed task, and a forged
                  completion (made as you) and a forged wake-up publishing nothing. --github-token-file is a read-only
@@ -170,7 +170,7 @@ const USAGE = `Usage: pnpm factory <command> [options]
                 [--github-token-file PATH] [--evidence DIR]
                  The complete deployed review journey on a controlled repository's seeded PRs,
                  composing bridge-verify (with the reviewer stopped) and publication-verify (after
-                 starting it): signed intake, real Eve review, accepted completion, COMMENT review
+                 starting it): signed intake, real Eve review, accepted completion, GitHub review
                  and Board publication record. It then checks each review's content (general
                  review without a spec, blocking Standards and Spec findings, INCOMPLETE never
                  PASS), the trace from task to GitHub review, and lists unmet prerequisites

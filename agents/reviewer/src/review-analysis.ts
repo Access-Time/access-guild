@@ -5,6 +5,7 @@ import {
   type ReviewContradiction,
   type ReviewFinding,
   type ReviewInspection,
+  type ReviewWalkthrough,
   reviewReport,
 } from "@access-guild/contracts/review-report";
 import { z } from "zod";
@@ -16,6 +17,14 @@ import {
   EveSessionUnavailable,
   type EveTurn,
 } from "./eve-session.ts";
+import {
+  EXPLAINER_OUTPUT_SCHEMA,
+  explainerBrief,
+  explainerCorrection,
+  explainerIssues,
+  explainerModelReport,
+  walkthroughOf,
+} from "./explainer.ts";
 import { type PublicPageFetch, publicPageFetcher } from "./public-page.ts";
 import { RepositoryAccessUnconfigured } from "./repository-access.ts";
 import {
@@ -76,6 +85,7 @@ const modelReport = z.object({
     rationale: z.string().min(1).max(4000),
   }),
   explanation: z.string().min(1).max(4000),
+  summary: z.string().min(1).max(600).optional(),
   findings: z
     .array(
       z.object({
@@ -124,9 +134,11 @@ export interface ReviewAnalysisOptions {
   sourceFor(input: ReviewAnalysisInput): RepositorySource;
   /** The bounded public page fetch for linked requirement pages. */
   fetchPage?: PublicPageFetch;
+  /** Runs the explainer pass beside the review passes (default). Off, reports carry no walkthrough. */
+  explain?: boolean;
 }
 
-type Pass = "standards" | "spec" | "synthesis";
+type Pass = "standards" | "spec" | "synthesis" | "explainer";
 
 /** Eve's failure code for a turn that ended without the structured result it was asked for. */
 const SCHEMA_NOT_FULFILLED = "OUTPUT_SCHEMA_NOT_FULFILLED";
@@ -142,7 +154,9 @@ const passRecord = (root: string) =>
  * pass against the project's rules and engineering correctness and, when some source could be
  * read, a Spec pass against those requirements within the PR's scope. When the Spec pass applied a
  * source, a synthesis session explains the whole change, merges equivalent findings and records
- * contradictions. Code decides the rest: what the sessions' own tool results show was read, that
+ * contradictions. An explainer session, which never sees the findings, writes a walkthrough of the
+ * change for people beside them; when it cannot finish, the report carries none and the review
+ * goes on. Code decides the rest: what the sessions' own tool results show was read, that
  * findings point at read files and existing lines and quote their requirement, every governing
  * rule edit and retrieved source is assessed, PASS falls to INCOMPLETE while required code, rules
  * or applied requirements went unread, a blocking finding is never dropped, and every unreadable,
@@ -340,6 +354,22 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
             },
             specCorrection,
           );
+    // The explainer never fails the attempt: without its walkthrough the review is still whole.
+    const explainerPass =
+      options.explain === false
+        ? Promise.resolve(null)
+        : runPass(
+            "explainer",
+            () => explainerBrief(request, snapshot, attemptId, changed),
+            EXPLAINER_OUTPUT_SCHEMA,
+            async (latest) => {
+              const parsed = structured(explainerModelReport, latest);
+              if (!parsed.success) return { issues: [parsed.issue], value: null };
+              const issues = explainerIssues(parsed.data);
+              return { issues, value: issues.length === 0 ? parsed.data : null };
+            },
+            explainerCorrection,
+          ).catch(() => null);
     let standards: Awaited<typeof standardsPass>;
     let spec: Awaited<NonNullable<typeof specPass>> | null;
     try {
@@ -350,7 +380,7 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       if (!signal.aborted) {
         for (const sessionId of running) sessions.cancel(sessionId).catch(() => {});
       }
-      await Promise.allSettled([standardsPass, specPass]);
+      await Promise.allSettled([standardsPass, specPass, explainerPass]);
       throw error;
     }
 
@@ -361,6 +391,7 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
     let findings = [...standardsFindings, ...specOnAxis];
     let contradictions: ReviewContradiction[] = [];
     let explanation = standards.value.model.explanation;
+    let summary = standards.value.model.summary;
     let confidence = standards.value.model.confidence;
     const modelLimitations = [
       ...standards.value.model.limitations,
@@ -403,11 +434,15 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       findings = applied.findings;
       contradictions = applied.contradictions;
       explanation = done.value.explanation;
+      summary = done.value.summary ?? summary;
       confidence = done.value.confidence;
       modelLimitations.push(...done.value.limitations);
       sessionIds.push(done.sessionId);
       synthesisCalls = done.calls;
     }
+    const explained = await explainerPass;
+    // Its session is the attempt's whether or not it finished, so the report can trace it.
+    if (recorded.explainer) sessionIds.push(recorded.explainer);
     await recording;
 
     const result = assemble({
@@ -420,6 +455,8 @@ export function reviewAnalysis(options: ReviewAnalysisOptions): ReviewAnalysis {
       findings,
       contradictions,
       explanation,
+      ...(summary ? { summary } : {}),
+      ...(explained ? { walkthrough: walkthroughOf(explained.value) } : {}),
       confidence,
       modelLimitations,
       sessionIds,
@@ -702,6 +739,8 @@ interface AssembleInput {
   findings: ReviewFinding[];
   contradictions: ReviewContradiction[];
   explanation: string;
+  summary?: string;
+  walkthrough?: ReviewWalkthrough;
   confidence: ModelReport["confidence"];
   modelLimitations: string[];
   sessionIds: string[];
@@ -784,6 +823,8 @@ function assemble(input: AssembleInput): ReviewAnalysisResult {
     verdict,
     confidence: input.confidence,
     explanation: input.explanation,
+    ...(input.summary ? { summary: input.summary } : {}),
+    ...(input.walkthrough ? { walkthrough: input.walkthrough } : {}),
     coverage: { standards: "performed", spec: appliedSpec ? "performed" : "unavailable" },
     findings,
     limitations: limitations.slice(0, 50).map((text) => text.slice(0, 1000)),

@@ -16,6 +16,7 @@ import {
   GitHubReviewRefused,
   GitHubUnavailable,
   type PullRequestReview,
+  type ReviewEvent,
 } from "./github-app.ts";
 import {
   type DeliveryTrigger,
@@ -26,7 +27,14 @@ import {
   publicationRecordOf,
 } from "./publication-record.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
-import { renderReview } from "./review-body.ts";
+import { renderReview, renderWalkthrough, walkthroughMarker } from "./review-body.ts";
+import {
+  changePullRequestReactions,
+  isBridgeReviewTask,
+  REVIEW_REACTIONS,
+  reactToClaim,
+  verdictReaction,
+} from "./review-reactions.ts";
 
 /**
  * The publisher's watcher id, which is also the Board profile it writes publication records as
@@ -120,14 +128,18 @@ export function publicationMarker(taskId: string, attemptId: string, reportSha25
 /**
  * The hosted Board watcher that publishes accepted review results. Board wakes the bridge
  * deployment when an event in the review channel matches, and the board pulls what matched with
- * the deployment's own credentials, so nothing in the wake-up itself is trusted. Only a
- * `task.completed` event starts a publication; every other event, the publisher's own records
- * included, is ignored.
+ * the deployment's own credentials, so nothing in the wake-up itself is trusted. A
+ * `task.completed` event starts a publication; a `task.claimed` event puts 👀 on the task's PR.
+ * Every other event, the publisher's own records included, is ignored.
  */
 export function publicationWatcher(options: PublicationOptions): Watcher {
   return {
     tail: `${options.channel} --label kind=review`,
     run: async ({ event, board }) => {
+      if (event.type === "task.claimed") {
+        await reactToClaim(String((event.payload as { id: string }).id), { ...options, board });
+        return;
+      }
       if (event.type !== "task.completed") return;
       const payload = event.payload as {
         id: string;
@@ -149,7 +161,8 @@ export function publicationWatcher(options: PublicationOptions): Watcher {
 }
 
 /**
- * Publishes one completed review task's accepted report to GitHub as a COMMENT review and records
+ * Publishes one completed review task's accepted report to GitHub as a review (APPROVE for a
+ * PASS, COMMENT otherwise), replaces the PR's 👀 with the verdict's reaction, and records
  * the outcome on the task, separate from its completion. The task must be a review task the
  * bridge producer made in the review channel, completed by the authorized reviewer with a result
  * naming a report that reviewer stored, bound to exactly this task and snapshot; the PR's head
@@ -181,14 +194,7 @@ export async function publishCompletedReview(
     context.producerActor(),
     board.thread(taskId, { limit: 1 }),
   ]);
-  if (
-    !root.task ||
-    root.re !== null ||
-    root.channel !== context.channel ||
-    root.labels.kind !== "review" ||
-    root.from !== null ||
-    root.task.by !== producer
-  ) {
+  if (!root.task || !isBridgeReviewTask(root, context.channel, producer)) {
     return note("ignored", { reason: "not a review task this bridge admitted" });
   }
   if (
@@ -315,9 +321,29 @@ export async function publishCompletedReview(
       deadline,
       context,
     );
+    // 👀 and any earlier verdict give way to this verdict's reaction; a failure leaves the
+    // published review as it is.
+    const reaction = verdictReaction(accepted.report.verdict);
+    try {
+      await changePullRequestReactions(
+        accepted.request,
+        { remove: REVIEW_REACTIONS, add: reaction },
+        config,
+        context,
+      );
+      log({ event: "review-reaction", reaction, outcome: "reacted", taskId });
+    } catch (error) {
+      log({
+        event: "review-reaction",
+        reaction,
+        outcome: "failed",
+        taskId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
     await record(
       "published",
-      `Published to GitHub as a COMMENT review on ${known.reviewedHead}: ${published.review.url}${published.recovered ? " (an earlier attempt's review, found by its marker)" : ""}`,
+      `Published to GitHub as ${published.review.state === "APPROVED" ? "an APPROVE" : "a COMMENT"} review on ${known.reviewedHead}: ${published.review.url}${published.recovered ? " (an earlier attempt's review, found by its marker)" : ""}`,
       {
         review: {
           id: published.review.id,
@@ -522,8 +548,8 @@ async function acceptedReport(
 /**
  * Finds a review this publication already made by its marker, which an earlier attempt may have
  * written before it could record it, whatever the PR's head is now. Otherwise checks the task
- * was not superseded and the PR is still open at the reviewed head, and submits one COMMENT
- * review. Answers the review as GitHub confirms it on a read of its own: a write's answer alone
+ * was not superseded and the PR is still open at the reviewed head, and submits one review:
+ * an approval for a PASS, a comment otherwise. Answers the review as GitHub confirms it on a read of its own: a write's answer alone
  * is no proof the review exists.
  */
 async function deliver(
@@ -538,6 +564,8 @@ async function deliver(
   const repository = request.repository.fullName;
   const number = request.pullRequest.number;
   const head = report.binding.pullRequest.headSha;
+  const event: ReviewEvent = report.verdict === "PASS" ? "APPROVE" : "COMMENT";
+  const expectedState = event === "APPROVE" ? "APPROVED" : "COMMENTED";
   const github = new GitHubApp({
     apiUrl: config.githubApiUrl,
     appId: config.appId,
@@ -565,6 +593,67 @@ async function deliver(
       );
     const existing = await ours();
     const { files, truncated } = await github.pullRequestFiles(token, repository, number);
+    // The PR's one walkthrough comment goes before the review, updated for each new head. It is a
+    // courtesy like the reactions: a failure is logged and the review still goes out.
+    const explain = async () => {
+      if (!report.walkthrough) return;
+      const log = context.log ?? ((entry) => console.info(JSON.stringify(entry)));
+      const marker = walkthroughMarker(repository, number);
+      const body = renderWalkthrough(report.walkthrough, report, marker);
+      try {
+        const found = await github.findOwnIssueComment(token, repository, number, bot, marker);
+        const comment = found
+          ? await github.updateIssueComment(token, repository, found.id, body)
+          : await github.createIssueComment(token, repository, number, body);
+        log({
+          event: "review-walkthrough",
+          outcome: found ? "updated" : "posted",
+          taskId: report.binding.taskId,
+          url: comment.url,
+        });
+      } catch (error) {
+        log({
+          event: "review-walkthrough",
+          outcome: "failed",
+          taskId: report.binding.taskId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    // A submitted review cannot change, so the App's earlier approvals are dismissed once a newer
+    // review is out: the PR then shows only the latest verdict as an approval. Best effort, like
+    // the reactions; a person's approval is never touched.
+    const dismissEarlier = async (latest: PullRequestReview) => {
+      const log = context.log ?? ((entry) => console.info(JSON.stringify(entry)));
+      try {
+        const earlier = (await github.pullRequestReviews(token, repository, number)).filter(
+          (review) =>
+            review.author?.login === bot && review.state === "APPROVED" && review.id !== latest.id,
+        );
+        for (const review of earlier) {
+          await github.dismissReview(
+            token,
+            repository,
+            number,
+            review.id,
+            `Superseded by the review of \`${head.slice(0, 7)}\`: ${latest.url}`,
+          );
+          log({
+            event: "review-approval-dismissal",
+            outcome: "dismissed",
+            taskId: report.binding.taskId,
+            reviewId: review.id,
+          });
+        }
+      } catch (error) {
+        log({
+          event: "review-approval-dismissal",
+          outcome: "failed",
+          taskId: report.binding.taskId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
     const render = (inline: boolean) =>
       renderReview(report, {
         marker,
@@ -574,6 +663,8 @@ async function deliver(
         inline,
       });
     if (existing) {
+      await explain();
+      await dismissEarlier(existing);
       const rendered = render(true);
       return {
         review: existing,
@@ -594,6 +685,7 @@ async function deliver(
     if (pr.head.sha !== head) {
       throw withheld("stale", `the PR head moved to ${pr.head.sha}; the review covers ${head}`);
     }
+    await explain();
     let rendered = render(true);
     let review: PullRequestReview;
     try {
@@ -616,12 +708,13 @@ async function deliver(
       );
     }
     const confirmed = await github.pullRequestReview(token, repository, number, review.id);
-    if (confirmed.state !== "COMMENTED" || confirmed.commitId !== head) {
+    if (confirmed.state !== expectedState || confirmed.commitId !== head) {
       throw failed(
         "github",
         `GitHub reports review ${review.id} as ${confirmed.state} on ${confirmed.commitId}`,
       );
     }
+    await dismissEarlier(confirmed);
     return {
       review: confirmed,
       inline: rendered.comments.length,
@@ -638,7 +731,8 @@ async function deliver(
       body: ReturnType<typeof render>,
     ): Promise<PullRequestReview> {
       try {
-        return await app.createCommentReview(key, name, pull, {
+        return await app.createReview(key, name, pull, {
+          event,
           commitId,
           body: body.body,
           comments: body.comments,

@@ -186,6 +186,8 @@ async function analyze(
     sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile }),
     workspace: repositoryWorkspace(root),
     sourceFor: () => sourceWith(fixture, options.github ?? githubDouble()),
+    // The explainer pass has its own tests (review-analysis.test.ts); these count review sessions.
+    explain: false,
     fetchPage: async (url) => {
       fetched.push(url);
       const page = options.pages?.[url];

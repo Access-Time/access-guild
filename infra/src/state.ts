@@ -303,7 +303,7 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   const previous = readComposeSettings(envFile);
   const settings: ComposeSettings = {
     FACTORY_STATE_DIR: stateDir,
-    REVIEWER_MODEL: options.reviewerModel ?? previous.REVIEWER_MODEL ?? "gpt-6.1-sol",
+    REVIEWER_MODEL: options.reviewerModel ?? previous.REVIEWER_MODEL ?? "gpt-6.2-sol",
     REVIEWER_PORT: options.reviewerPort ?? previous.REVIEWER_PORT ?? "3002",
     DIAGNOSTIC_RETENTION_DAYS:
       options.retentionDays ?? previous.DIAGNOSTIC_RETENTION_DAYS ?? DEFAULT_RETENTION_DAYS,

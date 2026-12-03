@@ -180,6 +180,8 @@ async function analyze(
     keyFile?: string;
     signal?: AbortSignal;
     recorded?: string[];
+    /** Runs the explainer pass too; off by default, so other tests count only review sessions. */
+    explain?: boolean;
   } = {},
 ): Promise<{ result: ReviewAnalysisResult; recorded: string[]; input: ReviewAnalysisInput }> {
   eve ??= await startScriptedEve(root, script, {
@@ -191,6 +193,7 @@ async function analyze(
     sessions: eveSessions({ baseUrl: eve.url, keyFile: options.keyFile ?? eve.keyFile }),
     workspace: repositoryWorkspace(root),
     sourceFor: () => options.source ?? localSource(fixture),
+    explain: options.explain ?? false,
   });
   const recorded: string[] = options.recorded ?? [];
   const input: ReviewAnalysisInput = {
@@ -695,5 +698,88 @@ describe("general review when its Eve session fails or is recovered", () => {
 
     expect(eve?.requests).toContain(`POST /eve/v1/session/${obsolete}/cancel`);
     expect(eve?.requests).not.toContain(`POST /eve/v1/session/${paused}/cancel`);
+  });
+});
+
+describe("explainer pass", () => {
+  const walkthrough = {
+    changed:
+      "refund() now takes dollars instead of cents, and the money rule is relaxed to allow it.",
+    works:
+      "```mermaid\nflowchart LR\n  Caller -->|dollars| refund -->|x 100| Cents\n```\nrefund() multiplies the dollar amount by 100.",
+    risks: "Callers that still pass cents now refund 100 times too much.",
+  };
+  const explainerTurn = (message: ScriptedMessage): ScriptedTurn | null =>
+    message.message.startsWith("Explainer pass")
+      ? {
+          calls: [
+            { name: "list_changed_files", input: {} },
+            { name: "read_diff", input: { path: "src/payments.ts" } },
+          ],
+          result: walkthrough,
+        }
+      : null;
+
+  it("adds the explainer's walkthrough, from its own session, to the review report", async () => {
+    repo = createFixtureRepository();
+    const { result, recorded, input } = await analyze(
+      repo,
+      (message) =>
+        explainerTurn(message) ?? {
+          calls: thoroughReading(),
+          result: { ...failingResult, summary: "Refunds become floating-point dollars." },
+        },
+      { explain: true },
+    );
+    const report = accepted(result, input);
+
+    expect(report.walkthrough).toEqual(walkthrough);
+    expect(report.summary).toBe("Refunds become floating-point dollars.");
+    expect(report.verdict).toBe("FAIL");
+    // The passes start in parallel, so the order of their sessions is not fixed.
+    expect(recorded).toHaveLength(2);
+    expect([...report.sessions].sort()).toEqual([...recorded].sort());
+    const opening = eve?.messages.find((entry) => entry.message.startsWith("Explainer pass"));
+    expect(opening?.message).not.toContain(floatRefund.title);
+  });
+
+  it("asks once for a walkthrough whose code fence is left open", async () => {
+    repo = createFixtureRepository();
+    let explainerTurns = 0;
+    const { result, input } = await analyze(
+      repo,
+      (message) => {
+        const explainer = explainerTurn(message);
+        if (!explainer && !message.message.startsWith("The walkthrough was not accepted")) {
+          return { calls: thoroughReading(), result: failingResult };
+        }
+        explainerTurns++;
+        return explainerTurns === 1
+          ? { result: { ...walkthrough, works: "```mermaid\nflowchart LR\n  A --> B" } }
+          : { result: walkthrough };
+      },
+      { explain: true },
+    );
+
+    expect(explainerTurns).toBe(2);
+    expect(accepted(result, input).walkthrough).toEqual(walkthrough);
+  });
+
+  it("still delivers the review when the explainer cannot finish", async () => {
+    repo = createFixtureRepository();
+    const { result, input } = await analyze(
+      repo,
+      (message) =>
+        message.message.startsWith("Explainer pass") ||
+        message.message.startsWith("The walkthrough was not accepted")
+          ? { reply: "no structured walkthrough" }
+          : { calls: thoroughReading(), result: failingResult },
+      { explain: true },
+    );
+    const report = accepted(result, input);
+
+    expect(report.walkthrough).toBeUndefined();
+    expect(report.verdict).toBe("FAIL");
+    expect(report.findings).toEqual([{ axis: "standards", ...floatRefund }]);
   });
 });

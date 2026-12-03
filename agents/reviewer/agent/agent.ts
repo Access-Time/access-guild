@@ -6,7 +6,7 @@ export default defineAgent({
   model: createEndpointModel({
     // Read when the reviewer starts; `pnpm factory up` refuses to start without it.
     baseURL: process.env.MODEL_ENDPOINT_URL ?? "",
-    modelId: process.env.REVIEWER_MODEL ?? "gpt-6.1-sol",
+    modelId: process.env.REVIEWER_MODEL ?? "gpt-6.2-sol",
     keyFile: process.env.MODEL_KEY_FILE ?? DEFAULT_SECRET_FILES.modelKey,
   }),
   // Conservative budget; the endpoint model is outside the AI Gateway catalog.

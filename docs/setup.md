@@ -23,7 +23,7 @@ flowchart LR
     R -- reviewer access key --> B
     B -- OIDC --> BD
     GH -- signed webhook --> B
-    B -- COMMENT review --> GH
+    B -- review, reactions --> GH
 ```
 
 | Part           | Where               | Holds                                              |
@@ -110,7 +110,7 @@ Check: from your machine, `curl -s -o /dev/null -w '%{http_code}\n' <base URL>/m
    | Callback URL, Setup URL, OAuth    | empty; "Request user authorization" off                        |
    | Webhook → Active                  | **off for now**. The bridge has no domain until Step 4.        |
    | Webhook secret                    | the contents of `~/.access-guild/github-webhook-secret`        |
-   | Pull requests                     | Read and write (write only for COMMENT reviews)                |
+   | Pull requests                     | Read and write (reviews and PR reactions)                      |
    | Issues                            | Read-only                                                      |
    | Contents                          | Read-only                                                      |
    | Metadata                          | Read-only                                                      |
@@ -291,16 +291,16 @@ Check: the fixture reviews come back with the expected verdicts (FAIL, INCOMPLET
 
 Run these in order. Each one adds to the one before. Keep `--evidence` on each run. `journey-verify` reads that evidence.
 
-| #   | Command                                           | Proves                                                                        | Status  |
-| --- | ------------------------------------------------- | ----------------------------------------------------------------------------- | ------- |
-| 1   | `bridge-verify` (reviewer stopped)                | signed intake, refused unsigned and tampered deliveries, no duplicates        | not run |
-| 2   | `bridge-verify --repository-access`               | the reviewer's key gets a read-only token for the task's repository only      | not run |
-| 3   | `bridge-verify --missed-pr`                       | the cron job admits a PR whose webhook was missed                             | not run |
-| 4   | `publication-verify`                              | a completed review is published once as a COMMENT review; forged ones are not | not run |
-| 5   | `publication-verify --recovery`                   | the cron job publishes a completion whose wake-up was missed                  | not run |
-| 6   | `verify --restart --provider-failure --retention` | history survives restarts; a model failure is visible; retention works        | not run |
-| 7   | `board-verify`                                    | the reviewer's Board lifecycle on the hosted Board                            | not run |
-| 8   | `journey-verify`                                  | the full path, GitHub to Board to reviewer to GitHub                          | not run |
+| #   | Command                                           | Proves                                                                       | Status  |
+| --- | ------------------------------------------------- | ---------------------------------------------------------------------------- | ------- |
+| 1   | `bridge-verify` (reviewer stopped)                | signed intake, refused unsigned and tampered deliveries, no duplicates       | not run |
+| 2   | `bridge-verify --repository-access`               | the reviewer's key gets a read-only token for the task's repository only     | not run |
+| 3   | `bridge-verify --missed-pr`                       | the cron job admits a PR whose webhook was missed                            | not run |
+| 4   | `publication-verify`                              | a completed review is published once (APPROVE for PASS); forged ones are not | not run |
+| 5   | `publication-verify --recovery`                   | the cron job publishes a completion whose wake-up was missed                 | not run |
+| 6   | `verify --restart --provider-failure --retention` | history survives restarts; a model failure is visible; retention works       | not run |
+| 7   | `board-verify`                                    | the reviewer's Board lifecycle on the hosted Board                           | not run |
+| 8   | `journey-verify`                                  | the full path, GitHub to Board to reviewer to GitHub                         | not run |
 
 The full options for each command are in the README: [Hosted acceptance](../README.md#hosted-acceptance), [Hosted publication acceptance](../README.md#hosted-publication-acceptance) and [Deployed review journey](../README.md#deployed-review-journey).
 
@@ -309,7 +309,7 @@ The full options for each command are in the README: [Hosted acceptance](../READ
 1. Open a non-draft PR in an enabled repository.
 2. On Board, see the review task in the `review` channel. The bridge is its owner.
 3. In the reviewer log, see the claim, the review and the completion.
-4. On the PR, see one COMMENT review on the reviewed commit.
+4. On the PR, see 👀 while the reviewer works, then one review on the reviewed commit: an approval for a PASS, a comment otherwise. 👀 changes to 👍 (PASS), 👎 (FAIL) or 😕 (INCOMPLETE).
 5. On the task, see the `publication=published` label.
 
 If a review fails, close and reopen the PR to retry it. Nothing else retries it. A new commit on the PR gets a new review and supersedes the old task.
