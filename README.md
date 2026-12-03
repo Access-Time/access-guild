@@ -2,7 +2,8 @@
 
 A self-hosted AI development factory. Its agents are built on Eve and run in Docker on your own machine.
 
-- **Clean runtime.** Each agent runs in its own container, with no extra privileges and only the secrets it needs. Its work stays inside that container and never touches the rest of your machine. Every task starts in fresh Eve sessions, so no task leaves state behind for the next one.
+- **Clean runtime.** Each agent runs in its own container. Its work stays inside that container and never touches the rest of your machine. Every task starts in fresh Eve sessions, so no task leaves state behind for the next one.
+- **Least privilege.** Each agent gets only the tools, secrets and access its role needs, and nothing more. The model can use only the tools the agent defines, with no shell or general file access unless the role needs it. Access to a repository is granted per task, for that task's repository only, and expires.
 - **One-way flow.** Connections only go out. Agents pull tasks from Board and send their results back. Nothing connects in, so a laptop behind a home router can take task requests from outside without an open port or a tunnel.
 - **Many sources.** Agents see only tasks on Board, not where they came from. GitHub pull requests are the first source. Others can follow without a change to the agents' runtime.
 
