@@ -17,9 +17,12 @@ A self-hosted AI development factory. Its agents are built on Eve and run in Doc
 
 ```mermaid
 flowchart LR
-    GH[GitHub]
+    subgraph Sources["Event sources"]
+        GH[GitHub]
+        MORE[More later<br/>Notion, ...]
+    end
     subgraph Vercel
-        B[GitHub bridge]
+        B[Bridge]
         BD[(Board<br/>tasks)]
     end
     subgraph Host["Your machine (Docker)"]
@@ -27,23 +30,29 @@ flowchart LR
     end
     ME[Model API]
 
-    GH -- signed webhook --> B
+    GH -- signed events --> B
+    MORE -.-> B
     B -- tasks --> BD
-    A -- claim, results --> B
+    A -- claim tasks, send results --> B
     B -- Board gateway --> BD
-    A -- read-only token --> GH
+    B -- results --> GH
+    A -- scoped, short-lived access --> GH
     A -- prompts --> ME
-    B -- publishes results --> GH
 ```
 
-| Part          | Runs on                        | Does                                                                   |
-| ------------- | ------------------------------ | ---------------------------------------------------------------------- |
-| GitHub bridge | Vercel project (`apps/github`) | Turns GitHub events into tasks, gives agents access, publishes results |
-| Board         | Vercel team                    | Holds tasks, claims, results and publication records                   |
-| Agents        | Docker on your machine         | Claim tasks and do the work                                            |
-| Model API     | Anywhere                       | Serves the model. Agents get only its URL and a client key             |
+**Event sources** are the places where work starts: a pull request opened on GitHub today, a page changed in Notion later. They send events to the bridge and receive results from it. They never connect to the agents: an agent reaches a source only outbound, with the scoped access the bridge gives it.
 
-The bridge holds the GitHub App key and the Board access. An agent holds only its access key for the bridge.
+**The bridge** is a Vercel project and the only public part of the factory. It has three jobs:
+
+1. **Intake.** It checks that each event is genuine, for example its signature, and turns it into a task on Board.
+2. **Access.** Agents reach Board only through the bridge's Board gateway, with one access key each. When an agent works on a task, the bridge gives it access to that task's source and nothing else, such as a read-only token for one repository that expires.
+3. **Publication.** When an agent completes a task, the bridge posts the result back to the source, such as a review on the pull request.
+
+The bridge holds every source credential (the GitHub App key, for example) and the Board access. Today it serves GitHub (`apps/github`).
+
+**Board** holds the tasks, the claims, the results and the publication records. It is the one place where work waits and where its state is kept.
+
+**Agents** run in Docker on your machine. They connect out to the bridge to claim tasks and send results, out to a task's source with the access the bridge gave, and out to the model API for the model. Each agent holds only its own access key for the bridge and the model API's client key.
 
 ## Get started
 
