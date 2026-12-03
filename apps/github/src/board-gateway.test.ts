@@ -241,6 +241,19 @@ describe("Board gateway", () => {
     ["task batch", "POST", "/tasks/batch", { channel: CHANNEL, tasks: [{ text: "forged" }] }],
     ["a task of a thread", "POST", "/tasks", { re: "1" }],
     ["top-level post", "POST", "/messages", { channel: CHANNEL, text: "forged" }],
+    // A post ID of its own could take an ID the bridge's publisher derives for its records.
+    [
+      "a reply with a chosen id",
+      "POST",
+      "/messages",
+      { re: "1", text: "forged", id: "publication:1:e1:a1:pending" },
+    ],
+    [
+      "a reply with the bridge principal's key id",
+      "POST",
+      "/messages",
+      { re: "1", text: "forged", id: `key:${BRIDGE_PRINCIPAL}:${"0".repeat(32)}` },
+    ],
     ["edit", "POST", "/messages/1/edit", { text: "changed" }],
     ["delete", "POST", "/messages/1/delete", {}],
     ["reaction", "POST", "/messages/1/reactions", { emoji: "eyes" }],

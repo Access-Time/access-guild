@@ -234,12 +234,20 @@ function claimAndWait({ bytes, config }: Call): Prepared {
   return { body: new TextEncoder().encode(JSON.stringify(claim)) };
 }
 
-/** A post through the gateway is a reply in a thread (`re`), never a new thread. */
+/**
+ * A post through the gateway is a reply in a thread (`re`), never a new thread, and Board chooses
+ * its ID. The gateway posts with the bridge's own principal, so a caller-chosen ID could be one
+ * the bridge derives for its own records (`key:<bridge principal>:…`, from public inputs) and
+ * take it first: a publication attempt's lock, for one.
+ */
 function replyOnly({ bytes }: Call): Prepared {
   const body = jsonObject(bytes);
   if (!body) return invalid("a post takes a JSON object");
   if (typeof body.re !== "string" || body.re === "" || body.channel !== undefined) {
     return refused("the Board gateway allows only replies (re), never new threads");
+  }
+  if (body.id !== undefined) {
+    return refused("the Board gateway does not take a caller-chosen post id; Board assigns it");
   }
   return {};
 }
