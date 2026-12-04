@@ -40,7 +40,7 @@ services:
       dockerfile: agents/reviewer/Dockerfile
       args:
         <<: *agent-build-args
-        AGENT_MODEL: ${REVIEWER_MODEL:-gpt-6.2-sol}
+        AGENT_MODEL: ${REVIEWER_MODEL:?run pnpm factory bootstrap}
     image: access-guild/reviewer:local
     # Eve's session store lives in memory: every container start begins with an empty store,
     # and retention deletes each session's content when it ends.
@@ -58,8 +58,6 @@ services:
       BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
       # Review deadline: execution budget per review task, across its attempts and retries.
       REVIEW_DEADLINE_MINUTES: ${REVIEW_DEADLINE_MINUTES:-20}
-      # Repository caches and per-attempt snapshot bindings (never checked out or executed).
-      REVIEW_WORKSPACE_DIR: /var/lib/reviewer/repos
     secrets: [model_key, agent_key, reviewer_eve_key]
     volumes:
       - reviewer-repos:/var/lib/reviewer/repos

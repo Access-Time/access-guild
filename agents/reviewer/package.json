@@ -3,10 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": {
-    "./testing/scripted-eve": "./testing/scripted-eve.ts",
-    "./review-worker": "./src/review-worker.ts"
-  },
   "engines": {
     "node": ">=24"
   },
