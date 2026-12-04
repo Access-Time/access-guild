@@ -55,8 +55,7 @@ You need:
 
 Optional:
 
-- The Vercel CLI, with `vercel login` done. This guide uses it for the bridge setup, but the Vercel dashboard can do every step. The Board debug views (`pnpm factory board`) and the hosted acceptance runs need your Vercel login. The factory never changes your Vercel project: it only prints the commands for you to run.
-- `gh`, for the acceptance runs that open pull requests.
+- The Vercel CLI, with `vercel login` done. This guide uses it for the bridge setup, but the Vercel dashboard can do every step. Reading Board with the Board CLI needs your Vercel login. The factory never changes your Vercel project: it only prints the commands for you to run.
 
 Check:
 
@@ -301,12 +300,12 @@ The wizard does these steps. It skips the steps that are done and asks only for 
 | 3   | Model API         | Asks for the URL and the key file. Checks that the model API refuses no key and accepts the key, then copies the key.                                             |
 | 4   | Bridge            | Asks for the production domain. Reads the project id from `apps/bridge/.vercel/project.json`, or asks.                                                            |
 | 5   | Pair this machine | Asks for a machine name and a pairing code, makes this machine's agent key and pairs it. Then proves a session through the Board gateway with one read-only call. |
-| 6   | Start             | Starts the reviewer (`up`) and waits until it is ready.                                                                                                           |
-| 7   | Prove             | Offers `verify`: one real model turn and the runtime checks.                                                                                                      |
+| 6   | Start             | Starts the reviewer (`up`) and waits until it is ready. After it pairs a new key, it recreates the reviewer's container so the reviewer reads the new key.        |
+| 7   | Prove             | Offers `verify`: checks of this machine's setup and one real model turn.                                                                                          |
 
 ### Pair a machine
 
-Each machine that runs a reviewer pairs its own key with the bridge. The private key stays in `<state dir>/reviewer/agent-key` (mode 0400). The bridge keeps only the public key, in the agent registry.
+Each machine that runs agents pairs one key with the bridge, for all its roles. The private key stays in `<state dir>/agent-key` (mode 0400). The bridge keeps only the public key, in the agent registry.
 
 1. On a trusted machine that has `~/.access-guild/admin-secret`, make a pairing code:
 
@@ -327,105 +326,33 @@ Manage the registry from the trusted machine:
 
 - `pnpm factory agents` lists every machine, its roles, key fingerprint and status.
 - `pnpm factory agents revoke <machine>` ends its keys. Its session token stops working within 15 minutes.
-- `pnpm factory pair rotate` on a paired machine replaces its key. The old key signs the new one. Then restart the reviewer: `pnpm factory down && pnpm factory up`.
+- `pnpm factory pair rotate` on a paired machine replaces its key. The old key signs the new one. Then restart the agents: `pnpm factory down && pnpm factory up`.
 - A new `AGENT_ADMIN_SECRET` (and a redeploy) ends every pairing code and session token. Paired keys stay valid.
 
 Every answer is also a flag: `--model-api-url`, `--key-file`, `--bridge-url`, `--project-id`, `--name`, `--pairing-code`, `--admin-secret-file`, `--verify` and `--no-verify`. A flag with a new value changes that step. Without a terminal, the wizard asks nothing: a missing answer names its flag.
 
-The wizard never prints a secret. The `verify` step proves that:
+The wizard never prints a secret. The `verify` step checks this machine's setup for each agent:
 
-- the model API and the reviewer refuse missing or bad keys;
-- one real, authenticated Eve turn works through the model API;
-- the container is hardened, and no secret is in the image, the logs or the reviewer's environment.
+- the running image was built for the selected model;
+- the agent's lifecycle is not blocked;
+- the model API refuses a missing or malformed key, and serves the selected model to this machine's key;
+- one real, authenticated Eve turn works through the model API.
+
+`verify` does not check the code itself. Unit tests check the image's build context, and CI checks the container hardening in `compose.yaml`. The planned integration and end-to-end suite (issue #29) will check the runtime behavior, such as a clean start after a restart.
 
 Check: the wizard ends with "Setup done". The reviewer log shows `[board-worker] Board identity <project principal>+reviewer through the Board gateway; … (paired machine <machine>)`.
 
-Then prove the review analysis with the real model. It needs no GitHub access:
+## Step 6: Prove pairing
 
-```sh
-pnpm factory verify --review --evidence .evidence/review
-```
+The factory has no command that tests the hosted path (GitHub, the bridge and Board). Step 7 proves it with a real review. Automated integration and end-to-end tests are planned (issue #29).
 
-Check: the fixture reviews come back with the expected verdicts (FAIL, INCOMPLETE, and the Spec cases).
+Prove agent pairing on the deployed bridge by hand. Do this after the bridge is deployed with `AGENT_ADMIN_SECRET` and the registry grants:
 
-## Step 6: Prove the hosted path
-
-Run these in order. Each one adds to the one before. Keep `--evidence .evidence/<name>` on each run: `.evidence/` is local and never committed. `journey-verify` reads the `verify --review`, `verify --restart` and `board-verify` results from `.evidence/review`, `.evidence/runtime` and `.evidence/board`.
-
-| #   | Run                                   | Proves                                                                       | Status  |
-| --- | ------------------------------------- | ---------------------------------------------------------------------------- | ------- |
-| 1   | `bridge-verify` (reviewer stopped)    | signed intake, refused unsigned and tampered deliveries, no duplicates       | not run |
-| 2   | `bridge-verify --repository-access`   | the paired machine gets a read-only token for the task's repository only     | not run |
-| 3   | `publication-verify`                  | a completed review is published once (APPROVE for PASS); forged ones are not | not run |
-| 4   | `verify --restart --provider-failure` | the reviewer starts clean after restarts; a model failure is visible         | not run |
-| 5   | `board-verify`                        | the reviewer's Board lifecycle on the hosted Board                           | not run |
-| 6   | `journey-verify`                      | the full path, GitHub to Board to reviewer to GitHub                         | not run |
-| 7   | agent pairing (manual, below)         | pairing, a reused code, revocation and rotation on the deployed bridge       | not run |
-
-Before you start, set these values. Each example below uses them:
-
-```sh
-URL=https://<bridge production domain>
-REPO=<owner>/<acceptance repository>       # enabled for the GitHub App
-PRINCIPAL=vercel:project:<project id>:production
-SECRET=<path to the webhook secret file>
-```
-
-- `--producer` is the bridge's principal, `$PRINCIPAL`. The bridge writes as `$PRINCIPAL+bridge`.
-- `--reviewer-actor` is the reviewer's Board actor, `$PRINCIPAL+reviewer`.
-- `--team` is your Vercel team slug.
-
-1. Stop the reviewer (`pnpm factory down`). Open a non-draft PR in `$REPO`. Then run:
-
-   ```sh
-   pnpm factory bridge-verify --url $URL --repo $REPO --pr <PR> \
-     --webhook-secret-file $SECRET --producer $PRINCIPAL --evidence .evidence/bridge
-   ```
-
-2. Run the same command with `--repository-access` added. Add `--disallowed-repo <owner>/<a repository the App cannot read>` to also check the token's scope.
-3. Start the reviewer (`pnpm factory up`). Then run:
-
-   ```sh
-   pnpm factory publication-verify --url $URL --repo $REPO --pr <PR> \
-     --producer $PRINCIPAL --reviewer-actor $PRINCIPAL+reviewer --evidence .evidence/publication
-   ```
-
-4. Run:
-
-   ```sh
-   pnpm factory verify --restart --provider-failure --evidence .evidence/runtime
-   ```
-
-5. Write the fixture branches once, and push them to `$REPO`:
-
-   ```sh
-   pnpm factory board-verify --fixture-repository <empty folder>
-   ```
-
-   Add `REVIEW_ACCEPTANCE_FIXTURES=on` to `.env` and run `pnpm factory up`. Then run the command below. It asks you to open the acceptance PR between the fixture branches.
-
-   ```sh
-   pnpm factory board-verify --team <team> --repo $REPO --evidence .evidence/board
-   ```
-
-   Remove `REVIEW_ACCEPTANCE_FIXTURES` from `.env` and run `pnpm factory up` again. The reviewer reads staged fixtures only while it is on.
-
-6. Seed PRs in `$REPO`: one general PR with no linked requirements, and if you can, one Spec PR and one PR that gives INCOMPLETE. Then run:
-
-   ```sh
-   pnpm factory journey-verify --url $URL --repo $REPO --webhook-secret-file $SECRET \
-     --producer $PRINCIPAL --reviewer-actor $PRINCIPAL+reviewer --team <team> \
-     --general-pr <PR> [--spec-pr <PR>] [--incomplete-pr <PR>] --evidence .evidence/journey
-   ```
-
-   It names every missing prerequisite as a blocker, and exits 0 only when nothing is blocked.
-
-7. Agent pairing on the deployed bridge has no `*-verify` command yet. Prove it by hand after the bridge is deployed with `AGENT_ADMIN_SECRET` and the registry grants:
-   1. `pnpm factory pair create --name <machine> --agents reviewer`, then `pnpm factory setup --name <machine>` with that code. Check the `✓ Paired` line.
-   2. Pair again with the same code. Check that the bridge refuses it as `already_used`. This proves the hosted `duplicate_id` behavior.
-   3. `pnpm factory agents`. Check the machine is `active`, and `LAST SEEN` is set after the reviewer ran.
-   4. `pnpm factory pair rotate`, then `down` and `up`. Check that the reviewer log names the machine, and `agents` shows the old key as `rotated`.
-   5. `pnpm factory agents revoke <machine>`. Check that the reviewer stops within 15 minutes with a "revoked" message, and pair it again.
+1. `pnpm factory pair create --name <machine> --agents reviewer`, then `pnpm factory setup --name <machine>` with that code. Check the `✓ Paired` line.
+2. Pair again with the same code. Check that the bridge refuses it as `already_used`. This proves the hosted `duplicate_id` behavior.
+3. `pnpm factory agents`. Check the machine is `active`, and `LAST SEEN` is set after the reviewer ran.
+4. `pnpm factory pair rotate`, then `down` and `up`. Check that the reviewer log names the machine, and `agents` shows the old key as `rotated`.
+5. `pnpm factory agents revoke <machine>`. Check that the reviewer stops within 15 minutes with a "revoked" message, and pair it again.
 
 `pnpm factory --help` gives every option of each command.
 
@@ -441,23 +368,36 @@ When a new commit gets its review, the bridge dismisses its own earlier approval
 
 If a review fails, close and reopen the PR to retry it. Nothing else retries it. A new commit on the PR gets a new review and supersedes the old task.
 
+## Update the agents
+
+Pause the agents before an update. The pause is kept across restarts and reboots, so the new version can be checked before it takes real work.
+
+1. Run `pnpm factory pause`. Each agent finishes the task it holds, then claims nothing more. `--now` releases the held task at once, so another machine can claim it. `--now` also works while an earlier pause still waits for its task. If an agent runs an image from before pause support, `pause` says so and fails: that agent still claims work until `up` replaces it. `pause` also fails, and names the last state it saw, when an agent stops or does not report the pause within `--wait`. The pause is kept.
+2. Update the checkout, then run `pnpm factory up`. The new version starts and stays paused. It runs its startup checks when you resume it. `up` reports each agent and fails if any agent is not ready.
+3. Run `pnpm factory verify`. It makes real Eve turns while the agents take no Board work.
+4. Run `pnpm factory resume`. Each agent runs its startup checks again, then claims work. An agent that still finishes its held task resumes when the task is done.
+
+`pnpm factory status` shows each agent's state: `starting`, `running`, `paused`, `draining`, `blocked` (with the reasons), or `off` (no work configured). An agent that cannot read its intent file stays paused and names the problem.
+
 ## When something goes wrong
 
-- **See the review channel:** `pnpm factory board` (open tasks), `board read` (threads and labels), `board tail` (live events). When `review` is closed to everyone but the bridge, give yourself read access first: `npx @vercel/board@0.54.0 grants create --user <your Vercel email> --can 'review=read'`.
+- **See the review channel:** use the Board CLI in `apps/bridge`, which is linked to the bridge's Vercel project: `npx @vercel/board@0.54.0 read review` (threads and labels), `tail review` (live events) and `tasks --json` (open tasks in all channels). Board shows a channel you cannot read as empty, not as refused. When `review` is closed to everyone but the bridge, give yourself read access first: `npx @vercel/board@0.54.0 grants create --user <your Vercel email> --can 'review=read'`.
 - **A PR has no review task:** the bridge missed or refused the delivery, for example while it or Board was down. The bridge does not check for missed deliveries itself. Do one of these:
   1. In the GitHub App's settings, open **Advanced → Recent deliveries**, find the failed `pull_request` delivery and click **Redeliver**.
   2. Push a new commit to the PR.
-- **A review was not published:** read the task's `publication` label and its last publication record (`pnpm factory board read`).
+- **A review was not published:** read the task's `publication` label and its last publication record (`npx @vercel/board@0.54.0 read review` in `apps/bridge`).
   - `pending` with cause `unavailable`: GitHub did not answer. Board runs the watcher again after a wait. A publication gets at most five delivery attempts in all. After the fifth, the record is `failed`.
   - `pending` with no cause: a delivery attempt started and was interrupted, for example when the function timed out. The next run treats an attempt older than two minutes as interrupted. It first looks on GitHub for a review it already posted, so it never posts a second one.
   - `failed` or `withheld`: the record names the cause (`permission`, `config`, `github`, `unavailable`, `authority`, `report` or `stale`). Nothing delivers it again. There is no manual redelivery yet. Fix the cause, then push a new commit to the PR to get a new review.
   - No publication record: the completion's wake-up never reached the bridge, for example because the watcher was not registered. Register it (Step 4), then push a new commit to the PR.
-- **The reviewer stopped claiming work:** a configuration or login failure stops the worker. Its log names the fix. Fix it, then run `pnpm factory up`.
-- **The bridge refuses this machine's key** (`unknown_key`, `key_revoked`): the key was revoked, rotated or replaced. Make a new pairing code and run `pnpm factory setup --name <machine>` again.
+- **The reviewer stopped claiming work:** a configuration or login failure stops the worker. Its log names the fix. If the bridge refuses or revoked this machine's agent key, pair this machine again with `pnpm factory setup`. For any other failure, fix it, then run `pnpm factory resume`.
+- **An agent is blocked:** `pnpm factory up`, `resume` and `status` name the failed startup check. If the agent cannot write its volume, the volume was made under another `FACTORY_UID`. Run `pnpm factory bootstrap` as the user it belongs to, or run `pnpm factory down` and remove the volume (`docker volume rm access-guild-factory_reviewer-repos`; it holds only repository caches). Then run `pnpm factory up` and `pnpm factory resume`.
+- **An agent does not claim work after a restart:** it may be paused. `pnpm factory status` shows it; `pnpm factory resume` ends the pause.
+- **The bridge refuses this machine's key** (`unknown_key`, `key_revoked`): the key was revoked, rotated or replaced. Make a new pairing code and pair this machine again with `pnpm factory setup --name <machine>`. Setup recreates the agents so they read the new key.
 
 ## Known gaps
 
-- **Nothing has run on hosted services yet.** All proof so far is local: unit tests and rehearsals with a local Board and a GitHub double.
+- **Nothing has run on hosted services yet.** All proof so far is local: unit tests per part. Integration and end-to-end suites are planned (issue #29).
 - **Unconfirmed Vercel behaviour:**
   - the watcher wake-up through Deployment Protection;
   - whether hosted `task.completed` events name the completing actor;

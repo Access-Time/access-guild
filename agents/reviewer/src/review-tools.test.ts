@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_CHUNK, type RepositorySnapshot } from "@access-guild/repository-snapshot";
 import { beforeAll, describe, expect, it } from "vitest";
-import { requirementStore, snapshotStore } from "./review-repository.ts";
-import { REVIEW_TOOL_NAMES, reviewTools } from "./review-tools.ts";
 import {
   createFixtureRepository,
   type FixtureRepository,
   fixtureGit,
-} from "./test-support/fixture-repository.ts";
+} from "../testing/fixture-repository.ts";
+import { requirementStore, snapshotStore } from "./review-repository.ts";
+import { REVIEW_TOOL_NAMES, reviewTools } from "./review-tools.ts";
 
 const ATTEMPT = "review-812-e1-a1";
 let repo: FixtureRepository;

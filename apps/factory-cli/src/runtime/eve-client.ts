@@ -1,0 +1,121 @@
+import { z } from "zod";
+
+export interface Turn {
+  sessionId: string;
+  outcome: string | null;
+  reply: string;
+  modelIds: string[];
+  failures: { type: string; message: string }[];
+}
+
+const fact = z.object({ type: z.string(), data: z.record(z.string(), z.unknown()) });
+type Fact = z.infer<typeof fact>;
+const streamRecord = z.object({ facts: z.array(fact).optional() });
+const health = z.object({ status: z.string().optional() });
+const createdSession = z.object({ sessionId: z.string() });
+
+export class EveClient {
+  private readonly baseUrl: string;
+  private readonly authorization: string | undefined;
+
+  constructor(baseUrl: string, authorization: string | undefined) {
+    this.baseUrl = baseUrl;
+    this.authorization = authorization;
+  }
+
+  private headers(): Record<string, string> {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (this.authorization !== undefined) headers.authorization = this.authorization;
+    return headers;
+  }
+
+  async health(): Promise<string | undefined> {
+    try {
+      const response = await fetch(`${this.baseUrl}/eve/v1/health`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      return health.parse(await response.json()).status;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async becomesReady(timeoutMs = 90_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if ((await this.health()) === "ready") return true;
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+
+  async waitReady(timeoutMs = 90_000): Promise<void> {
+    if (await this.becomesReady(timeoutMs)) return;
+    throw new Error(`Agent at ${this.baseUrl} was not ready within ${timeoutMs / 1000}s.`);
+  }
+
+  async startTurn(message: string): Promise<string> {
+    const response = await fetch(`${this.baseUrl}/eve/v1/session`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ message }),
+    });
+    if (!response.ok) throw new Error(`Session creation failed: HTTP ${response.status}`);
+    return createdSession.parse(await response.json()).sessionId;
+  }
+
+  async readTurn(sessionId: string, timeoutMs = 180_000): Promise<Turn> {
+    const response = await fetch(`${this.baseUrl}/eve/v1/session/${sessionId}/stream`, {
+      headers: this.headers(),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok || !response.body) {
+      throw new Error(`Session stream failed: HTTP ${response.status}`);
+    }
+    const turn: Turn = {
+      sessionId,
+      outcome: null,
+      reply: "",
+      modelIds: [],
+      failures: [],
+    };
+    const replies: string[] = [];
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of response.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        newline = buffer.indexOf("\n");
+        if (!line) continue;
+        const record = streamRecord.parse(JSON.parse(line));
+        for (const fact of record.facts ?? []) collect(fact, turn, replies);
+        if (turn.outcome !== null) {
+          turn.reply = replies.join("\n").trim();
+          return turn;
+        }
+      }
+    }
+    turn.reply = replies.join("\n").trim();
+    return turn;
+  }
+}
+
+function collect(fact: Fact, turn: Turn, replies: string[]): void {
+  const { type, data } = fact;
+  if (type === "model.started" && typeof data.modelId === "string")
+    turn.modelIds.push(data.modelId);
+  if (type === "content.completed" && data.kind === "text" && data.phase === "reply") {
+    replies.push(String(data.value ?? ""));
+  }
+  if (data.outcome === "failed" && data.error && typeof data.error === "object") {
+    const error = data.error as Record<string, unknown>;
+    turn.failures.push({
+      type,
+      message: `${String(error.code ?? "ERROR")}: ${String(error.message ?? "").slice(0, 300)}`,
+    });
+  }
+  if (type === "turn.settled") turn.outcome = String(data.outcome);
+}

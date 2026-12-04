@@ -52,12 +52,18 @@ export interface AttemptInput<Request> {
  */
 export type RunAttempt<Request, Output> = (input: AttemptInput<Request>) => Promise<Output>;
 
+export const PAIR_AGAIN_INSTRUCTION = "Pair this machine again with `pnpm factory setup`.";
+
+export function fixThenResume(fix: string): string {
+  return `Fix it (${fix}), then run \`pnpm factory resume\`.`;
+}
+
 export type AttemptErrorKind = "auth" | "config" | "access-refused" | "needs-input";
 
 /**
  * An attempt outcome no retry can fix. `auth`/`config`: the worker itself cannot work (a
  * credential, a setting): the task fails and the worker stops claiming until the operator applies
- * `fix` and restarts it (the message says which credential or setting, never its value).
+ * `fix` and resumes it (the message says which credential or setting, never its value).
  * `access-refused`: this task's own input was refused: the task fails with the reason and other
  * work goes on. `needs-input`: a person must answer the message's question before the work can
  * go on.
@@ -164,10 +170,11 @@ export interface BoardWorkerOptions<Request, S extends Subject, Output, Result> 
   modelPauseMs?: { min: number; max: number };
   /**
    * What the worker logs when Board refuses its credential (401) on claim-and-wait: the cause and
-   * the operator's fix. The worker halts. A Board gateway's `session_expired` is no refusal: the
+   * the operator's instruction. The worker halts. A Board gateway's `session_expired` is no refusal: the
    * worker's session source renews the token, and the worker asks again shortly.
    */
-  boardRefused?: { cause: string; fix: string };
+  boardRefused?: { cause: string; instruction: string };
+  onHalt?: (reason: string) => void;
   log?: (line: string) => void;
 }
 
@@ -187,6 +194,8 @@ export interface BoardWorker {
   consider(taskId: string): Promise<Consideration>;
   /** Resolves once the task in hand, if any, is finished with; a wait for work does not count. */
   idle(): Promise<void>;
+  /** Stops looking for work and resolves once the task in hand, if any, is finished. */
+  drain(): Promise<void>;
   /** Stops looking for work; a held claim is released for another worker. */
   stop(): Promise<void>;
 }
@@ -344,12 +353,11 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
     return null;
   }
 
-  /** Stops claiming until the operator fixes `kind` and restarts the worker. */
-  function halt(failure: string, cause: string, fix: string) {
+  /** Stops claiming until the operator follows `instruction`. */
+  function halt(failure: string, cause: string, instruction: string) {
     halted = `${failure} failure: ${cause}`;
-    log(
-      `halted: ${halted}. Fix it (${fix}) and restart the ${names.worker} (\`pnpm factory up\`); queued tasks stay ready.`,
-    );
+    log(`halted: ${halted}. ${instruction} Queued tasks stay ready.`);
+    options.onHalt?.(`${halted}. ${instruction}`);
   }
 
   /** One task at a time: every consideration waits for the one before it. */
@@ -624,7 +632,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
       if (check && "refused" in check) {
         const { refused } = check;
         const released = await release(`${refused.kind}: ${refused.message}`);
-        halt(refused.kind, refused.message, refused.fix);
+        halt(refused.kind, refused.message, fixThenResume(refused.fix));
         return released;
       }
       if (check) return release(`the model API cannot serve the model: ${check.unavailable}`);
@@ -718,7 +726,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
               const settled = await exhaust(failure.kind, `${failure.kind}: ${run.cause}`);
               // A refused input is this task's problem; anything else stops the worker.
               if (settled.outcome === "failed" && failure.kind !== "access-refused") {
-                halt(failure.kind, run.cause, failure.fix);
+                halt(failure.kind, run.cause, fixThenResume(failure.fix));
               }
               return settled;
             }
@@ -994,9 +1002,9 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
       if (error instanceof BoardError && error.status === 401 && error.code !== SESSION_EXPIRED) {
         const refused = options.boardRefused ?? {
           cause: `Board rejected the ${names.worker}'s credential (401)`,
-          fix: `check the ${names.worker}'s Board access`,
+          instruction: fixThenResume(`check the ${names.worker}'s Board access`),
         };
-        halt("config", refused.cause, refused.fix);
+        halt("config", refused.cause, refused.instruction);
         return null;
       }
       log(`claim-and-wait failed, asking again shortly: ${errorText(error)}`);
@@ -1027,7 +1035,7 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
         if (stopping.signal.aborted) break;
         const check = await modelReady(stopping.signal);
         if (check && "refused" in check) {
-          halt(check.refused.kind, check.refused.message, check.refused.fix);
+          halt(check.refused.kind, check.refused.message, fixThenResume(check.refused.fix));
           break;
         }
         if (check) continue;
@@ -1054,6 +1062,11 @@ export function startBoardWorker<Request, S extends Subject, Output, Result>(
     consider,
     async idle() {
       await inHand;
+    },
+    async drain() {
+      stopping.abort();
+      await lastTurn;
+      await finding;
     },
     async stop() {
       stopping.abort();

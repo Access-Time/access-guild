@@ -1,20 +1,15 @@
 import { AgentSessionRefused } from "@access-guild/agent-runtime/agent-session";
 import { type EveSessions, eveSessions } from "@access-guild/agent-runtime/eve-session";
 import { checkModel } from "@access-guild/agent-runtime/model-api";
+import { fixThenResume, PAIR_AGAIN_INSTRUCTION } from "@access-guild/board-worker";
 import { BoardError } from "@vercel/board";
-import { acceptanceFixtures, acceptanceFixturesEnabled } from "./acceptance-fixtures.ts";
 import { boardSettings, type ReviewerCredential, reviewerBoardAccess } from "./board-access.ts";
 import { DEFAULT_SECRET_FILES } from "./credentials.ts";
 import { modelApiConfig } from "./model-api.ts";
-import { reviewAnalysis } from "./review-analysis.ts";
+import { type ReviewAnalysisOptions, reviewAnalysis } from "./review-analysis.ts";
 import { bridgeRepositorySource, repositoryWorkspace } from "./review-repository.ts";
 import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
-import {
-  type ReviewAnalysis,
-  type ReviewWorker,
-  type ReviewWorkerOptions,
-  startReviewWorker,
-} from "./review-worker.ts";
+import { type ReviewAnalysis, type ReviewWorker, startReviewWorker } from "./review-worker.ts";
 
 const READY_POLL_MS = 1_000;
 const IDENTITY_RETRY_MS = 60_000;
@@ -36,61 +31,46 @@ async function eveReady(baseUrl: string, signal: AbortSignal): Promise<void> {
   }
 }
 
-/**
- * The review analysis the Board worker runs: real Eve sessions over the attempt's pinned snapshot,
- * with repository access from the bridge for the task the reviewer holds. Only when the
- * operator set `REVIEW_ACCEPTANCE_FIXTURES=on` for `pnpm factory board-verify`, a task the bridge
- * admitted for that run is read from the fixture it staged for its request instead (see
- * `acceptanceFixtures`); otherwise staged files are never read. Repository access is checked
- * when a review needs it, with `credential`, the reviewer's paired session: a missing bridge URL
- * or a refused credential
- * fails that task as a configuration problem and halts the worker, with the fix in the cause; a
- * repository the bridge refuses fails only its task.
- */
+export type RepositorySourceFor = ReviewAnalysisOptions["sourceFor"];
+
 export function runtimeAnalysis(
   env: NodeJS.ProcessEnv,
   sessions: EveSessions,
   credential: ReviewerCredential,
+  sourceFor: RepositorySourceFor = bridgeSourceFor(env, credential),
 ): ReviewAnalysis {
   const workspace = repositoryWorkspace(env.REVIEW_WORKSPACE_DIR ?? DEFAULT_WORKSPACE_DIR);
-  const fixtures = acceptanceFixturesEnabled(env) ? acceptanceFixtures(workspace.root) : null;
   return reviewAnalysis({
     sessions,
     workspace,
-    sourceFor: ({ request, taskId, signal }) =>
-      fixtures?.sourceFor(request) ??
-      bridgeRepositorySource({
-        bridgeUrl: env.BRIDGE_URL?.trim() ?? "",
-        credential,
-        taskId,
-        repository: { id: request.repository.id, fullName: request.repository.fullName },
-        headSha: request.pullRequest.head.sha,
-        signal,
-      }),
+    sourceFor,
   });
 }
 
+function bridgeSourceFor(
+  env: NodeJS.ProcessEnv,
+  credential: ReviewerCredential,
+): RepositorySourceFor {
+  return ({ request, taskId, signal }) =>
+    bridgeRepositorySource({
+      bridgeUrl: env.BRIDGE_URL?.trim() ?? "",
+      credential,
+      taskId,
+      repository: { id: request.repository.id, fullName: request.repository.fullName },
+      headSha: request.pullRequest.head.sha,
+      signal,
+    });
+}
+
 export interface BoardRuntime {
+  ready: Promise<void>;
+  drain(): Promise<void>;
   stop(): Promise<void>;
 }
 
-/**
- * Starts the reviewer's Board lifecycle inside the Eve server process: it waits for Eve to be
- * ready, gets its first session token for the machine's paired agent key, confirms the actor the
- * Board gateway gives it, then runs the review worker. Returns null when no review channel is
- * configured. A partial configuration, or no paired agent key, throws, which stops startup with
- * the cause. A bridge that refuses the machine's key, or a
- * gateway that rejects its credential (401), is a configuration error: nothing is claimed until
- * the operator fixes it and restarts the reviewer. A bridge or gateway that cannot answer is
- * retried, as a Board outage is.
- */
 export function startBoardRuntime(
   env: NodeJS.ProcessEnv = process.env,
-  /** Worker timing for a rehearsal of the runtime (short leases); production uses the defaults. */
-  timing: Pick<
-    ReviewWorkerOptions,
-    "leaseSeconds" | "claimWaitSeconds" | "releasedBackoffMs" | "retryDelayMs"
-  > = {},
+  onHalt: (reason: string) => void = () => {},
 ): BoardRuntime | null {
   const settings = boardSettings(env);
   if (!settings) {
@@ -103,10 +83,11 @@ export function startBoardRuntime(
   const access = reviewerBoardAccess(settings, (error) => {
     if (error instanceof AgentSessionRefused) {
       log(
-        `halted: config failure: ${error.message}. Pair this machine again (\`pnpm factory setup\` with a new pairing code) and restart the reviewer (\`pnpm factory up\`); no more work is claimed.`,
+        `halted: config failure: ${error.message}. ${PAIR_AGAIN_INSTRUCTION} No more work is claimed.`,
       );
       stopping.abort();
       void worker?.stop();
+      onHalt(`config failure: ${error.message}. ${PAIR_AGAIN_INSTRUCTION}`);
       return;
     }
     log(
@@ -125,6 +106,11 @@ export function startBoardRuntime(
     credential,
   );
 
+  let becomeReady = () => {};
+  const ready = new Promise<void>((resolve) => {
+    becomeReady = resolve;
+  });
+
   const run = async () => {
     await eveReady(baseUrl, stopping.signal);
     while (!stopping.signal.aborted) {
@@ -138,14 +124,15 @@ export function startBoardRuntime(
       } catch (error) {
         if (error instanceof AgentSessionRefused) {
           log(
-            `halted: config failure: ${error.message}. Pair this machine again (\`pnpm factory setup\` with a new pairing code) and restart the reviewer (\`pnpm factory up\`); no work is claimed.`,
+            `halted: config failure: ${error.message}. ${PAIR_AGAIN_INSTRUCTION} No work is claimed.`,
           );
+          onHalt(`config failure: ${error.message}. ${PAIR_AGAIN_INSTRUCTION}`);
           return;
         }
         if (error instanceof BoardError && error.status === 401) {
-          log(
-            `halted: config failure: Board gateway rejected this machine's session token (401 ${error.code}). Pair this machine again (\`pnpm factory setup\` with a new pairing code) and restart the reviewer (\`pnpm factory up\`); no work is claimed.`,
-          );
+          const refused = `config failure: Board gateway rejected this machine's session token (401 ${error.code}). ${PAIR_AGAIN_INSTRUCTION}`;
+          log(`halted: ${refused} No work is claimed.`);
+          onHalt(refused);
           return;
         }
         const cause =
@@ -172,7 +159,6 @@ export function startBoardRuntime(
     }
     if (stopping.signal.aborted) return;
     worker = startReviewWorker({
-      ...timing,
       board,
       channel: settings.channel,
       trustedProducer: settings.trustedProducer,
@@ -183,14 +169,27 @@ export function startBoardRuntime(
       ...(env.MODEL_API_URL
         ? { modelCheck: (signal: AbortSignal) => checkModel(modelApiConfig(env), signal) }
         : {}),
+      onHalt,
       log,
     });
+    becomeReady();
   };
-  const running = run().catch((error: unknown) =>
-    log(`stopped: ${error instanceof Error ? error.message : String(error)}`),
-  );
+  const running = run().catch((error: unknown) => {
+    const cause = error instanceof Error ? error.message : String(error);
+    if (stopping.signal.aborted) return log(`stopped: ${cause}`);
+    const failure = `config failure: the Board runtime stopped: ${cause}. ${fixThenResume("see the reviewer's log")}`;
+    log(`halted: ${failure}`);
+    onHalt(failure);
+  });
 
   return {
+    ready,
+    async drain() {
+      stopping.abort();
+      await running;
+      await worker?.drain();
+      access.stop();
+    },
     async stop() {
       stopping.abort();
       access.stop();

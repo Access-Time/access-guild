@@ -1,17 +1,18 @@
 import { createHash } from "node:crypto";
 import type { Board, MessageView } from "@vercel/board";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type LocalBoard, startLocalBoard } from "../testing/local-board.ts";
 import {
   AttemptError,
   type AttemptInput,
   type Binding,
   type BoardWorker,
   type BoardWorkerOptions,
+  PAIR_AGAIN_INSTRUCTION,
   type RunAttempt,
   startBoardWorker,
   type TaskType,
 } from "./board-worker.ts";
-import { type LocalBoard, startLocalBoard } from "./test-support/local-board.ts";
 
 /**
  * The Board task lifecycle for a task type other than review: a "builder" working `kind=build`
@@ -89,8 +90,9 @@ afterEach(async () => {
 async function start(
   run: RunAttempt<BuildRequest, BuildOutput>,
   options: Partial<BoardWorkerOptions<BuildRequest, BuildSubject, BuildOutput, BuildResult>> = {},
+  key?: string,
 ) {
-  const process_ = await board.workerProcess();
+  const process_ = await board.workerProcess(key);
   const worker = startBoardWorker({
     board: process_.board,
     channel: CHANNEL,
@@ -283,9 +285,14 @@ describe("a Board worker for another task type", () => {
   it("fails the task and halts on an auth failure: later tasks stay ready", async () => {
     const first = await admit();
     const second = await admit();
-    const { worker } = await start(async () => {
-      throw new AttemptError("auth", "the model API refused the client key", "renew the key");
-    });
+    const halts: string[] = [];
+    const logs: string[] = [];
+    const { worker } = await start(
+      async () => {
+        throw new AttemptError("auth", "the model API refused the client key", "renew the key");
+      },
+      { onHalt: (reason) => halts.push(reason), log: (line) => logs.push(line) },
+    );
 
     expect((await worker.consider(first)).outcome).toBe("failed");
     expect((await taskOf(first))?.reason).toBe("auth: the model API refused the client key");
@@ -294,6 +301,37 @@ describe("a Board worker for another task type", () => {
       reason: "worker halted: auth failure: the model API refused the client key",
     });
     expect((await taskOf(second))?.state).toBe("ready");
+    expect(halts).toEqual([
+      "auth failure: the model API refused the client key. Fix it (renew the key), then run `pnpm factory resume`.",
+    ]);
+    expect(logs).toContain(
+      "halted: auth failure: the model API refused the client key. Fix it (renew the key), then run `pnpm factory resume`. Queued tasks stay ready.",
+    );
+  });
+
+  it("reports the halt when Board rejects its credential on claim-and-wait, claiming nothing", async () => {
+    const id = await admit();
+    const run = vi.fn(built);
+    const halts: string[] = [];
+    await start(
+      run,
+      {
+        findWork: true,
+        boardRefused: {
+          cause: "Board rejected the builder's key (401)",
+          instruction: PAIR_AGAIN_INSTRUCTION,
+        },
+        onHalt: (reason) => halts.push(reason),
+      },
+      "a-key-board-does-not-know",
+    );
+
+    await vi.waitFor(() => expect(halts).toHaveLength(1));
+    expect(halts[0]).toBe(
+      "config failure: Board rejected the builder's key (401). Pair this machine again with `pnpm factory setup`.",
+    );
+    expect(run).not.toHaveBeenCalled();
+    expect((await taskOf(id))?.state).toBe("ready");
   });
 
   it("releases the task without an attempt when the model cannot serve it, and halts on a refused check", async () => {
@@ -345,6 +383,29 @@ describe("a Board worker for another task type", () => {
     expect(done).not.toMatchObject({ attemptId: `build-${id}-e1-a1` });
     expect(fresh[0]?.attemptId).toMatch(new RegExp(`^build-${id}-e\\d+-a2$`));
     expect(await recordKinds(id)).not.toContain("build-attempt-resumed");
+  });
+
+  it("drains: finishes the task in hand, then claims nothing more", async () => {
+    const id = await admit();
+    let finish = () => {};
+    const { worker } = await start(
+      async (input) => {
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return built(input);
+      },
+      { findWork: true, claimWaitSeconds: 1 },
+    );
+    await vi.waitFor(async () => expect(await recordKinds(id)).toContain("build-attempt"));
+    const later = await admit();
+
+    const draining = worker.drain();
+    finish();
+    await draining;
+
+    expect((await taskOf(id))?.state).toBe("completed");
+    expect((await taskOf(later))?.state).toBe("ready");
   });
 
   it("accepts a result an earlier claim stored but never completed, without working again", async () => {

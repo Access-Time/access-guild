@@ -4,9 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./rehearsal-reviewer": "./src/test-support/rehearsal-reviewer.ts",
-    "./scripted-eve": "./src/test-support/scripted-eve.ts",
-    "./acceptance-fixtures": "./src/acceptance-fixtures.ts",
+    "./testing/scripted-eve": "./testing/scripted-eve.ts",
     "./review-worker": "./src/review-worker.ts"
   },
   "engines": {

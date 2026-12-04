@@ -17,7 +17,7 @@ What a Board worker needs from its agent: the task kind (the `kind` label and th
 
 **Attempt**:
 One run of a task under a valid claim, in fresh Eve sessions. An attempt is never continued. After a crash, restart or lost lease, the next claim starts a new attempt. A review attempt is the reviewer's kind of attempt.
-_Avoid_: Resume, rerun
+_Avoid_: Resume (that word names the end of a pause), rerun
 
 **Execution budget**:
 The limits on one task: a deadline (20 minutes by default) and two transient retries, across all its attempts. Time while the model API cannot serve the model does not count. A spent budget fails the task.
@@ -120,5 +120,33 @@ _Avoid_: Board token
 The OpenAI-compatible API the agents call, run outside this project. Agents get only its URL and a client key. Its URL setting is `MODEL_API_URL`.
 _Avoid_: Proxy, provider, AI Gateway
 
+**Agent lifecycle**:
+The states an agent's work goes through in its container: `starting`, `blocked`, `running`, `off`, `draining`, `paused` and `stopped`. The agent writes its state to a state file in the container. The operator CLI reads it.
+
+**Startup check**:
+A check an agent runs before it takes work, such as "its workspace is writable". A failed check makes the agent `blocked` and names the fix. The checks run at start and again at each resume.
+
+**Intent**:
+What the operator wants an agent to do: run or pause. The operator CLI writes it to the agent's control folder, which the agent reads but cannot change. No intent file means run. An intent file the agent cannot read or parse means pause.
+
+**Pause**:
+An intent that stops an agent from claiming new work. It lasts across restarts until a resume. By default the agent drains first. With `--now`, it releases the held task at once.
+_Avoid_: Stop (that ends the container)
+
+**Resume**:
+An intent that lets a paused agent claim work again. The agent runs its startup checks again first.
+
+**Held task**:
+The task an agent has claimed and is working on now.
+
+**Drain**:
+To finish the held task and then claim nothing more. While it drains, the agent is `draining`.
+
+**Release**:
+To give up the held task at once, so that another machine can claim it.
+
+**Halt**:
+The agent's work stops by itself on a failure it cannot fix, such as a refused agent key. The agent becomes `blocked` with the reason, and a resume starts it again.
+
 **Rehearsal**:
-A run of an acceptance command against local doubles. It proves the parts agree. It is not acceptance, which always uses the real services.
+A test that runs built parts against local doubles, such as the bridge's built Vercel functions with a local Board and a GitHub double. It proves the parts agree. It does not prove hosted behavior.

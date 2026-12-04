@@ -8,20 +8,17 @@ import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts
 import { type PublicPage, SourceUnavailable } from "@access-guild/repository-snapshot/public-page";
 import type { GitHubReader, RepositorySource } from "@access-guild/repository-snapshot/workspace";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { reviewAnalysis } from "./review-analysis.ts";
-import { repositoryWorkspace } from "./review-repository.ts";
-import type { ReviewAnalysisInput, ReviewAnalysisResult } from "./review-worker.ts";
-import {
-  createFixtureRepository,
-  type FixtureRepository,
-} from "./test-support/fixture-repository.ts";
-import { reviewRequest } from "./test-support/local-board.ts";
+import { createFixtureRepository, type FixtureRepository } from "../testing/fixture-repository.ts";
+import { reviewRequest } from "../testing/local-board.ts";
 import {
   type ScriptedEve,
   type ScriptedMessage,
   type ScriptedTurn,
   startScriptedEve,
-} from "./test-support/scripted-eve.ts";
+} from "../testing/scripted-eve.ts";
+import { reviewAnalysis } from "./review-analysis.ts";
+import { repositoryWorkspace } from "./review-repository.ts";
+import type { ReviewAnalysisInput, ReviewAnalysisResult } from "./review-worker.ts";
 
 /** A head that keeps every project rule: refunds stay validated integer cents, with a 60-day window. */
 const RULE_ABIDING_HEAD = {

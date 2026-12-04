@@ -7,14 +7,14 @@ import {
 } from "@access-guild/contracts/agent-pairing";
 import { type Board, board } from "@vercel/board";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { REGISTRY_PROFILE } from "./agent-registry.ts";
-import { createAgentsHandler } from "./agents.ts";
 import {
   type BoardGateway,
   GATEWAY_ADMIN_SECRET,
   startBoardGateway,
-} from "./test-support/board-gateway.ts";
-import { BRIDGE_PRINCIPAL, REGISTRY_CHANNEL } from "./test-support/bridge-board.ts";
+} from "../testing/board-gateway.ts";
+import { BRIDGE_PRINCIPAL, REGISTRY_CHANNEL } from "../testing/bridge-board.ts";
+import { REGISTRY_PROFILE } from "./agent-registry.ts";
+import { createAgentsHandler } from "./agents.ts";
 
 const ADMIN = `Bearer ${GATEWAY_ADMIN_SECRET}`;
 

@@ -7,15 +7,16 @@ Rules a reviewer checks and tools cannot. Biome, TypeScript and CI enforce forma
 - Keep modules focused and interfaces small. Add an abstraction only for a current need.
 - Use the [glossary](GLOSSARY.md)'s terms in names, logs and docs.
 - Validate data where it enters, with zod at every boundary. Do not bypass types with casts or `any`.
-- Comments explain why: a constraint, a surprise, a reason the code cannot show. Do not restate the code.
+- Do not write comments. Make the code explain itself with names, small functions, types and tests. A comment is allowed only for a fact the code cannot show, such as a quirk of an outside system, and is one short line. A comment that records a design decision or its reason belongs in an ADR in `docs/adr/` instead.
 - Pin external dependencies to exact versions. Internal ones are `workspace:*`. Commit the lockfile with every dependency change.
 
 ## Code structure
 
-- Each package keeps its code flat in `src/`. Name a file after the one concept it owns, in kebab-case, with a glossary term where one exists (`admission.ts`, `publication-record.ts`).
-- Keep a module's tests beside it as `<module>.test.ts`. Put test doubles and fixtures that several tests share in `src/test-support/`.
+- Name a file after the one concept it owns, in kebab-case, with a glossary term where one exists (`admission.ts`, `publication-record.ts`).
+- Group `src/` into folders by responsibility. A small package can stay flat. When `src/` has more than about 12 modules (tests not counted), split it. Name each folder after what its code does (`commands/`, `machine/`, `verify/`), never after a kind of file (`utils/`, `helpers/`, `types/`). Keep folders one level deep, and keep the entry point at the top of `src/` (`apps/factory-cli/src/cli.ts`).
+- Keep a module's tests beside it as `<module>.test.ts`. Put test doubles and fixtures that several tests share in `testing/`, beside `src/`, never inside it. `src/` holds only shipped code and its tests.
 - Keep platform entry points thin. A `vercel-*.ts` file or a CLI command reads its settings and calls a `create…Handler` or plain function that takes its dependencies (`fetch`, `now`, `log`, Board) as options. Tests call that function directly.
-- Packages export TypeScript source through named subpaths in `package.json` `exports`, with no build step and no barrel `index.ts`. Export a test double only through a subpath that says so (`./rehearsal`, `./deliveries`).
+- Packages export TypeScript source through named subpaths in `package.json` `exports`, with no build step and no barrel `index.ts`. Export a test double only through a `./testing/…` subpath (`./testing/board-gateway` in the bridge).
 - An agent's Eve configuration lives in its `agent/` folder. Its own code lives in `src/`.
 - Code moves to `packages/` only when a second package uses it.
 

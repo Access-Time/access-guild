@@ -1,4 +1,4 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["agent", "src"]
+  "include": ["agent", "src", "testing"]
 }

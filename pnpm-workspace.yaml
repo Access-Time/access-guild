@@ -2,7 +2,6 @@ packages:
   - agents/*
   - apps/*
   - packages/*
-  - infra
 
 onlyBuiltDependencies:
   - esbuild

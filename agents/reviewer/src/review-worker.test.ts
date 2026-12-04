@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ModelCheckRefused } from "@access-guild/agent-runtime/model-api";
-import { GATEWAY_ADMIN_SECRET } from "@access-guild/bridge/board-gateway";
+import { GATEWAY_ADMIN_SECRET } from "@access-guild/bridge/testing/board-gateway";
 import { formatReviewTaskText } from "@access-guild/contracts";
 import {
   parseReviewReport,
@@ -9,6 +9,14 @@ import {
 } from "@access-guild/contracts/review-report";
 import type { RepositoryRemote } from "@access-guild/repository-snapshot/workspace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  admitReviewTask,
+  type LocalBoard,
+  REVIEWER_PRINCIPAL,
+  reviewRequest,
+  startLocalBoard,
+} from "../testing/local-board.ts";
+import { aborted, failingReview, recordingAnalysis, until } from "../testing/worker-harness.ts";
 import { reviewerCredential } from "./board-access.ts";
 import { bridgeRepositorySource } from "./review-repository.ts";
 import {
@@ -19,14 +27,6 @@ import {
   type ReviewWorkerOptions,
   startReviewWorker,
 } from "./review-worker.ts";
-import {
-  admitReviewTask,
-  type LocalBoard,
-  REVIEWER_PRINCIPAL,
-  reviewRequest,
-  startLocalBoard,
-} from "./test-support/local-board.ts";
-import { aborted, failingReview, recordingAnalysis, until } from "./test-support/worker-harness.ts";
 
 const REVIEWER_ACTOR = `${REVIEWER_PRINCIPAL}+reviewer`;
 
@@ -673,10 +673,11 @@ describe("the reviewer's way to Board: the bridge's Board gateway", () => {
     );
     const halted = logged.find((line) => line.startsWith("halted:")) ?? "";
     expect(halted).toMatch(/Board gateway rejected this machine's session token \(401\)/);
-    expect(halted).toMatch(/pnpm factory setup/);
+    expect(halted).toContain("Pair this machine again with `pnpm factory setup`.");
+    expect(halted).not.toContain("pnpm factory up");
     expect(halted).not.toContain(board.reviewerToken);
 
-    // Halted until restarted: a task admitted once the gateway takes the token again stays ready.
+    // Halted until paired again: a task admitted once the gateway takes the token again stays ready.
     board.gateway.config.agentAdminSecret = GATEWAY_ADMIN_SECRET;
     const { id } = await admitReviewTask(board.bridge);
     await new Promise((resolve) => setTimeout(resolve, 1_500));

@@ -74,6 +74,20 @@ Unit tests and `pnpm validate` need no credentials. To run the factory itself, f
 
 Never commit secrets. The [coding standards](CODING_STANDARDS.md#credentials) say where each credential belongs.
 
+### Add an agent
+
+An agent is one Eve agent in its own container. The operator CLI handles every agent the same way. To add one:
+
+1. Add its role to `AGENT_ROLES` in `packages/contracts/src/agent-pairing.ts`.
+2. Add its definition to `apps/factory-cli/src/machine/agents.ts`: the default model and port, and the workspace packages it uses.
+3. Put its package in `agents/<role>/`, with a `Dockerfile` that takes the `AGENT_MODEL`, `AGENT_UID` and `AGENT_GID` build arguments and sets the `io.access-guild.model` label. Give it a `Dockerfile.dockerignore` that excludes everything, then lets in only its manifests, its sources and the workspace packages from step 2, without tests. A unit test checks that.
+4. Make its Eve agent answer a hello-world request with exactly `Hello world`. `verify` uses that turn. Start its work through `startAgentLifecycle` (`@access-guild/agent-runtime/agent-lifecycle`), with its own startup checks, such as `writableDirProblem` for each directory it writes. The lifecycle gives it pause, resume and the startup gate.
+5. Add its service to `compose.yaml`. Merge the `x-agent`, `x-agent-build-args` and `x-agent-environment` templates. Give it its own `<role>_eve_key` secret, port and volumes, and mount `<state dir>/<role>/control` read-only at `/run/control`.
+
+6. Add a build of its image to the `runtime-image` job in `.github/workflows/ci.yml`, with the root uid and gid refusal check.
+
+`bootstrap` then makes its operator key and control folder, `up` starts it, `pause` and `resume` control it, `verify` checks it, and CI checks its hardening, with no other CLI changes. Two parts are still reviewer-specific: the Board settings (`board-setup`, `BOARD_REVIEW_CHANNEL`) and some setup wording. An agent that needs its own Board channel needs CLI changes there. Every paired machine runs every agent role. This machine's model API key and agent key are shared by all agents.
+
 ## Coding agents
 
 You can use coding agents to help with a contribution. The same issue approval, coding standards and testing rules apply.
@@ -99,29 +113,25 @@ This marker is a reminder and a signal of pending review. Its presence or absenc
 
 Run the commands from the repository root.
 
-| Command                        | Purpose                                                                                                                                                    |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm validate`                | Run every check: format and lint (Biome), types, Vitest and builds. CI runs it on every pull request, checks `compose.yaml` and builds the reviewer image. |
-| `pnpm format`                  | Fix formatting.                                                                                                                                            |
-| `pnpm typecheck`               | Check types in all packages.                                                                                                                               |
-| `pnpm test`                    | Run the Vitest tests in all packages.                                                                                                                      |
-| `pnpm --filter <package> test` | Run one package's tests, for a shorter feedback cycle.                                                                                                     |
+| Command                        | Purpose                                                                                                                                                                                   |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm validate`                | Run every check: format and lint (Biome), types, Vitest and builds. CI runs it on every pull request to `master`, checks `compose.yaml` and its hardening, and builds the reviewer image. |
+| `pnpm format`                  | Fix formatting.                                                                                                                                                                           |
+| `pnpm typecheck`               | Check types in all packages.                                                                                                                                                              |
+| `pnpm test`                    | Run the Vitest tests in all packages.                                                                                                                                                     |
+| `pnpm --filter <package> test` | Run one package's tests, for a shorter feedback cycle.                                                                                                                                    |
 
 Add direct tests for new or changed logic. Add a regression test for a bug fix. Cover the observable behavior, the relevant boundary cases and the errors.
 
 Some changes also need a real acceptance run. Unit tests and container health alone do not prove them:
 
-| Change                                                                            | Run                                                                                               |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Agent runtime                                                                     | `pnpm factory up && pnpm factory verify --restart --provider-failure`                             |
-| Agent pairing, the agent registry or sessions                                     | The manual pairing proof in [setup Step 6](docs/setup.md#step-6-prove-the-hosted-path)            |
-| Review analysis or review tools                                                   | Add `--review` to `pnpm factory verify`                                                           |
-| Bridge                                                                            | `pnpm factory bridge-verify` on the deployed bridge (`--repository-access` for repository access) |
-| Publication                                                                       | `pnpm factory publication-verify`                                                                 |
-| Reviewer Board lifecycle                                                          | `pnpm factory board-verify`                                                                       |
-| What one part hands another (contracts, task labels, actors, publication records) | `infra/src/review-journey.test.ts`, then `pnpm factory journey-verify` before release             |
+| Change                                             | Run                                                                                                |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Agent runtime or lifecycle                         | `pnpm factory up && pnpm factory verify`, then `pause`, `up` and `resume`                          |
+| Agent pairing, the agent registry or sessions      | The manual pairing proof in [setup Step 6](docs/setup.md#step-6-prove-pairing)                     |
+| Bridge, publication or what one part hands another | A real review on the deployed bridge, as in [setup Step 7](docs/setup.md#step-7-first-real-review) |
 
-The [setup guide](docs/setup.md#step-6-prove-the-hosted-path) explains the hosted runs. They need a maintainer's bridge, so say in the pull request which ones you could not run. Documentation-only changes need a check of links, commands and accuracy. They do not need the test suites.
+The hosted checks need a maintainer's bridge, so say in the pull request which ones you could not run. Automated integration and end-to-end tests are planned (issue #29). Documentation-only changes need a check of links, commands and accuracy. They do not need the test suites.
 
 ## Submit a pull request
 

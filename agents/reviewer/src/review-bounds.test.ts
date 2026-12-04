@@ -2,20 +2,20 @@ import { parseReviewResult } from "@access-guild/contracts/review-report";
 import type { Board, MessageView } from "@vercel/board";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  admitReviewTask,
+  type Fault,
+  type LocalBoard,
+  REVIEWER_PRINCIPAL,
+  startLocalBoard,
+} from "../testing/local-board.ts";
+import { aborted, failingReview, recordingAnalysis, until } from "../testing/worker-harness.ts";
+import {
   type ReviewAnalysis,
   ReviewAnalysisError,
   type ReviewWorker,
   type ReviewWorkerOptions,
   startReviewWorker,
 } from "./review-worker.ts";
-import {
-  admitReviewTask,
-  type Fault,
-  type LocalBoard,
-  REVIEWER_PRINCIPAL,
-  startLocalBoard,
-} from "./test-support/local-board.ts";
-import { aborted, failingReview, recordingAnalysis, until } from "./test-support/worker-harness.ts";
 
 const REVIEWER_ACTOR = `${REVIEWER_PRINCIPAL}+reviewer`;
 

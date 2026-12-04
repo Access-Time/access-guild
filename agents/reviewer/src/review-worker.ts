@@ -5,6 +5,7 @@ import {
   type AttemptInput,
   type BoardWorker,
   type BoardWorkerOptions,
+  PAIR_AGAIN_INSTRUCTION,
   type RunAttempt,
   startBoardWorker,
   type TaskType,
@@ -42,7 +43,7 @@ export type ReviewAnalysisErrorKind = AttemptErrorKind;
 /**
  * A review outcome no retry can fix. `auth`/`config`: the reviewer itself cannot work (a
  * credential, a setting, the bridge rejecting its key): the task fails and the worker stops
- * claiming until the operator applies `fix` and restarts it. `access-refused`: this task's
+ * claiming until the operator applies `fix` and resumes it. `access-refused`: this task's
  * repository was refused (not enabled, App not installed or lacking Contents read, task not
  * bridge-admitted): the task fails with the reason and other work goes on. `needs-input`: a person
  * must answer the message's question before the review can go on; an unavailable optional
@@ -162,7 +163,7 @@ export function startReviewWorker(options: ReviewWorkerOptions): ReviewWorker {
     checkRefusal: (error) => (error instanceof ModelCheckRefused ? error : null),
     boardRefused: {
       cause: "Board gateway rejected this machine's session token (401)",
-      fix: "pair the machine again (`pnpm factory setup` with a new pairing code)",
+      instruction: PAIR_AGAIN_INSTRUCTION,
     },
   });
 }

@@ -6,11 +6,11 @@ import {
 import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { WEBHOOK_SECRET } from "../testing/deliveries.ts";
+import { type GitHubDouble, startGitHubDouble } from "../testing/github-double.ts";
 import type { BridgeConfig } from "./admission.ts";
 import { issueSessionToken } from "./agent-credentials.ts";
 import { createRepositoryAccessHandler } from "./repository-access.ts";
-import { WEBHOOK_SECRET } from "./test-support/deliveries.ts";
-import { type GitHubDouble, startGitHubDouble } from "./test-support/github-double.ts";
 
 const CHANNEL = "review";
 const ADMIN_SECRET = "agent-admin-secret-for-tests-0123456789abcdef";

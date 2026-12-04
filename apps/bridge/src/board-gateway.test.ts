@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { issueSessionToken } from "./agent-credentials.ts";
 import {
   type BoardGateway,
   GATEWAY_ADMIN_SECRET,
   startBoardGateway,
-} from "./test-support/board-gateway.ts";
-import { BRIDGE_PRINCIPAL } from "./test-support/bridge-board.ts";
+} from "../testing/board-gateway.ts";
+import { BRIDGE_PRINCIPAL } from "../testing/bridge-board.ts";
+import { issueSessionToken } from "./agent-credentials.ts";
 
 const CHANNEL = "review";
 const REVIEWER = `${BRIDGE_PRINCIPAL}+reviewer`;

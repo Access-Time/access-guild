@@ -3,14 +3,14 @@ import { parseReviewTaskText } from "@access-guild/contracts";
 import { type Board, BoardError, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { delivery, pullRequestEvent, sign, WEBHOOK_SECRET } from "./test-support/deliveries.ts";
+import { delivery, pullRequestEvent, sign, WEBHOOK_SECRET } from "../testing/deliveries.ts";
 import {
   APP_SLUG,
   type GitHubDouble,
   type PullRequestFixture,
   startGitHubDouble,
-} from "./test-support/github-double.ts";
-import { seedEarlierReviews } from "./test-support/review-tasks.ts";
+} from "../testing/github-double.ts";
+import { seedEarlierReviews } from "../testing/review-tasks.ts";
 import {
   BridgeConfigError,
   type BridgeOptions,

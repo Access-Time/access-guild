@@ -27,20 +27,20 @@ COPY agents/reviewer/src agents/reviewer/src
 WORKDIR /app/agents/reviewer
 # Eve compiles the model identity into its manifest at build time, so the model is
 # a build argument: reported and requested model always agree. Change it by rebuilding.
-ARG REVIEWER_MODEL=gpt-6.2-sol
-ENV REVIEWER_MODEL=${REVIEWER_MODEL}
-# Operators read the model the running reviewer was built with from this label.
-LABEL io.access-guild.reviewer.model=${REVIEWER_MODEL}
+ARG AGENT_MODEL=gpt-6.2-sol
+ENV REVIEWER_MODEL=${AGENT_MODEL}
+# Operators read the model the running agent was built with from this label.
+LABEL io.access-guild.model=${AGENT_MODEL}
 # On Linux hosts bootstrap passes the operator's uid/gid: bind-mounted 0400 secrets keep
 # host ownership, so `node` takes those ids to read them. 1000 is the image default.
 # The reviewer never runs as root: a uid/gid of 0 (or a zero-padded or non-numeric id) fails the build.
-ARG REVIEWER_UID=1000
-ARG REVIEWER_GID=1000
-RUN case "$REVIEWER_UID:$REVIEWER_GID" in \
-    0*|*:0*|*[!0-9:]*|:*|*:|*:*:*) echo "REVIEWER_UID/REVIEWER_GID must be non-zero numeric ids (got $REVIEWER_UID:$REVIEWER_GID); the reviewer never runs as root." >&2; exit 1;; \
+ARG AGENT_UID=1000
+ARG AGENT_GID=1000
+RUN case "$AGENT_UID:$AGENT_GID" in \
+    0*|*:0*|*[!0-9:]*|:*|*:|*:*:*) echo "AGENT_UID/AGENT_GID must be non-zero numeric ids (got $AGENT_UID:$AGENT_GID); the reviewer never runs as root." >&2; exit 1;; \
   esac \
-  && if [ "$REVIEWER_GID" != 1000 ]; then groupmod -o -g "$REVIEWER_GID" node; fi \
-  && if [ "$REVIEWER_UID" != 1000 ]; then usermod -o -u "$REVIEWER_UID" -g "$REVIEWER_GID" node; fi
+  && if [ "$AGENT_GID" != 1000 ]; then groupmod -o -g "$AGENT_GID" node; fi \
+  && if [ "$AGENT_UID" != 1000 ]; then usermod -o -u "$AGENT_UID" -g "$AGENT_GID" node; fi
 # Mount points: Eve's session store (tmpfs in Compose) and the repository cache volume.
 RUN pnpm build \
   && mkdir -p .eve/.workflow-data /var/lib/reviewer/repos \

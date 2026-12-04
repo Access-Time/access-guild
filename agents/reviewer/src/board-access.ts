@@ -107,7 +107,7 @@ export function reviewerCredential(
 ): ReviewerCredential {
   if (!hasContent(settings.agentKeyFile)) {
     throw new Error(
-      "This machine is not paired with the bridge: the reviewer agent key is empty. Pair it with `pnpm factory setup` (docs/setup.md), then `pnpm factory up`.",
+      "This machine is not paired with the bridge: the reviewer agent key is empty. Pair it with `pnpm factory setup` (docs/setup.md).",
     );
   }
   readAgentKey(settings.agentKeyFile, "Reviewer agent key");

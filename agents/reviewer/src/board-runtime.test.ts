@@ -3,11 +3,11 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GATEWAY_ADMIN_SECRET } from "@access-guild/bridge/board-gateway";
+import { GATEWAY_ADMIN_SECRET } from "@access-guild/bridge/testing/board-gateway";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { admitReviewTask, type LocalBoard, startLocalBoard } from "../testing/local-board.ts";
+import { until } from "../testing/worker-harness.ts";
 import { type BoardRuntime, startBoardRuntime } from "./board-runtime.ts";
-import { admitReviewTask, type LocalBoard, startLocalBoard } from "./test-support/local-board.ts";
-import { until } from "./test-support/worker-harness.ts";
 
 let board: LocalBoard;
 let eve: Server;
@@ -62,7 +62,8 @@ describe("the reviewer's Board runtime", () => {
   it("claims nothing and names the fix when the gateway rejects the session token", async () => {
     // The gateway checks tokens with another admin secret than the one that issued them.
     board.gateway.config.agentAdminSecret = "another-agent-admin-secret-0123456789";
-    runtime = startBoardRuntime(env());
+    const halts: string[] = [];
+    runtime = startBoardRuntime(env(), (reason) => halts.push(reason));
 
     const logged = await until(
       async () => lines,
@@ -70,7 +71,12 @@ describe("the reviewer's Board runtime", () => {
     );
     const refused = logged.find((line) => line.includes("halted:")) ?? "";
     expect(refused).toMatch(/Board gateway rejected this machine's session token \(401/);
-    expect(refused).toMatch(/pnpm factory setup/);
+    expect(refused).toContain("Pair this machine again with `pnpm factory setup`.");
+    expect(refused).not.toContain("pnpm factory up");
+    expect(halts).toHaveLength(1);
+    expect(halts[0]).toMatch(
+      /^config failure: Board gateway rejected this machine's session token \(401 [^)]*\)\. Pair this machine again with `pnpm factory setup`\.$/,
+    );
 
     board.gateway.config.agentAdminSecret = GATEWAY_ADMIN_SECRET;
     const { id } = await admitReviewTask(board.bridge);
@@ -97,7 +103,8 @@ describe("the reviewer's Board runtime", () => {
   it("claims nothing and says to pair again when the bridge revoked this machine", async () => {
     await board.pair("laptop");
     await board.revoke("laptop");
-    runtime = startBoardRuntime(env());
+    const halts: string[] = [];
+    runtime = startBoardRuntime(env(), (reason) => halts.push(reason));
 
     const logged = await until(
       async () => lines,
@@ -105,7 +112,12 @@ describe("the reviewer's Board runtime", () => {
     );
     const halted = logged.find((line) => line.includes("halted:")) ?? "";
     expect(halted).toMatch(/key_revoked/);
-    expect(halted).toMatch(/pnpm factory setup/);
+    expect(halted).toContain("Pair this machine again with `pnpm factory setup`.");
+    expect(halted).not.toContain("pnpm factory up");
+    expect(halts).toHaveLength(1);
+    expect(halts[0]).toMatch(
+      /^config failure: .*key_revoked.*\. Pair this machine again with `pnpm factory setup`\.$/,
+    );
     const { id } = await admitReviewTask(board.bridge);
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect((await board.bridge.thread(id)).message.task?.epoch).toBe(0);

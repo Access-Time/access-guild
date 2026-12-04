@@ -4,15 +4,7 @@ import { formatReviewResult, REVIEW_RESULT_SCHEMA } from "@access-guild/contract
 import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { BridgeConfig } from "./admission.ts";
-import {
-  PUBLISHER_PROFILE,
-  publicationMarker,
-  publicationWatcher,
-  publishCompletedReview,
-} from "./publication.ts";
-import { type PublicationRecord, publicationRecords } from "./publication-record.ts";
-import { APP_SLUG, type GitHubDouble, startGitHubDouble } from "./test-support/github-double.ts";
+import { APP_SLUG, type GitHubDouble, startGitHubDouble } from "../testing/github-double.ts";
 import {
   addReviewedPullRequest,
   bridgeConfig,
@@ -24,7 +16,15 @@ import {
   NEW_HEAD,
   reviewRequest,
   WEB,
-} from "./test-support/review-results.ts";
+} from "../testing/review-results.ts";
+import type { BridgeConfig } from "./admission.ts";
+import {
+  PUBLISHER_PROFILE,
+  publicationMarker,
+  publicationWatcher,
+  publishCompletedReview,
+} from "./publication.ts";
+import { type PublicationRecord, publicationRecords } from "./publication-record.ts";
 
 let github: GitHubDouble;
 let team: Board;

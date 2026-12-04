@@ -11,7 +11,9 @@
     "./bearer-auth": "./src/bearer-auth.ts",
     "./credentials": "./src/credentials.ts",
     "./eve-session": "./src/eve-session.ts",
-    "./model-api": "./src/model-api.ts"
+    "./model-api": "./src/model-api.ts",
+    "./agent-lifecycle": "./src/agent-lifecycle.ts",
+    "./writable-dir": "./src/writable-dir.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

@@ -12,7 +12,7 @@ export interface RepositoryRemote {
   token?: string;
   /** Plain HTTP (local test servers only). */
   allowHttp?: boolean;
-  /** A local path or git bundle (acceptance fixtures only). */
+  /** A local path (tests and rehearsals only). */
   allowFile?: boolean;
 }
 

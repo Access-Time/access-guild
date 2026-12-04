@@ -134,18 +134,18 @@ The wizard checks your tools, makes the local credentials, connects the model AP
 
 ## Repository layout
 
-| Path               | Holds                                                                                                                                                       |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents/reviewer/` | The reviewer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its review code.                                           |
-| `apps/bridge/`     | The bridge, its own Vercel project: webhook intake, the Board gateway, agent pairing, repository access and publication.                                    |
-| `packages/`        | Code that more than one package uses: `contracts/` (exchange schemas), `agent-runtime/`, `board-worker/` (Board task lifecycle) and `repository-snapshot/`. |
-| `infra/`           | The operator CLI (`pnpm factory …`): setup, credentials, model API setup, startup and acceptance runs.                                                      |
-| `compose.yaml`     | The self-hosted runtime: the agents' containers. The model API runs outside it.                                                                             |
-| `docs/`            | The [setup guide](docs/setup.md) and decision records (`adr/`).                                                                                             |
+| Path                | Holds                                                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents/reviewer/`  | The reviewer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its review code.                                           |
+| `apps/bridge/`      | The bridge, its own Vercel project: webhook intake, the Board gateway, agent pairing, repository access and publication.                                    |
+| `apps/factory-cli/` | The operator CLI (`pnpm factory …`): setup, credentials, model API setup, start, pause and resume of the agents, and the local `verify`.                    |
+| `packages/`         | Code that more than one package uses: `contracts/` (exchange schemas), `agent-runtime/`, `board-worker/` (Board task lifecycle) and `repository-snapshot/`. |
+| `compose.yaml`      | The self-hosted runtime: the agents' containers. The model API runs outside it.                                                                             |
+| `docs/`             | The [setup guide](docs/setup.md) and decision records (`adr/`).                                                                                             |
 
 ## Learn more
 
-- [Setup guide](docs/setup.md): the GitHub App, the Vercel bridge and the acceptance runs.
+- [Setup guide](docs/setup.md): the GitHub App, the Vercel bridge and the first checks.
 - [Glossary](GLOSSARY.md): the terms the code and docs use.
 
 ## Contributing

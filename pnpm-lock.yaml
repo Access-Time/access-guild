@@ -71,24 +71,27 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
 
-  infra:
+  apps/factory-cli:
     dependencies:
       '@access-guild/agent-runtime':
         specifier: workspace:*
-        version: link:../packages/agent-runtime
-      '@access-guild/bridge':
-        specifier: workspace:*
-        version: link:../apps/bridge
+        version: link:../../packages/agent-runtime
       '@access-guild/contracts':
         specifier: workspace:*
-        version: link:../packages/contracts
-      '@vercel/board':
-        specifier: 0.54.0
-        version: 0.54.0
+        version: link:../../packages/contracts
+      '@commander-js/extra-typings':
+        specifier: 15.1.0
+        version: 15.1.0(commander@15.1.0)
+      commander:
+        specifier: 15.1.0
+        version: 15.1.0
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
     devDependencies:
-      '@access-guild/reviewer':
+      '@access-guild/bridge':
         specifier: workspace:*
-        version: link:../agents/reviewer
+        version: link:../bridge
 
   packages/agent-runtime:
     dependencies:
@@ -229,6 +232,11 @@ packages:
     engines: {node: '>=14.21.3'}
     cpu: [x64]
     os: [win32]
+
+  '@commander-js/extra-typings@15.1.0':
+    resolution: {integrity: sha512-FsI7l5tFON52RyyDKyCkvwFl+peHZuP5TZ7AhxbDFGo/5T6KQd4+KE48aJ8jrDSSAQDvZ8hYKX47fmwZ5bGFNw==}
+    peerDependencies:
+      commander: ~15.1.0
 
   '@emnapi/core@2.0.0-beta.2':
     resolution: {integrity: sha512-MzCVoWtcg4Pm2B3je5mMvYMvj3MmBKw+fU7vbsJc9/iT8ip6/eYIHo/Dsm/mr+wsHB6SEyJDuxB09Yy6r/8+4A==}
@@ -829,6 +837,10 @@ packages:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
     engines: {node: '>=18'}
 
+  commander@15.1.0:
+    resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
+    engines: {node: '>=22.12.0'}
+
   cross-spawn@7.0.6:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
     engines: {node: '>= 8'}
@@ -1359,6 +1371,10 @@ snapshots:
   '@biomejs/cli-win32-x64@2.6.8':
     optional: true
 
+  '@commander-js/extra-typings@15.1.0(commander@15.1.0)':
+    dependencies:
+      commander: 15.1.0
+
   '@emnapi/core@2.0.0-beta.2':
     dependencies:
       '@emnapi/wasi-threads': 2.2.0
@@ -1705,6 +1721,8 @@ snapshots:
   assertion-error@2.0.1: {}
 
   chai@6.3.0: {}
+
+  commander@15.1.0: {}
 
   cross-spawn@7.0.6:
     dependencies:

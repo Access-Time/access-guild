@@ -1,15 +1,7 @@
 import { type Board, board, type MessageView, type Watcher } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { BridgeConfig } from "./admission.ts";
-import {
-  PUBLISHER_PROFILE,
-  type PublicationOutcome,
-  publicationWatcher,
-  publishCompletedReview,
-} from "./publication.ts";
-import { type PublicationRecord, publicationRecords } from "./publication-record.ts";
-import { type GitHubDouble, startGitHubDouble } from "./test-support/github-double.ts";
+import { type GitHubDouble, startGitHubDouble } from "../testing/github-double.ts";
 import {
   addReviewedPullRequest,
   bridgeConfig,
@@ -21,7 +13,15 @@ import {
   NEW_HEAD,
   REVIEWER_ACTOR,
   WEB,
-} from "./test-support/review-results.ts";
+} from "../testing/review-results.ts";
+import type { BridgeConfig } from "./admission.ts";
+import {
+  PUBLISHER_PROFILE,
+  type PublicationOutcome,
+  publicationWatcher,
+  publishCompletedReview,
+} from "./publication.ts";
+import { type PublicationRecord, publicationRecords } from "./publication-record.ts";
 
 /**
  * Delivery of completed reviews through the publication watcher alone: replayed and concurrent

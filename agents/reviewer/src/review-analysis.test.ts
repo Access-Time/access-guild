@@ -10,6 +10,14 @@ import {
   type RepositorySource,
 } from "@access-guild/repository-snapshot/workspace";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createFixtureRepository, type FixtureRepository } from "../testing/fixture-repository.ts";
+import { reviewRequest } from "../testing/local-board.ts";
+import {
+  type ScriptedEve,
+  type ScriptedMessage,
+  type ScriptedTurn,
+  startScriptedEve,
+} from "../testing/scripted-eve.ts";
 import { reviewAnalysis } from "./review-analysis.ts";
 import { repositoryWorkspace } from "./review-repository.ts";
 import {
@@ -18,17 +26,6 @@ import {
   type ReviewAnalysisInput,
   type ReviewAnalysisResult,
 } from "./review-worker.ts";
-import {
-  createFixtureRepository,
-  type FixtureRepository,
-} from "./test-support/fixture-repository.ts";
-import { reviewRequest } from "./test-support/local-board.ts";
-import {
-  type ScriptedEve,
-  type ScriptedMessage,
-  type ScriptedTurn,
-  startScriptedEve,
-} from "./test-support/scripted-eve.ts";
 
 const CLEAN_HEAD = {
   "src/payments.ts":

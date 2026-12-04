@@ -9,7 +9,7 @@ import { reviewTaskType } from "./review-worker.ts";
  * these exact texts, so the reviewer's task type must keep producing them byte for byte.
  */
 const golden = JSON.parse(
-  readFileSync(new URL("./test-support/review-records.golden.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../testing/review-records.golden.json", import.meta.url), "utf8"),
 ) as Record<string, string>;
 
 const head = "a".repeat(40);

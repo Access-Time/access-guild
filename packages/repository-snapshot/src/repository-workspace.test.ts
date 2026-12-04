@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { REVIEW_REQUEST_SCHEMA, type ReviewRequest } from "@access-guild/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type GitHttpServer, startGitHttpServer } from "../testing/git-http-server.ts";
 import { changedFiles, fileDiff, type RepositorySnapshot } from "./repository-snapshot.ts";
 import {
   RepositoryAccessRefused,
@@ -19,7 +20,6 @@ import {
   type SnapshotStore,
   SnapshotUnavailable,
 } from "./repository-workspace.ts";
-import { type GitHttpServer, startGitHttpServer } from "./test-support/git-http-server.ts";
 
 const fixtureGit = (dir: string, ...args: string[]) =>
   execFileSync("git", args, {

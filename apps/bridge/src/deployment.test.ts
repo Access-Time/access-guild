@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { parseReviewTaskText } from "@access-guild/contracts";
 import { agentKeyFingerprint, sessionChallenge } from "@access-guild/contracts/agent-pairing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { publicationRecords } from "./publication-record.ts";
-import { pullRequestEvent, sign } from "./test-support/deliveries.ts";
+import { pullRequestEvent, sign } from "../testing/deliveries.ts";
 import {
   AGENT_ADMIN_SECRET,
   BRIDGE_PRINCIPAL,
@@ -13,7 +12,8 @@ import {
   type Rehearsal,
   reviewerCompletes,
   startRehearsal,
-} from "./test-support/rehearsal.ts";
+} from "../testing/rehearsal.ts";
+import { publicationRecords } from "./publication-record.ts";
 
 const HEAD = "d".repeat(40);
 const PR = {

@@ -1,28 +1,26 @@
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eveSessions } from "@access-guild/agent-runtime/eve-session";
 import type { ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport, parseReviewResult } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { acceptanceFixtures } from "./acceptance-fixtures.ts";
-import { boardVerifyFixtures } from "./acceptance-review.ts";
-import { reviewerCredential } from "./board-access.ts";
-import { runtimeAnalysis } from "./board-runtime.ts";
-import { type ReviewWorker, startReviewWorker } from "./review-worker.ts";
 import {
   createFixtureRepository,
   type FixtureRepository,
   fixtureGit,
-} from "./test-support/fixture-repository.ts";
+} from "../testing/fixture-repository.ts";
 import {
   admitReviewTask,
   type LocalBoard,
   reviewRequest,
   startLocalBoard,
-} from "./test-support/local-board.ts";
-import { type ScriptedEve, startScriptedEve } from "./test-support/scripted-eve.ts";
-import { until } from "./test-support/worker-harness.ts";
+} from "../testing/local-board.ts";
+import { type ScriptedEve, startScriptedEve } from "../testing/scripted-eve.ts";
+import { until } from "../testing/worker-harness.ts";
+import { reviewerCredential } from "./board-access.ts";
+import { type RepositorySourceFor, runtimeAnalysis } from "./board-runtime.ts";
+import { type ReviewWorker, startReviewWorker } from "./review-worker.ts";
 
 let board: LocalBoard;
 let eve: ScriptedEve | undefined;
@@ -58,27 +56,15 @@ function requestOf(requestId: string): ReviewRequest {
   };
 }
 
-/** The bridge's request ids for the fixture PR's head: its automatic review and its retries. */
 const automaticId = () => `github:1:pr:${PR}:head:${repo.headSha}:automatic`;
-const retryId = (retry: number) => `${automaticId()}:retry-${retry}`;
 
-/** Stages the fixture repository for `requestId` the way `board-verify` does, as a git bundle. */
-async function stage(requestId: string, request: ReviewRequest) {
+const localRepository: RepositorySourceFor = () => {
   fixtureGit(repo.dir, "update-ref", `refs/pull/${PR}/head`, repo.headSha);
-  const bundle = join(repo.dir, "fixture.bundle");
-  fixtureGit(repo.dir, "bundle", "create", "-q", bundle, "main", `refs/pull/${PR}/head`);
-  await acceptanceFixtures(root).stage({
-    requestId,
-    bundle: readFileSync(bundle).toString("base64"),
-    repository: { id: request.repository.id, fullName: request.repository.fullName },
-    pullRequest: {
-      number: PR,
-      baseRef: "main",
-      baseSha: repo.baseSha,
-      headSha: repo.headSha,
-    },
-  });
-}
+  return {
+    remote: async () => ({ url: repo.gitDir, allowFile: true }),
+    ci: async () => ({ ci: null, unavailable: "The installation does not grant Checks read." }),
+  };
+};
 
 const reading = [
   { name: "list_changed_files", input: {} },
@@ -117,20 +103,17 @@ const review = {
   limitations: [],
 };
 
-/**
- * The reviewer's Board worker with the analysis its runtime builds; no bridge is configured.
- * Acceptance fixtures are on, as `board-verify` needs, unless `fixtures` is false.
- */
-async function startReviewer({ fixtures = true }: { fixtures?: boolean } = {}) {
+async function startReviewer(sourceFor?: RepositorySourceFor) {
   eve = await startScriptedEve(root, () => ({ calls: reading, result: review }));
   worker = startReviewWorker({
     board: board.reviewer,
     channel: "review",
     trustedProducer: board.trustedProducer,
     analysis: runtimeAnalysis(
-      { REVIEW_WORKSPACE_DIR: root, ...(fixtures ? { REVIEW_ACCEPTANCE_FIXTURES: "on" } : {}) },
+      { REVIEW_WORKSPACE_DIR: root },
       eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "reviewer" }),
       reviewerCredential(board.settings),
+      sourceFor,
     ),
     log: (line) => logs.push(line),
     retryDelayMs: 0,
@@ -139,59 +122,11 @@ async function startReviewer({ fixtures = true }: { fixtures?: boolean } = {}) {
 
 const taskOf = async (id: string) => (await board.bridge.thread(id)).message.task;
 
-describe("staged acceptance fixtures", () => {
-  it("serves nothing from a staged record that is not a fixture record", async () => {
-    const request = requestOf(retryId(1));
-    await stage(request.requestId, request);
-    const fixtures = acceptanceFixtures(root);
-    expect(fixtures.sourceFor(request)).not.toBeNull();
-
-    const [record] = readdirSync(join(root, "acceptance-fixtures")).filter((file) =>
-      file.endsWith(".json"),
-    );
-    writeFileSync(
-      join(root, "acceptance-fixtures", record ?? ""),
-      JSON.stringify({ requestId: request.requestId }),
-    );
-    expect(fixtures.sourceFor(request)).toBeNull();
-  });
-
-  it("refuses to stage while the reviewer runs with acceptance fixtures off", async () => {
-    const request = requestOf(retryId(5));
-    const fixture = {
-      requestId: request.requestId,
-      bundle: "",
-      repository: { id: request.repository.id, fullName: request.repository.fullName },
-      pullRequest: { number: PR, baseRef: "main", baseSha: repo.baseSha, headSha: repo.headSha },
-    };
-    for (const value of [undefined, "", "off", "true", "ON"]) {
-      await expect(
-        boardVerifyFixtures(
-          { stage: [fixture] },
-          { REVIEW_WORKSPACE_DIR: root, REVIEW_ACCEPTANCE_FIXTURES: value },
-        ),
-      ).rejects.toThrow(/REVIEW_ACCEPTANCE_FIXTURES=on/);
-    }
-    expect(readdirSync(root)).not.toContain("acceptance-fixtures");
-    await expect(
-      boardVerifyFixtures(
-        { stage: [fixture] },
-        { REVIEW_WORKSPACE_DIR: root, REVIEW_ACCEPTANCE_FIXTURES: "on" },
-      ),
-    ).resolves.toEqual({ staged: 1 });
-    await expect(
-      boardVerifyFixtures({ clear: true }, { REVIEW_WORKSPACE_DIR: root }),
-    ).resolves.toEqual({ cleared: true });
-    expect(readdirSync(root)).not.toContain("acceptance-fixtures");
-  });
-});
-
 describe("review tasks worked through the reviewer's real analysis", () => {
-  it("completes a bridge-admitted task staged by board-verify with the report its analysis made of the fixture snapshot", async () => {
-    const requestId = retryId(2);
+  it("completes a bridge-admitted task with the report its analysis made of the PR's snapshot", async () => {
+    const requestId = automaticId();
     const request = requestOf(requestId);
-    await stage(requestId, request);
-    await startReviewer();
+    await startReviewer(localRepository);
     const { id } = await admitReviewTask(board.bridge, request);
 
     const task = await until(
@@ -217,18 +152,7 @@ describe("review tasks worked through the reviewer's real analysis", () => {
     expect(report.ruleChanges?.[0]).toMatchObject({ path: "CODING_STANDARDS.md" });
   }, 30_000);
 
-  it("refuses to stage anything but a bridge request id", async () => {
-    for (const requestId of ["board-verify:run-1:trusted", "acceptance:a1", `${automaticId()} `]) {
-      await expect(stage(requestId, requestOf(requestId))).rejects.toThrow(
-        /only bridge review requests/,
-      );
-    }
-  });
-
-  it("serves a bridge-admitted request with nothing staged for it through the bridge", async () => {
-    // Staged for a retry of the head's review; its first attempt is not.
-    const staged = requestOf(retryId(3));
-    await stage(staged.requestId, staged);
+  it("reads the PR through the bridge, and fails as configuration without BRIDGE_URL", async () => {
     const bridged = requestOf(automaticId());
     await startReviewer();
     const { id } = await admitReviewTask(board.bridge, bridged);
@@ -247,42 +171,5 @@ describe("review tasks worked through the reviewer's real analysis", () => {
       5_000,
     );
     expect(log).toMatch(/halted: .*pnpm factory setup/);
-  }, 30_000);
-
-  it("serves a staged bridge request through the bridge while acceptance fixtures are off", async () => {
-    const request = requestOf(retryId(6));
-    await stage(request.requestId, request);
-    await startReviewer({ fixtures: false });
-    const { id } = await admitReviewTask(board.bridge, request);
-
-    const task = await until(
-      () => taskOf(id),
-      (state) => state?.state === "failed",
-      20_000,
-    );
-    expect(task?.reason).toMatch(/BRIDGE_URL/);
-    expect(eve?.sessions).toEqual([]);
-  }, 30_000);
-
-  it("does not serve a bridge request whose staged fixture names other commits", async () => {
-    const request = requestOf(retryId(4));
-    await stage(request.requestId, request);
-    const moved = {
-      ...request,
-      pullRequest: {
-        ...request.pullRequest,
-        head: { ...request.pullRequest.head, sha: "c".repeat(40) },
-      },
-    };
-    await startReviewer();
-    const { id } = await admitReviewTask(board.bridge, moved);
-
-    const task = await until(
-      () => taskOf(id),
-      (state) => state?.state === "failed",
-      20_000,
-    );
-    expect(task?.reason).toMatch(/BRIDGE_URL/);
-    expect(eve?.sessions).toEqual([]);
   }, 30_000);
 });

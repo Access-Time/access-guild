@@ -142,7 +142,7 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
     if (response.status === 401) {
       // The bridge does not know this reviewer: every task would be refused alike.
       throw new RepositoryAccessUnconfigured(
-        `bridge rejected the reviewer's session (401${reason ? `: ${reason}` : ""}); pair this machine again (\`pnpm factory setup\` with a new pairing code), then \`pnpm factory up\``,
+        `bridge rejected the reviewer's session (401${reason ? `: ${reason}` : ""}); pair this machine again (\`pnpm factory setup\` with a new pairing code)`,
       );
     }
     if (response.status === 403 || response.status === 404) {
