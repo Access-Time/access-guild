@@ -3,13 +3,13 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ReviewToolName, reviewTools } from "../src/review-tools.ts";
+import { type ReviewAgent, type ReviewToolName, reviewTools } from "../src/tools/review-tools.ts";
 
 export const OPERATOR_KEY = "operator-key-for-tests";
 
 /** What the scripted model does in one turn: tool calls, then a structured result or a reply. */
 export interface ScriptedTurn {
-  calls?: { name: ReviewToolName | string; input: object }[];
+  calls?: { name: ReviewToolName | string; input: object; agent?: ReviewAgent }[];
   result?: unknown;
   reply?: string;
   outcome?: "completed" | "failed";
@@ -99,7 +99,7 @@ export async function startScriptedEve(
     }
     const facts: object[] = [{ type: "turn.started", data: { sequence: session.turns } }];
     let n = 0;
-    for (const { name, input } of turn.calls ?? []) {
+    for (const { name, input, agent } of turn.calls ?? []) {
       const callId = `call_${sessionId}_${session.turns}_${n++}`;
       facts.push({
         type: "call.requested",
@@ -108,7 +108,10 @@ export async function startScriptedEve(
       const handler = tools[name as ReviewToolName];
       try {
         if (!handler) throw new Error(`Tool ${name} is not available`);
-        const output = await handler(input as never, session.attempt ?? null);
+        const output = await handler(input as never, session.attempt ?? null, {
+          agent: agent ?? "reviewer",
+          sessionId: agent && agent !== "reviewer" ? `${sessionId}_${agent}` : sessionId,
+        });
         facts.push({ type: "call.settled", data: { callId, outcome: "completed", output } });
       } catch (error) {
         facts.push({

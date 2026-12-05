@@ -20,7 +20,7 @@ export type RetrievedDescription =
 
 export interface RetrievedRequirements {
   sources: RetrievedSource[];
-  /** Read only when some source was retrieved: the Spec pass needs the PR's stated scope. */
+  /** Read only when some source was retrieved: the reviewer needs the PR's stated scope. */
   description?: RetrievedDescription;
 }
 

@@ -69,7 +69,7 @@ export const reviewFinding = z
 
 /**
  * One requirement source the review request referenced, as the reviewer's trusted code retrieved
- * it: the version of the content the Spec pass read, or why it could not be read. Never fetched
+ * it: the version of the content the spec subagent read, or why it could not be read. Never fetched
  * by the model, never guessed when inaccessible.
  */
 export const requirementSource = z
@@ -96,10 +96,10 @@ export const requirementSource = z
       })
       .strict()
       .optional(),
-    /** How much of the retrieved text the Spec pass read, from its own tool records. */
+    /** How much of the retrieved text the spec subagent read, from its own tool records. */
     read: z.enum(["complete", "partial", "none"]).optional(),
     /**
-     * The Spec pass's judgement of the source: `applied` states requirements in this PR's scope;
+     * The reviewer's judgement of the source: `applied` states requirements in this PR's scope;
      * `context-only` informs scope without in-scope requirements; `not-requirements`, `ambiguous`
      * and `conflicting` are disclosed rather than reviewed against.
      */
@@ -141,7 +141,7 @@ const axisResult = z
   .object({ verdict: z.enum(["PASS", "FAIL", "INCOMPLETE"]), rationale: text() })
   .strict();
 
-/** Disagreeing findings or evidence the synthesis found, and whether it resolved them. */
+/** Disagreeing findings or evidence the reviewer found, and whether it resolved them. */
 export const reviewContradiction = z
   .object({
     findings: z.array(text(200)).max(10),
@@ -249,7 +249,7 @@ export const reviewReport = z
     explanation: text(),
     /** The review's result in one to three sentences, for people: what it found, not what it did. */
     summary: text(600).optional(),
-    /** The explainer's walkthrough; absent when the explainer pass did not finish. */
+    /** The explainer subagent's walkthrough, when the review has one. */
     walkthrough: reviewWalkthrough.optional(),
     coverage: z
       .object({
@@ -267,7 +267,7 @@ export const reviewReport = z
     inspection: reviewInspection.optional(),
     ruleChanges: z.array(ruleChange).max(100).optional(),
     externalEvidence: z.array(externalEvidence).max(20).optional(),
-    /** Each pass's own result, so a Standards PASS and a Spec FAIL stay distinct. */
+    /** Each axis's own result, so a standards PASS and a spec FAIL stay distinct. */
     assessments: z
       .object({ standards: axisResult.optional(), spec: axisResult.optional() })
       .strict()

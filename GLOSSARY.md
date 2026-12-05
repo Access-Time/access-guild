@@ -16,7 +16,7 @@ _Avoid_: Integration (for a source)
 What a Board worker needs from its agent: the task kind (the `kind` label and the prefix of its records, such as `review-attempt`), the request, the result contract and the words its replies use. Recovery reads records already on Board, so a task type's kind and words never change once its tasks exist.
 
 **Attempt**:
-One run of a task under a valid claim, in fresh Eve sessions. An attempt is never continued. After a crash, restart or lost lease, the next claim starts a new attempt. A review attempt is the reviewer's kind of attempt.
+One run of a task under a valid claim, in a fresh Eve session. An attempt is never continued. After a crash, restart or lost lease, the next claim starts a new attempt. A review attempt is the reviewer's kind of attempt.
 _Avoid_: Resume (that word names the end of a pause), rerun
 
 **Execution budget**:
@@ -50,8 +50,15 @@ _Avoid_: Review comment
 **INCOMPLETE**:
 Has two meanings. As a report's verdict, the review ran but could not read what it needed: the task completes with that report. As the `review-incomplete` marker, the execution budget ran out before any report: the task fails.
 
+**Review depth**:
+How far the reviewer agent takes one review. `trivial` is a small documentation-only change that the agent reads itself. `full` sends the change to the explorer, standards, spec and explainer subagents. Code refuses a trivial depth that the change does not allow.
+
+**Report correction**:
+A message the reviewer's code sends back to the review session when the agent's report fails a check. The agent fixes its own report. Code never rewrites it.
+_Avoid_: Retry (that word names a new attempt)
+
 **Walkthrough**:
-The explainer pass's account of a change for people. It sees the diff but not the findings, and judges nothing. The bridge posts it as one PR comment, before the review.
+The explainer subagent's account of a change for people. It sees the diff but not the findings, and judges nothing. The bridge posts it as one PR comment, before the review.
 
 **Superseded review task**:
 A review task whose head is no longer the PR's head. The bridge labels and cancels it unless it already completed. Its result is never published as the current review.

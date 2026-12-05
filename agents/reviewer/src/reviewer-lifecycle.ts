@@ -4,8 +4,8 @@ import {
   startAgentLifecycle,
 } from "@access-guild/agent-runtime/agent-lifecycle";
 import { writableDirProblem } from "@access-guild/agent-runtime/writable-dir";
-import { startBoardRuntime } from "./board-runtime.ts";
-import { DEFAULT_WORKSPACE_DIR } from "./review-tools.ts";
+import { startBoardRuntime } from "./board/board-runtime.ts";
+import { DEFAULT_WORKSPACE_DIR } from "./tools/review-tools.ts";
 
 export function startReviewerLifecycle(
   env: NodeJS.ProcessEnv = process.env,

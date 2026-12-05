@@ -3,7 +3,7 @@ import type {
   ReviewAnalysis,
   ReviewAnalysisInput,
   ReviewAnalysisResult,
-} from "../src/review-worker.ts";
+} from "../src/board/review-worker.ts";
 
 /** A performed review whose code verdict is FAIL: a successful review, not a failed task. */
 export const failingReview: ReviewAnalysisResult = {
