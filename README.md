@@ -9,9 +9,10 @@ A self-hosted AI development factory. Its agents are built on Eve and run in Doc
 
 ## Agents
 
-| Agent                                 | Does                                                                                         |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [Reviewer](agents/reviewer/README.md) | Reviews pull requests against the repository's own rules and linked requirements. Read-only. |
+| Agent                                   | Does                                                                                                       |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| [Reviewer](agents/reviewer/README.md)   | Reviews pull requests against the repository's own rules and linked requirements. Read-only.               |
+| [Explainer](agents/explainer/README.md) | Writes a walkthrough of each pull request for people: what changed, how it works and the risks. Read-only. |
 
 ## How it fits together
 
@@ -44,9 +45,9 @@ flowchart LR
 
 **The bridge** is a Vercel project and the only public part of the factory. It has three jobs:
 
-1. **Intake.** It checks that each event is genuine, for example its signature, and turns it into a task on Board.
+1. **Intake.** It checks that each event is genuine, for example its signature, and turns it into tasks on Board. Each new PR head gets two tasks: a review task for the reviewer and an explain task for the explainer.
 2. **Access.** Agents reach Board only through the bridge's Board gateway. Each machine pairs its own key with the bridge once and then uses short-lived session tokens. When an agent works on a task, the bridge gives it access to that task's source and nothing else, such as a read-only token for one repository that expires.
-3. **Publication.** When an agent completes a task, the bridge posts the result back to the source, such as a review on the pull request.
+3. **Publication.** When an agent completes a task, the bridge posts the result back to the source, such as a review on the pull request or the walkthrough comment.
 
 The bridge holds every source credential (the GitHub App key, for example) and the Board access. Today it serves GitHub (`apps/bridge`).
 
@@ -82,7 +83,7 @@ sequenceDiagram
 ```
 
 1. **The admin secret** lives in two places only: the bridge's Vercel project and your trusted machine. You set it once.
-2. **A pairing code** comes from the trusted machine with `pnpm factory pair create --name <machine> --agents reviewer`. It works once, for 10 minutes, for that name and those agents.
+2. **A pairing code** comes from the trusted machine with `pnpm factory pair create --name <machine> --agents reviewer,explainer`. It works once, for 10 minutes, for that name and those agents.
 3. **The new machine** enters the code in `pnpm factory setup`. It makes its own key pair. The private key never leaves the machine. The bridge keeps only the public key.
 4. **The agent registry** is a private Board channel. The bridge writes one record for each machine and trusts only records it wrote itself.
 5. **Session tokens** last 15 minutes. The machine signs a request with its key to get one. The token's role decides what the agent may do on Board.
@@ -134,14 +135,15 @@ The wizard checks your tools, makes the local credentials, connects the model AP
 
 ## Repository layout
 
-| Path                | Holds                                                                                                                                                       |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents/reviewer/`  | The reviewer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its review code.                                           |
-| `apps/bridge/`      | The bridge, its own Vercel project: webhook intake, the Board gateway, agent pairing, repository access and publication.                                    |
-| `apps/factory-cli/` | The operator CLI (`pnpm factory …`): setup, credentials, model API setup, start, pause and resume of the agents, and the local `verify`.                    |
-| `packages/`         | Code that more than one package uses: `contracts/` (exchange schemas), `agent-runtime/`, `board-worker/` (Board task lifecycle) and `repository-snapshot/`. |
-| `compose.yaml`      | The self-hosted runtime: the agents' containers. The model API runs outside it.                                                                             |
-| `docs/`             | The [setup guide](docs/setup.md) and decision records (`adr/`).                                                                                             |
+| Path                | Holds                                                                                                                                                                                                                                                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `agents/reviewer/`  | The reviewer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its agent worker definition and report checks.                                                                                                                                                                                |
+| `agents/explainer/` | The explainer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its agent worker definition and walkthrough checks.                                                                                                                                                                          |
+| `apps/bridge/`      | The bridge, its own Vercel project: webhook intake, the Board gateway, agent pairing, repository access and publication.                                                                                                                                                                                                       |
+| `apps/factory-cli/` | The operator CLI (`pnpm factory …`): setup, credentials, model API setup, start, pause and resume of the agents, and the local `verify`.                                                                                                                                                                                       |
+| `packages/`         | Code that more than one package uses. Each package imports only the packages before it: `contracts/` (exchange schemas), `agent-runtime/` (one agent process), `agent-worker/` (the agent worker pipeline and Board task lifecycle) and `repository/` (snapshots, requirement sources, snapshot tools and pull request parts). |
+| `compose.yaml`      | The self-hosted runtime: the agents' containers. The model API runs outside it.                                                                                                                                                                                                                                                |
+| `docs/`             | The [setup guide](docs/setup.md) and decision records (`adr/`).                                                                                                                                                                                                                                                                |
 
 ## Learn more
 

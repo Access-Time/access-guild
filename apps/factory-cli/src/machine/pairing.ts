@@ -311,12 +311,21 @@ export async function registryBearer(options: RegistryBearerOptions): Promise<st
       `No admin secret at ${adminFile} and this machine is not paired: pass --admin-secret-file, or run \`pnpm factory setup\`.`,
     );
   }
-  return agentSession({
-    bridgeUrl: options.bridgeUrl,
-    keyFile: join(machine.FACTORY_STATE_DIR, AGENT_KEY_FILE),
-    role: AGENT_ROLES[0],
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-  }).token();
+  let refusal: AgentSessionRefused | undefined;
+  for (const role of AGENT_ROLES) {
+    try {
+      return await agentSession({
+        bridgeUrl: options.bridgeUrl,
+        keyFile: join(machine.FACTORY_STATE_DIR, AGENT_KEY_FILE),
+        role,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      }).token();
+    } catch (error) {
+      if (!(error instanceof AgentSessionRefused && error.code === "role_not_paired")) throw error;
+      refusal = error;
+    }
+  }
+  throw refusal;
 }
 
 export async function listAgents(options: BridgeCall & { bearer: string }): Promise<AgentView[]> {

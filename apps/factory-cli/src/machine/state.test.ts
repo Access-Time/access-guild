@@ -53,16 +53,25 @@ describe("credential bootstrap", () => {
   it("provisions machine keys and each agent's operator key with private permissions and no provider credential", () => {
     const result = bootstrapState({ stateDir, envFile, host: mac });
 
-    const eveKey = read(join(stateDir, "reviewer/eve-key")).trim();
-    expect(eveKey.length).toBeGreaterThanOrEqual(32);
+    for (const agent of ["reviewer", "explainer"]) {
+      expect(read(join(stateDir, `${agent}/eve-key`)).trim().length).toBeGreaterThanOrEqual(32);
+    }
+    expect(read(join(stateDir, "reviewer/eve-key"))).not.toBe(
+      read(join(stateDir, "explainer/eve-key")),
+    );
     expect(read(join(stateDir, "model-key"))).toBe("");
     expect(read(join(stateDir, "agent-key"))).toBe("");
-    expect(readdirSync(stateDir).sort()).toEqual(["agent-key", "model-key", "reviewer"]);
+    expect(readdirSync(stateDir).sort()).toEqual([
+      "agent-key",
+      "explainer",
+      "model-key",
+      "reviewer",
+    ]);
 
-    for (const dir of [stateDir, join(stateDir, "reviewer")]) {
+    for (const dir of [stateDir, join(stateDir, "reviewer"), join(stateDir, "explainer")]) {
       expect(mode(dir)).toBe(0o700);
     }
-    for (const file of ["reviewer/eve-key", "model-key", "agent-key"]) {
+    for (const file of ["reviewer/eve-key", "explainer/eve-key", "model-key", "agent-key"]) {
       expect(mode(join(stateDir, file))).toBe(0o400);
     }
     expect(result.created).toBe(true);
@@ -75,6 +84,8 @@ describe("credential bootstrap", () => {
       FACTORY_STATE_DIR: stateDir,
       REVIEWER_MODEL: "gpt-6.1-sol",
       REVIEWER_PORT: "3002",
+      EXPLAINER_MODEL: "gpt-6.2-sol",
+      EXPLAINER_PORT: "3003",
       FACTORY_UID: "1000",
       FACTORY_GID: "1000",
     });
@@ -220,7 +231,7 @@ describe("reviewer Board setup", () => {
   it("bootstraps no Board credential, leaving the Board worker off", () => {
     bootstrapState({ stateDir, envFile, host: mac });
 
-    expect(readComposeSettings(envFile).BOARD_REVIEW_CHANNEL).toBeUndefined();
+    expect(readComposeSettings(envFile).BOARD_CHANNEL).toBeUndefined();
   });
 
   it("writes the review channel and the bridge producer actor for a bridge principal or that actor", () => {
@@ -230,7 +241,7 @@ describe("reviewer Board setup", () => {
       trustedProducer: PRODUCER,
     });
     expect(readComposeSettings(envFile)).toMatchObject({
-      BOARD_REVIEW_CHANNEL: "review",
+      BOARD_CHANNEL: "review",
       BOARD_TRUSTED_PRODUCER: PRODUCER,
     });
     configureBoard({ envFile, channel: "review", producer: PRODUCER });
@@ -244,7 +255,7 @@ describe("reviewer Board setup", () => {
     bootstrapState({ stateDir, envFile, host: mac });
 
     expect(loadComposeSettings(envFile, {})).toMatchObject({
-      BOARD_REVIEW_CHANNEL: "review",
+      BOARD_CHANNEL: "review",
       BOARD_TRUSTED_PRODUCER: PRODUCER,
     });
   });

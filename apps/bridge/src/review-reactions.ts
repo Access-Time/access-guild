@@ -1,18 +1,10 @@
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
-import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
+import { REVIEW_TASK_KIND, SUPERSEDED_BY_LABEL } from "@access-guild/contracts/pull-request-task";
 import type { Board, MessageView } from "@vercel/board";
 import type { BridgeConfig } from "./admission.ts";
 import { GitHubApp, type ReactionContent } from "./github-app.ts";
+import { isBridgeTask } from "./supersession.ts";
 
-/**
- * PR reactions show a review's progress on GitHub: 👀 from the task's first claim while its review
- * is under way (a release for another claim, as when the model API is unavailable, keeps
- * it), then the verdict's reaction once its review is published; a failed task loses its 👀. Each
- * one replaces the bridge's others, so the PR shows one at a time, for its latest review. They
- * are a courtesy, not a record: Board's publication record and the GitHub review are the record.
- * Every reaction call is best effort, and a failure is logged, never a failed claim or
- * publication.
- */
 export const REVIEWING_REACTION: ReactionContent = "eyes";
 
 const VERDICT_REACTIONS = {
@@ -23,49 +15,30 @@ const VERDICT_REACTIONS = {
 
 export type ReviewVerdict = keyof typeof VERDICT_REACTIONS;
 
-/** Every reaction the bridge puts on a PR: a new one replaces all the others, so one shows. */
 export const REVIEW_REACTIONS: readonly ReactionContent[] = [
   REVIEWING_REACTION,
   ...Object.values(VERDICT_REACTIONS),
 ];
 
-/** The reaction that replaces 👀 once the verdict's review is published. */
 export function verdictReaction(verdict: ReviewVerdict): ReactionContent {
   return VERDICT_REACTIONS[verdict];
 }
 
-/** The only permission a reaction token carries: PR reactions go with writing pull requests. */
 const REACTION_PERMISSIONS = { pull_requests: "write" } as const;
 const DEFAULT_DEADLINE_MS = 10_000;
 
-/** Whether a Board message is the root of a review task this bridge's producer admitted. */
-export function isBridgeReviewTask(root: MessageView, channel: string, producer: string): boolean {
-  return (
-    !!root.task &&
-    root.re === null &&
-    root.channel === channel &&
-    root.labels.kind === "review" &&
-    root.from === null &&
-    root.task.by === producer
-  );
-}
+const isBridgeReviewTask = (root: MessageView, channel: string, producer: string) =>
+  isBridgeTask(root, channel, producer, REVIEW_TASK_KIND);
 
 export interface ReactionOptions {
-  /** The review channel the watcher follows. */
   channel: string;
-  /** Throws a `BridgeConfigError` naming what is missing; never echoes values. */
   config: () => BridgeConfig;
-  /** The bridge producer's actor, the only one whose review tasks get reactions. */
   producerActor: () => Promise<string>;
   githubFetch?: typeof fetch;
   log?: (entry: Record<string, unknown>) => void;
   deadlineMs?: number;
 }
 
-/**
- * One reaction change on a PR, with its own installation token: removes the App's own reactions
- * of the kinds named, then adds one when asked. Throws what GitHub answered.
- */
 export async function changePullRequestReactions(
   request: Pick<ReviewRequest, "repository" | "pullRequest">,
   change: { remove?: readonly ReactionContent[]; add?: ReactionContent },
@@ -98,12 +71,6 @@ export async function changePullRequestReactions(
   if (change.add) await github.addPullRequestReaction(token, repository, number, change.add);
 }
 
-/**
- * Puts 👀 on the PR of a review task the reviewer claimed for the first time (`epoch` 1). Only a
- * review task this bridge's producer admitted, still claimed or released for another claim, gets
- * one; anything else is ignored. A later claim of the same task makes no GitHub call: its first
- * claim put 👀 there, and nothing but its end removes it. Never throws.
- */
 export async function reactToClaim(
   taskId: string,
   epoch: number,
@@ -147,11 +114,6 @@ export async function reactToClaim(
   }
 }
 
-/**
- * Takes 👀 off the PR of a review task that failed: no review of it will be published. Only a
- * review task this bridge's producer admitted, still failed and not superseded, loses it; a
- * superseded task's PR shows the newer head's progress instead. Never throws.
- */
 export async function withdrawClaimReaction(
   taskId: string,
   context: ReactionOptions & { board: Board },

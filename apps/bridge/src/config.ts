@@ -10,10 +10,6 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
   return value;
 }
 
-/**
- * The bridge's settings from its Vercel project environment, read per delivery. Secrets
- * (`GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_PRIVATE_KEY` and `AGENT_ADMIN_SECRET`) live only there; errors name the setting, never its value.
- */
 export function configFromEnvironment(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
   let allowedRepositories: string[];
   try {
@@ -22,37 +18,31 @@ export function configFromEnvironment(env: NodeJS.ProcessEnv = process.env): Bri
     if (error instanceof RepositoryPolicyError) throw new BridgeConfigError(error.message);
     throw error;
   }
-  const channel = required(env, "BOARD_REVIEW_CHANNEL");
+  const channel = required(env, "BOARD_CHANNEL");
   return {
     webhookSecret: required(env, "GITHUB_WEBHOOK_SECRET"),
     appId: required(env, "GITHUB_APP_ID"),
-    // Environment variable editors often keep a pasted PEM's newlines as `\n`.
     privateKey: required(env, "GITHUB_APP_PRIVATE_KEY").replaceAll("\\n", "\n"),
     allowedRepositories,
-    reviewChannel: channel,
+    boardChannel: channel,
     githubApiUrl: (env.GITHUB_API_URL?.trim() || "https://api.github.com").replace(/\/+$/, ""),
     ...agentAccess(env),
     ...(env.BOARD_REVIEWER_ACTOR?.trim() ? { reviewerActor: env.BOARD_REVIEWER_ACTOR.trim() } : {}),
+    ...(env.BOARD_EXPLAINER_ACTOR?.trim()
+      ? { explainerActor: env.BOARD_EXPLAINER_ACTOR.trim() }
+      : {}),
   };
 }
 
-/**
- * The Board gateway's settings, read per request: the review channel it narrows every call to,
- * and `AGENT_ADMIN_SECRET`, checked where it is used. It needs no GitHub settings.
- */
 export function boardGatewayConfigFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): BoardGatewayConfig {
   return {
-    reviewChannel: required(env, "BOARD_REVIEW_CHANNEL"),
+    boardChannel: required(env, "BOARD_CHANNEL"),
     ...agentAccess(env),
   };
 }
 
-/**
- * The agent pairing routes' settings, read per request: `AGENT_ADMIN_SECRET`, checked where it is
- * used, and the agent registry channel (`BOARD_AGENT_REGISTRY_CHANNEL`, `agents` by default).
- */
 export function agentsConfigFromEnvironment(env: NodeJS.ProcessEnv = process.env): AgentsConfig {
   const channel = env.BOARD_AGENT_REGISTRY_CHANNEL?.trim() || DEFAULT_REGISTRY_CHANNEL;
   if (!/^[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/.test(channel)) {
@@ -64,7 +54,6 @@ export function agentsConfigFromEnvironment(env: NodeJS.ProcessEnv = process.env
   };
 }
 
-/** `AGENT_ADMIN_SECRET` when set; each route checks it. */
 function agentAccess(env: NodeJS.ProcessEnv): { agentAdminSecret?: string } {
   return env.AGENT_ADMIN_SECRET ? { agentAdminSecret: env.AGENT_ADMIN_SECRET } : {};
 }

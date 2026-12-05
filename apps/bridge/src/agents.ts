@@ -31,35 +31,21 @@ import {
   RegistryConflict,
 } from "./agent-registry.ts";
 
-/**
- * The query parameter a deployment rewrite carries the path below `/api/agents` in, when the
- * function sees the rewritten URL rather than the one the caller sent.
- */
 export const AGENTS_PATH_PARAM = "agents-path";
 
-/** Bodies are a few hundred bytes; anything above this is refused before it is parsed. */
 const MAX_BODY_BYTES = 4096;
-/** `seen` is relabeled at most this often per key, so token renewals stay one Board read. */
 const SEEN_INTERVAL_MS = 5 * 60_000;
 
 export interface AgentsConfig {
-  /** `AGENT_ADMIN_SECRET`; checked where it is used, never echoed. */
   agentAdminSecret?: string | undefined;
-  /** `BOARD_AGENT_REGISTRY_CHANNEL`, `agents` by default. */
   registryChannel: string;
 }
 
 export interface AgentsOptions {
-  /** Throws a `BridgeConfigError` naming what is missing; never echoes values. */
   config: () => AgentsConfig;
-  /** The bridge's Board handle as its `registry` profile, narrowed to the registry channel. */
   board: RegistryBoard;
   log?: (entry: Record<string, unknown>) => void;
   now?: () => number;
-  /**
-   * Requests one caller may make per minute to the routes that take a pairing code or a signature,
-   * counted in this function instance only: a brake on guessing, not a guarantee.
-   */
   attemptsPerMinute?: number;
 }
 
@@ -73,19 +59,6 @@ class Refusal extends Error {
   }
 }
 
-/**
- * The agent pairing routes, under `/api/agents`:
- *
- * - `POST /pairing-codes` (admin secret): a one-use pairing code for a machine's name and roles;
- * - `POST /pair` (pairing code): records the machine's public key in the agent registry;
- * - `POST /session` (signature): a session token for one role of a paired, active key;
- * - `POST /rotate` (signatures by the old and the new key): replaces the machine's key;
- * - `GET /` (admin secret or session token): the registry's machines;
- * - `POST /revoke` (admin secret): ends every active key of a machine.
- *
- * The admin secret, pairing codes, signatures and session tokens are never logged. Codes and
- * tokens are stateless (see `agent-credentials.ts`); the registry on Board is the only record.
- */
 export function createAgentsHandler(
   options: AgentsOptions,
 ): (request: Request) => Promise<Response> {
@@ -309,7 +282,6 @@ export function createAgentsHandler(
     }
   };
 
-  /** A signed request is accepted only near the bridge's clock, so a captured one soon expires. */
   function fresh(timestamp: number) {
     if (Math.abs(now() / 1000 - timestamp) > SIGNATURE_WINDOW_S) {
       throw new Refusal(
@@ -321,10 +293,6 @@ export function createAgentsHandler(
   }
 }
 
-/**
- * The active registry entry of `fingerprint` that signed `challenge`. The signature is checked
- * before the status, so only the key's holder learns that it was revoked.
- */
 async function signedBy(
   registry: AgentRegistry,
   fingerprint: string,
@@ -350,7 +318,6 @@ async function signedBy(
   return known;
 }
 
-/** The path below `/api/agents`, from the URL the caller sent or the rewrite's parameter. */
 function agentsPath(url: URL): string {
   if (url.pathname.startsWith(`${AGENTS_ROUTE}/`)) {
     return `/${url.pathname.slice(AGENTS_ROUTE.length + 1).replace(/\/+$/, "")}`;
@@ -359,7 +326,6 @@ function agentsPath(url: URL): string {
   return `/${(rewritten ?? "").replace(/^\/+|\/+$/g, "")}`;
 }
 
-/** The caller's address as Vercel's edge reports it; only for counting attempts. */
 function clientAddress(request: Request): string {
   return (
     request.headers.get("x-real-ip") ??
@@ -368,7 +334,6 @@ function clientAddress(request: Request): string {
   );
 }
 
-/** A per-instance sliding window: at most `max` attempts per key in any minute. */
 function rateLimit(max: number, now: () => number): (key: string) => boolean {
   const seen = new Map<string, number[]>();
   return (key) => {

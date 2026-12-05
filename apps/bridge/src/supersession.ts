@@ -1,59 +1,50 @@
-import { SUPERSEDED_BY_LABEL } from "@access-guild/contracts/review-task";
+import {
+  PULL_REQUEST_TASK_KINDS,
+  SUPERSEDED_BY_LABEL,
+} from "@access-guild/contracts/pull-request-task";
 import { type Board, BoardError, type MessageView } from "@vercel/board";
 
-/** The Board operations supersession uses, on the bridge producer's own handle. */
 export type SupersessionBoard = Pick<Board, "label"> & {
   tasks: Pick<Board["tasks"], "list" | "cancel">;
 };
 
 export interface PullRequestTasks {
   channel: string;
-  /** `owner/name` as the bridge labels its review tasks. */
   repository: string;
   pr: number;
-  /** Actor that made the bridge's review tasks; others' tasks are never touched. */
   producerActor: string;
 }
 
 const PAGE = 50;
 const MAX_PAGES = 10;
-/** Review tasks of one PR that supersession reads at most. */
-export const MAX_REVIEW_TASKS = PAGE * MAX_PAGES;
-/** Task states nothing more happens in; a superseded one is only labelled. */
+export const MAX_PULL_REQUEST_TASKS = PAGE * MAX_PAGES;
 const FINISHED = new Set(["completed", "canceled"]);
 
-/**
- * The PR has more review tasks than {@link reviewTasksOf} reads. Board lists them oldest first,
- * so the newest work, which supersession must see, is the part left unread.
- */
-export class ReviewTasksTruncated extends Error {
+export class PullRequestTasksTruncated extends Error {
   constructor() {
     super(
-      `more than ${MAX_REVIEW_TASKS} review tasks on Board for the PR; only the oldest ${MAX_REVIEW_TASKS} are read, so newer work cannot be superseded`,
+      `more than ${MAX_PULL_REQUEST_TASKS} review and explain tasks on Board for the PR; only the oldest ${MAX_PULL_REQUEST_TASKS} are read, so newer work cannot be superseded`,
     );
-    this.name = "ReviewTasksTruncated";
+    this.name = "PullRequestTasksTruncated";
   }
 }
 
-/**
- * Every review task the bridge made for one PR, in any state. Throws `ReviewTasksTruncated`
- * rather than answer with only part of them.
- */
-export async function reviewTasksOf(board: SupersessionBoard, of: PullRequestTasks) {
+const KINDS: ReadonlySet<string> = new Set(PULL_REQUEST_TASK_KINDS);
+
+export async function pullRequestTasksOf(board: SupersessionBoard, of: PullRequestTasks) {
   const found: MessageView[] = [];
   let after: string | undefined;
   const page = (limit: number) =>
     board.tasks.list({
       channel: of.channel,
       state: "all",
-      label: { kind: "review", repository: of.repository, pr: String(of.pr) },
+      label: { repository: of.repository, pr: String(of.pr) },
       limit,
       ...(after === undefined ? {} : { after }),
     });
   for (let read = 0; ; read++) {
     if (read === MAX_PAGES) {
-      // Every page was full: one more read tells a PR at the limit from one past it.
-      if ((await page(1)).tasks.length > 0) throw new ReviewTasksTruncated();
+      if ((await page(1)).tasks.length > 0) throw new PullRequestTasksTruncated();
       break;
     }
     const { tasks, cursor } = await page(PAGE);
@@ -61,13 +52,27 @@ export async function reviewTasksOf(board: SupersessionBoard, of: PullRequestTas
     if (tasks.length < PAGE) break;
     after = cursor;
   }
-  return found.filter((task) => task.task?.by === of.producerActor);
+  return found.filter(
+    (task) => task.task?.by === of.producerActor && KINDS.has(task.labels?.kind ?? ""),
+  );
 }
 
-/**
- * The tasks a supersession pass for `head` would still act on: tasks for another head that are
- * not yet labelled superseded, or labelled but still unfinished.
- */
+export function isBridgeTask(
+  root: MessageView,
+  channel: string,
+  producer: string,
+  kind: string,
+): boolean {
+  return (
+    !!root.task &&
+    root.re === null &&
+    root.channel === channel &&
+    root.labels.kind === kind &&
+    root.from === null &&
+    root.task.by === producer
+  );
+}
+
 export function obsoleteTasks(tasks: readonly MessageView[], head: string): MessageView[] {
   return tasks.filter(
     (task) =>
@@ -77,11 +82,6 @@ export function obsoleteTasks(tasks: readonly MessageView[], head: string): Mess
   );
 }
 
-/**
- * Cancels an obsolete task so its claim ends and it can never be reopened, and labels it with
- * the head that replaced it. Its thread, replies and any result stay as they are. Both writes
- * tolerate a concurrent delivery or worker having finished the task first.
- */
 async function supersede(board: SupersessionBoard, task: MessageView, head: string) {
   if (!FINISHED.has(task.task?.state ?? "")) {
     await board.tasks.cancel(task.id, `superseded by head ${head}`).catch((error: unknown) => {
@@ -100,24 +100,17 @@ async function supersede(board: SupersessionBoard, task: MessageView, head: stri
   }
 }
 
-/**
- * Records that the PR's review tasks for other heads are obsolete. The current head is read
- * only after the tasks are listed, so a task is superseded only for a head that was no longer
- * current after the task existed: a delivery that read an older head can never supersede newer
- * work, however late it arrives. `alsoConsider` covers a task just created that a trailing list
- * may not show yet. `listed` is the PR's tasks when the caller already listed them; it must have
- * listed them before this call, so the current head is still read after the list. Returns the
- * head treated as current and the tasks superseded now.
- */
 export async function supersedeObsoleteTasks(
   board: SupersessionBoard,
   of: PullRequestTasks,
   currentHead: () => Promise<string | null>,
-  alsoConsider?: MessageView,
+  alsoConsider: readonly MessageView[] = [],
   listed?: readonly MessageView[],
 ): Promise<{ head: string | null; superseded: string[] }> {
-  const tasks = listed ? [...listed] : await reviewTasksOf(board, of);
-  if (alsoConsider && !tasks.some((task) => task.id === alsoConsider.id)) tasks.push(alsoConsider);
+  const tasks = listed ? [...listed] : await pullRequestTasksOf(board, of);
+  for (const created of alsoConsider) {
+    if (!tasks.some((task) => task.id === created.id)) tasks.push(created);
+  }
   const head = await currentHead();
   if (head === null) return { head, superseded: [] };
   const obsolete = obsoleteTasks(tasks, head);

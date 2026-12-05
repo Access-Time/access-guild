@@ -17,38 +17,23 @@ import { type BridgeBoard, REGISTRY_CHANNEL, startBridgeBoard } from "./bridge-b
 import { WEBHOOK_SECRET } from "./deliveries.ts";
 import { type GitHubDouble, startGitHubDouble } from "./github-double.ts";
 
-/** The bridge project's `AGENT_ADMIN_SECRET` in the gateway harness. */
 export const GATEWAY_ADMIN_SECRET = "agent-admin-secret-for-gateway-0123456789";
 
-/**
- * The Board gateway served over real HTTP in front of a local Board that authenticates the
- * gateway as the bridge's principal. Callers reach Board at `url` with a session token,
- * as the reviewer reaches the deployed bridge. It proves the gateway's allowlist, identity and
- * narrowing against real Board semantics, never hosted behavior.
- */
 export interface BoardGateway {
-  /** The gateway's Board API URL: a caller's `BOARD_URL`. */
   url: string;
-  /** The bridge's agent pairing routes on the same origin (`<bridge>/api/agents`). */
   agentsUrl: string;
-  /** The agent pairing routes' settings, changeable between requests. */
   agents: AgentsConfig;
-  /** The board behind the gateway, with every request that reached it. */
   board: BridgeBoard;
-  /** The bridge producer (`<bridge principal>+bridge`), which admits review tasks. */
   producer: Board;
-  /** The gateway's settings, changeable between requests as the project's environment is. */
   config: BoardGatewayConfig;
-  /** The gateway's log lines, in order. */
   logs: Record<string, unknown>[];
   close(): Promise<void>;
 }
 
 export async function startBoardGateway(channel = "review"): Promise<BoardGateway> {
   const bridgeBoard = await startBridgeBoard(channel);
-  // Made while BOARD_URL and BOARD_TOKEN name the bridge, as the deployment's handle is.
   const bridge = board();
-  const gateway = await serveBoardGateway({ board: bridge, reviewChannel: channel });
+  const gateway = await serveBoardGateway({ board: bridge, boardChannel: channel });
 
   return {
     url: gateway.url,
@@ -65,48 +50,25 @@ export async function startBoardGateway(channel = "review"): Promise<BoardGatewa
   };
 }
 
-/** The Board gateway function served over real HTTP, as the deployed bridge serves it. */
 export interface ServedBoardGateway {
-  /** The gateway's Board API URL (`<bridge>/api/board-gateway`): a caller's `BOARD_URL`. */
   url: string;
-  /**
-   * The bridge's agent pairing routes on the same origin (`<bridge>/api/agents`), with
-   * `GATEWAY_ADMIN_SECRET` as `AGENT_ADMIN_SECRET`, keeping the registry as the bridge's
-   * `registry` profile.
-   */
   agentsUrl: string;
-  /** The agent pairing routes' settings, changeable between requests. */
   agents: AgentsConfig;
-  /** The gateway's settings, changeable between requests as the project's environment is. */
   config: BoardGatewayConfig;
-  /** The gateway's log lines, in order. */
   logs: Record<string, unknown>[];
-  /**
-   * With `repositoryAccess`: the bridge's repository-access route on the same origin
-   * (`<bridge>/api/github/repository-access`), backed by a GitHub double.
-   */
   repositoryAccess?: { url: string; github: GitHubDouble };
   close(): Promise<void>;
 }
 
-/**
- * Serves the Board gateway in front of `board`, the bridge deployment's own Board handle, with
- * `GATEWAY_ADMIN_SECRET` as its `AGENT_ADMIN_SECRET`, and the agent pairing routes beside it. Callers in other packages (the reviewer's
- * harness) put it between their Board client and a local Board. With `repositoryAccess`, the
- * bridge's repository-access route is served beside it on the same origin, as one deployment
- * serves both, reading review tasks through the bridge producer's handle; it grants
- * `allowedRepositories` from a GitHub double. `now` is the clock both routes check session tokens
- * against.
- */
 export async function serveBoardGateway(options: {
   board: BoardGatewayBoard;
-  reviewChannel?: string;
+  boardChannel?: string;
   repositoryAccess?: { board: RepositoryAccessBoard; allowedRepositories: readonly string[] };
   now?: () => number;
 }): Promise<ServedBoardGateway> {
-  const reviewChannel = options.reviewChannel ?? "review";
+  const boardChannel = options.boardChannel ?? "review";
   const config: BoardGatewayConfig = {
-    reviewChannel,
+    boardChannel,
     agentAdminSecret: GATEWAY_ADMIN_SECRET,
   };
   const agentsConfig: AgentsConfig = {
@@ -139,9 +101,8 @@ export async function serveBoardGateway(options: {
               appId: github.appId,
               privateKey: github.privateKey,
               allowedRepositories: options.repositoryAccess?.allowedRepositories ?? [],
-              reviewChannel,
+              boardChannel,
               githubApiUrl: github.url,
-              // The bridge checks agents alike on both routes.
               ...(config.agentAdminSecret ? { agentAdminSecret: config.agentAdminSecret } : {}),
             }),
             board: options.repositoryAccess.board,

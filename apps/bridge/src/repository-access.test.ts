@@ -14,16 +14,19 @@ import { createRepositoryAccessHandler } from "./repository-access.ts";
 
 const CHANNEL = "review";
 const ADMIN_SECRET = "agent-admin-secret-for-tests-0123456789abcdef";
-/** A session token the bridge issued to the paired reviewer machine `laptop`. */
 const SESSION_TOKEN = issueSessionToken(ADMIN_SECRET, {
   name: "laptop",
   role: "reviewer",
   fingerprint: "0123456789abcdef",
 }).token;
+const EXPLAINER_TOKEN = issueSessionToken(ADMIN_SECRET, {
+  name: "laptop",
+  role: "explainer",
+  fingerprint: "0123456789abcdef",
+}).token;
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
 const WEB = { id: 1001, fullName: "acme/web" };
-/** Everything a review can use; admission's own permissions stay as they were. */
 const REVIEW_PERMISSIONS = {
   metadata: "read",
   pull_requests: "read",
@@ -32,7 +35,6 @@ const REVIEW_PERMISSIONS = {
   checks: "read",
   statuses: "read",
 } as const;
-/** What a grant carries: reads a review uses (issues for linked requirements), never anything writable. */
 const GRANTED = {
   contents: "read",
   metadata: "read",
@@ -82,7 +84,7 @@ function config(overrides: Partial<BridgeConfig> = {}): BridgeConfig {
     appId: github.appId,
     privateKey: github.privateKey,
     allowedRepositories: ["acme/web"],
-    reviewChannel: CHANNEL,
+    boardChannel: CHANNEL,
     githubApiUrl: github.url,
     agentAdminSecret: ADMIN_SECRET,
     ...overrides,
@@ -134,10 +136,10 @@ function reviewRequest(repository = WEB): ReviewRequest {
   };
 }
 
-async function reviewTask(producer = bridge, repository = WEB): Promise<string> {
+async function reviewTask(producer = bridge, repository = WEB, kind = "review"): Promise<string> {
   const { task } = await producer.tasks.create(CHANNEL, {
     text: formatReviewTaskText(reviewRequest(repository)),
-    labels: { kind: "review", repository: repository.fullName, pr: "12", head: HEAD },
+    labels: { kind, repository: repository.fullName, pr: "12", head: HEAD },
     noSync: true,
   });
   return task.id;
@@ -264,5 +266,43 @@ describe("repository access for a claimed review task", () => {
       expect(response.status).toBe(500);
       expect(((await response.json()) as Answer).reason).toMatch(/AGENT_ADMIN_SECRET/);
     }
+  });
+});
+
+describe("repository access per agent role", () => {
+  const asExplainer = `Bearer ${EXPLAINER_TOKEN}`;
+
+  async function claimedOfKind(kind: string): Promise<string> {
+    const id = await reviewTask(bridge, WEB, kind);
+    await team.as(kind === "explain" ? "explainer" : "reviewer").tasks.claim(id, { lease: 300 });
+    return id;
+  }
+
+  it("grants an explainer session for an explain task it holds", async () => {
+    const id = await claimedOfKind("explain");
+
+    const response = await handler()(request(id, asExplainer));
+
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as Answer).permissions).toEqual(GRANTED);
+    expect(logs.at(-1)).toMatchObject({ outcome: "granted", agent: "laptop", taskId: id });
+  });
+
+  it("never grants a role through the other kind's task", async () => {
+    const review = await claimedOfKind("review");
+    const explain = await claimedOfKind("explain");
+
+    const explainerOnReview = await handler()(request(review, asExplainer));
+    const reviewerOnExplain = await handler()(request(explain));
+
+    expect(explainerOnReview.status).toBe(403);
+    expect(((await explainerOnReview.json()) as Answer).reason).toBe(
+      "not a task of kind explain this bridge admitted",
+    );
+    expect(reviewerOnExplain.status).toBe(403);
+    expect(((await reviewerOnExplain.json()) as Answer).reason).toBe(
+      "not a task of kind review this bridge admitted",
+    );
+    expect(github.mintedTokens).toEqual([]);
   });
 });

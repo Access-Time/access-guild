@@ -3,24 +3,17 @@ import { z } from "zod";
 
 const API_VERSION = "2026-03-10";
 
-/** The installation cannot reach the repository or PR: not selected, uninstalled or too few permissions. */
 export class GitHubAccessDenied extends Error {}
-/** GitHub rejected the App's own credentials: a deployment configuration problem. */
 export class GitHubAppRejected extends Error {}
-/** GitHub did not answer usefully in time; the delivery can be retried. */
 export class GitHubUnavailable extends Error {}
-/** GitHub refused a review as unprocessable (422), such as a comment off the diff. Nothing was made. */
 export class GitHubReviewRefused extends Error {}
 
-/** A changed file of a PR as GitHub lists it; `patch` is absent for binary or oversized diffs. */
 export interface PullRequestFile {
   filename: string;
   status: string;
   patch?: string;
 }
 
-/** A submitted PR review as GitHub reports it. */
-/** A PR comment (an issue comment) as GitHub identifies it. */
 export interface IssueComment {
   id: number;
   url: string;
@@ -33,10 +26,8 @@ const issueCommentResponse = z.object({
   user: z.object({ login: z.string(), type: z.string() }).nullable().optional(),
 });
 
-/** The review kinds the bridge submits: an approval for a PASS, a comment otherwise. */
 export type ReviewEvent = "APPROVE" | "COMMENT";
 
-/** The PR reactions the bridge uses: 👀 while reviewing, then the verdict's. */
 export type ReactionContent = "eyes" | "+1" | "-1" | "confused";
 
 export interface PullRequestReview {
@@ -48,7 +39,6 @@ export interface PullRequestReview {
   author: { login: string; type: string } | null;
 }
 
-/** An inline review comment: a line, or a range ending at `line`, on the PR head's side. */
 export interface ReviewComment {
   path: string;
   line: number;
@@ -74,9 +64,7 @@ const toReview = (review: z.infer<typeof reviewResponse>): PullRequestReview => 
   author: review.user ?? null,
 });
 
-/** GitHub lists at most 3000 files of a PR, 100 a page. */
 const MAX_FILE_PAGES = 30;
-/** Reviews of a PR read when looking for a publication's own, 100 a page. */
 const MAX_REVIEW_PAGES = 10;
 
 export interface GitHubAppOptions {
@@ -87,7 +75,6 @@ export interface GitHubAppOptions {
   fetch?: typeof fetch;
 }
 
-/** Current PR state as GitHub reports it, trimmed to what admission decides on. */
 export interface PullRequestState {
   number: number;
   url: string;
@@ -103,7 +90,6 @@ export interface PullRequestState {
   base: { sha: string; ref: string; repositoryId: number };
 }
 
-/** Fields of GitHub's pull request object admission reads; a deleted head repository is null. */
 const pullRequestResponse = z.object({
   number: z.number().int().positive(),
   html_url: z.string(),
@@ -122,7 +108,6 @@ const PER_PAGE = 100;
 
 const b64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 
-/** App JWT per GitHub's rules: RS256, issued 60 s in the past for clock drift, under 10 min. */
 function appJwt(appId: string, privateKey: string, now = Math.floor(Date.now() / 1000)): string {
   const unsigned = `${b64url({ alg: "RS256", typ: "JWT" })}.${b64url({ iat: now - 60, exp: now + 540, iss: appId })}`;
   let key: ReturnType<typeof createPrivateKey>;
@@ -134,7 +119,6 @@ function appJwt(appId: string, privateKey: string, now = Math.floor(Date.now() /
   return `${unsigned}.${sign("RSA-SHA256", Buffer.from(unsigned), key).toString("base64url")}`;
 }
 
-/** Scoped GitHub App access: one repository, read-only, per admission. */
 export class GitHubApp {
   readonly #options: GitHubAppOptions;
 
@@ -169,7 +153,6 @@ export class GitHubApp {
     }
     if (response.status === 401)
       throw new GitHubAppRejected("GitHub rejected the App credentials.");
-    // GitHub signals rate limits with 403 or 429 plus these headers; those are retryable.
     const limited =
       (response.status === 403 || response.status === 429) &&
       (response.headers.get("x-ratelimit-remaining") === "0" ||
@@ -185,11 +168,6 @@ export class GitHubApp {
     return parsed.data;
   }
 
-  /**
-   * An installation token limited to one repository, by id or by `owner/name`, with read access
-   * to pull requests. GitHub refuses repositories the installation was not granted, which is the
-   * installation check.
-   */
   async installationToken(
     installationId: number,
     repository: number | string,
@@ -209,7 +187,6 @@ export class GitHubApp {
     return token;
   }
 
-  /** The installation that reaches the repository, with the App permissions it accepted. */
   async repositoryInstallationGrant(
     repositoryFullName: string,
   ): Promise<{ id: number; permissions: Record<string, string> }> {
@@ -225,10 +202,6 @@ export class GitHubApp {
     return { id, permissions: permissions ?? {} };
   }
 
-  /**
-   * A read-only installation token for one repository id, with its expiry. Never logged or
-   * stored by the bridge: it is handed to the caller that asked for it and nowhere else.
-   */
   async readToken(
     installationId: number,
     repositoryId: number,
@@ -270,7 +243,6 @@ export class GitHubApp {
     };
   }
 
-  /** The App's own login on GitHub, `<slug>[bot]`, which the reviews it creates are by. */
   async botLogin(): Promise<string> {
     const { appId, privateKey } = this.#options;
     const { slug } = await this.#request(
@@ -281,10 +253,6 @@ export class GitHubApp {
     return `${slug}[bot]`;
   }
 
-  /**
-   * The PR's changed files with their patches, as GitHub places review comments against them.
-   * `truncated` says GitHub's 3000-file listing limit left some unread.
-   */
   async pullRequestFiles(
     token: string,
     repositoryFullName: string,
@@ -312,7 +280,6 @@ export class GitHubApp {
     return { files, truncated: true };
   }
 
-  /** The PR's submitted reviews, oldest first, reading at most 1000. */
   async pullRequestReviews(
     token: string,
     repositoryFullName: string,
@@ -331,7 +298,6 @@ export class GitHubApp {
     return reviews;
   }
 
-  /** One review of the PR as GitHub reports it now. */
   async pullRequestReview(
     token: string,
     repositoryFullName: string,
@@ -347,10 +313,6 @@ export class GitHubApp {
     );
   }
 
-  /**
-   * Submits a review on one commit of the PR: an approval or a comment, never a change request.
-   * A 422 (such as a comment off the diff) throws `GitHubReviewRefused`: nothing was made.
-   */
   async createReview(
     token: string,
     repositoryFullName: string,
@@ -389,7 +351,6 @@ export class GitHubApp {
     );
   }
 
-  /** Dismisses one approval on a PR, with the reason people see on it. */
   async dismissReview(
     token: string,
     repositoryFullName: string,
@@ -405,7 +366,6 @@ export class GitHubApp {
     );
   }
 
-  /** The App's own reactions of one kind on a PR (as an issue), at most the first 100. */
   async ownPullRequestReactions(
     token: string,
     repositoryFullName: string,
@@ -421,7 +381,6 @@ export class GitHubApp {
     return listed.filter((reaction) => reaction.user?.login === login).map(({ id }) => id);
   }
 
-  /** Adds a reaction to a PR (as an issue). GitHub answers 200 when the App already added it. */
   async addPullRequestReaction(
     token: string,
     repositoryFullName: string,
@@ -439,7 +398,6 @@ export class GitHubApp {
     );
   }
 
-  /** Removes one reaction from a PR (as an issue). */
   async deletePullRequestReaction(
     token: string,
     repositoryFullName: string,
@@ -454,7 +412,6 @@ export class GitHubApp {
     );
   }
 
-  /** The App's own comment on a PR (as an issue) whose body contains `marker`, if it has one. */
   async findOwnIssueComment(
     token: string,
     repositoryFullName: string,
@@ -477,7 +434,6 @@ export class GitHubApp {
     return undefined;
   }
 
-  /** Posts a comment on a PR (as an issue). */
   async createIssueComment(
     token: string,
     repositoryFullName: string,
@@ -493,7 +449,6 @@ export class GitHubApp {
     return { id: made.id, url: made.html_url };
   }
 
-  /** Replaces the body of one comment the App made. */
   async updateIssueComment(
     token: string,
     repositoryFullName: string,

@@ -81,12 +81,15 @@ An agent is one Eve agent in its own container. The operator CLI handles every a
 1. Add its role to `AGENT_ROLES` in `packages/contracts/src/agent-pairing.ts`.
 2. Add its definition to `apps/factory-cli/src/machine/agents.ts`: the default model and port, and the workspace packages it uses.
 3. Put its package in `agents/<role>/`, with a `Dockerfile` that takes the `AGENT_MODEL`, `AGENT_UID` and `AGENT_GID` build arguments and sets the `io.access-guild.model` label. Give it a `Dockerfile.dockerignore` that excludes everything, then lets in only its manifests, its sources and the workspace packages from step 2, without tests. A unit test checks that.
-4. Make its Eve agent answer a hello-world request with exactly `Hello world`. `verify` uses that turn. Start its work through `startAgentLifecycle` (`@access-guild/agent-runtime/agent-lifecycle`), with its own startup checks, such as `writableDirProblem` for each directory it writes. The lifecycle gives it pause, resume and the startup gate.
-5. Add its service to `compose.yaml`. Merge the `x-agent`, `x-agent-build-args` and `x-agent-environment` templates. Give it its own `<role>_eve_key` secret, port and volumes, and mount `<state dir>/<role>/control` read-only at `/run/control`.
+4. Make its Eve agent answer a hello-world request with exactly `Hello world`. `verify` uses that turn.
+5. Write its agent worker definition in `src/<role>.ts` with `defineAgentWorker` (`@access-guild/agent-worker`). Give it the role, the task (kind, reply words and deadline setting), the brief, the output schema (zod), the result and the contract. Add a workspace only when the task needs one, such as `pullRequestWorkspace` (`@access-guild/repository/pull-request-workspace`) for a PR snapshot.
+6. Put the agent's own checks in their own module. A check returns only problems that the model can fix. The pipeline sends them back to the same session as a correction.
+7. Start the agent from `agent/instrumentation/board-worker.ts` with `defineInstrumentation(agentWorkerInstrumentation(<definition>))`. The pipeline gives it the lifecycle: pause, resume, the startup gate and a check that its workspace is writable.
+8. Add tests: its checks, its attempt through a scripted Eve, one integration test on a local Board and a golden test of its Board records.
+9. Add its service to `compose.yaml`. Merge the `x-agent`, `x-agent-build-args` and `x-agent-environment` templates. Give it its own `<role>_eve_key` secret, port and volumes, and mount `<state dir>/<role>/control` read-only at `/run/control`.
+10. Add a build of its image to the `runtime-image` job in `.github/workflows/ci.yml`, with the root uid and gid refusal check.
 
-6. Add a build of its image to the `runtime-image` job in `.github/workflows/ci.yml`, with the root uid and gid refusal check.
-
-`bootstrap` then makes its operator key and control folder, `up` starts it, `pause` and `resume` control it, `verify` checks it, and CI checks its hardening, with no other CLI changes. Two parts are still reviewer-specific: the Board settings (`board-setup`, `BOARD_REVIEW_CHANNEL`) and some setup wording. An agent that needs its own Board channel needs CLI changes there. Every paired machine runs every agent role. This machine's model API key and agent key are shared by all agents.
+`bootstrap` then makes its operator key and control folder, `up` starts it, `pause` and `resume` control it, `verify` checks it, and CI checks its hardening, with no other CLI changes. Two parts are still reviewer-specific: the Board settings (`board-setup`, `BOARD_CHANNEL`) and some setup wording. An agent that needs its own Board channel needs CLI changes there. Every paired machine runs every agent role. This machine's model API key and agent key are shared by all agents.
 
 ## Coding agents
 

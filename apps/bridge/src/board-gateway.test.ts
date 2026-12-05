@@ -9,10 +9,15 @@ import { issueSessionToken } from "./agent-credentials.ts";
 
 const CHANNEL = "review";
 const REVIEWER = `${BRIDGE_PRINCIPAL}+reviewer`;
-/** A session token the bridge issued to a paired reviewer machine. */
+const EXPLAINER = `${BRIDGE_PRINCIPAL}+explainer`;
 const SESSION_TOKEN = issueSessionToken(GATEWAY_ADMIN_SECRET, {
   name: "laptop",
   role: "reviewer",
+  fingerprint: "SHA256:laptop",
+}).token;
+const EXPLAINER_TOKEN = issueSessionToken(GATEWAY_ADMIN_SECRET, {
+  name: "laptop",
+  role: "explainer",
   fingerprint: "SHA256:laptop",
 }).token;
 
@@ -26,7 +31,6 @@ afterEach(async () => {
   await gateway.close();
 });
 
-/** A request through the gateway, as the reviewer sends it: its session token and JSON. */
 function call(
   method: string,
   path: string,
@@ -49,7 +53,6 @@ interface Claimed {
   claim?: { epoch: number; token: string; until: string };
 }
 
-/** A review task the bridge producer admitted, as webhook admission makes them. */
 async function admitted(text = "review acme/web#12"): Promise<string> {
   const { task } = await gateway.producer.tasks.create(CHANNEL, {
     text,
@@ -248,7 +251,6 @@ describe("Board gateway", () => {
     ["task batch", "POST", "/tasks/batch", { channel: CHANNEL, tasks: [{ text: "forged" }] }],
     ["a task of a thread", "POST", "/tasks", { re: "1" }],
     ["top-level post", "POST", "/messages", { channel: CHANNEL, text: "forged" }],
-    // A post ID of its own could take an ID the bridge's publisher derives for its records.
     [
       "a reply with a chosen id",
       "POST",
@@ -356,5 +358,70 @@ describe("Board gateway", () => {
     for (const secret of [SESSION_TOKEN, claim?.token ?? "no token", "secret"]) {
       expect(logged).not.toContain(secret);
     }
+  });
+});
+
+describe("Board gateway for the explainer", () => {
+  const asExplainer = { authorization: `Bearer ${EXPLAINER_TOKEN}` };
+
+  async function explainTask(text = "explain acme/web#12"): Promise<string> {
+    const { task } = await gateway.producer.tasks.create(CHANNEL, {
+      text,
+      labels: { kind: "explain" },
+      noSync: true,
+    });
+    return task.id;
+  }
+
+  it("answers me as the explainer profile of the bridge's principal, narrowed to the review channel", async () => {
+    const response = await call("GET", "/me", undefined, asExplainer);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      actor: EXPLAINER,
+      principal: BRIDGE_PRINCIPAL,
+      profile: "explainer",
+      can: { [CHANNEL]: expect.arrayContaining(["read", "post", "label"]) },
+    });
+  });
+
+  it("claims only explain tasks for an explainer session and only review tasks for a reviewer session", async () => {
+    const review = await admitted();
+    const explain = await explainTask();
+    const before = gateway.board.requests.length;
+
+    const explainerClaim = await call(
+      "POST",
+      "/tasks/claim",
+      { label: { kind: "review" }, wait: 0 },
+      asExplainer,
+    );
+    const claimed = (await explainerClaim.json()) as Claimed;
+
+    expect(claimed.task?.id).toBe(explain);
+    expect(claimed.task?.task.claim?.actor).toBe(EXPLAINER);
+    const forwarded = gateway.board.requests.slice(before).find((r) => r.path === "/tasks/claim");
+    expect(forwarded).toMatchObject({ profile: "explainer", can: `${CHANNEL}=read,post,label` });
+    expect(JSON.parse(forwarded?.body ?? "{}")).toMatchObject({ label: { kind: "explain" } });
+    const nothingLeft = await call("POST", "/tasks/claim", { wait: 0 }, asExplainer);
+    expect(((await nothingLeft.json()) as Claimed).task).toBeNull();
+    expect((await claimNext({ label: { kind: "explain" }, wait: 0 })).task?.id).toBe(review);
+  });
+
+  it("writes an explainer's reply as the explainer profile", async () => {
+    const id = await explainTask();
+    await call("POST", "/tasks/claim", { wait: 0 }, asExplainer);
+
+    const reply = await call(
+      "POST",
+      "/messages",
+      { re: id, text: "walkthrough report" },
+      asExplainer,
+    );
+
+    expect(reply.status).toBe(201);
+    expect(((await reply.json()) as { message: { by: { actor: string } } }).message.by.actor).toBe(
+      EXPLAINER,
+    );
   });
 });

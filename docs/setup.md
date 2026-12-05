@@ -2,7 +2,7 @@
 
 This guide takes you from nothing to a working PR reviewer. Do the steps in order. Each step ends with a check. Do not go to the next step until the check passes.
 
-Steps 2–4 are one-time manual steps outside this repository: the model API, the GitHub App and the bridge's Vercel project. Step 5 is one command, `pnpm factory setup`, which does the local setup and starts the reviewer.
+Steps 2–4 are one-time manual steps outside this repository: the model API, the GitHub App and the bridge's Vercel project. Step 5 is one command, `pnpm factory setup`, which does the local setup and starts the agents.
 
 This guide gives the order, the checks and what is proven. `pnpm factory --help` lists every command and its options.
 
@@ -50,7 +50,7 @@ You need:
 
 - A Vercel team with Board. Hobby is for personal, non-commercial use only, so use Pro or Enterprise for an organization's repositories.
 - Owner or admin rights on the GitHub user or organization that owns the repositories to review.
-- A running OpenAI-compatible model API, and a file with the client key it issued for the reviewer.
+- A running OpenAI-compatible model API, and a file with the client key it issued for this machine. The reviewer and the explainer share it.
 - Docker with Compose v2, Node 24 and pnpm 10.
 
 Optional:
@@ -200,9 +200,10 @@ printf '%s' '<App ID>' | vercel env add GITHUB_APP_ID production
 vercel env add GITHUB_APP_PRIVATE_KEY production --sensitive < ~/.access-guild/github-app.pem
 vercel env add GITHUB_WEBHOOK_SECRET production --sensitive < ~/.access-guild/github-webhook-secret
 printf '%s' '<owner>/*' | vercel env add GITHUB_ALLOWED_REPOSITORIES production
-printf '%s' 'review' | vercel env add BOARD_REVIEW_CHANNEL production
+printf '%s' 'review' | vercel env add BOARD_CHANNEL production
 vercel env add AGENT_ADMIN_SECRET production --sensitive < ~/.access-guild/admin-secret
 printf '%s' 'vercel:project:<project id>:production+reviewer' | vercel env add BOARD_REVIEWER_ACTOR production
+printf '%s' 'vercel:project:<project id>:production+explainer' | vercel env add BOARD_EXPLAINER_ACTOR production
 ```
 
 | Variable                      | Value                                                  |
@@ -211,9 +212,12 @@ printf '%s' 'vercel:project:<project id>:production+reviewer' | vercel env add B
 | `GITHUB_APP_PRIVATE_KEY`      | secret: the App's PEM private key                      |
 | `GITHUB_WEBHOOK_SECRET`       | secret: the App's webhook secret                       |
 | `GITHUB_ALLOWED_REPOSITORIES` | `owner/name` or `owner/*`, comma separated (see below) |
-| `BOARD_REVIEW_CHANNEL`        | `review`                                               |
+| `BOARD_CHANNEL`               | `review`                                               |
 | `BOARD_REVIEWER_ACTOR`        | `vercel:project:<project id>:production+reviewer`      |
+| `BOARD_EXPLAINER_ACTOR`       | `vercel:project:<project id>:production+explainer`     |
 | `AGENT_ADMIN_SECRET`          | secret: 32+ random characters (your `admin-secret`)    |
+
+Without `BOARD_EXPLAINER_ACTOR`, the bridge records each walkthrough as `failed` with cause `config`. Reviews still publish.
 
 Optional variables:
 
@@ -262,7 +266,7 @@ Check: `grants explain agents` shows that only the bridge's production deploymen
 ### Redeploy and register the watcher
 
 1. Redeploy production, so the bridge reads the variables. In the dashboard: **Deployments → ⋯ → Redeploy**. With the CLI and no Git integration: `vercel deploy --prod`.
-2. Register the publication watcher. Do this after the first deploy with variables, and again when the watcher set changes:
+2. Register the publication watcher. Do this after the first deploy with variables, and again when the watcher set or its tail changes. The watcher now follows the whole review channel, not only `kind=review` tasks, so register it again after you deploy the explainer change:
 
    ```sh
    curl -X POST https://<production domain>/api/board/watchers
@@ -293,15 +297,15 @@ pnpm factory setup
 
 The wizard does these steps. It skips the steps that are done and asks only for what it cannot find, so you can run it again at any time.
 
-| #   | Step              | What it does                                                                                                                                                      |
-| --- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | Prerequisites     | Checks Node 24 (not 24.5) and a running Docker with Compose v2.                                                                                                   |
-| 2   | Local credentials | Makes the reviewer's credentials in `.state/` (`bootstrap`).                                                                                                      |
-| 3   | Model API         | Asks for the URL and the key file. Checks that the model API refuses no key and accepts the key, then copies the key.                                             |
-| 4   | Bridge            | Asks for the production domain. Reads the project id from `apps/bridge/.vercel/project.json`, or asks.                                                            |
-| 5   | Pair this machine | Asks for a machine name and a pairing code, makes this machine's agent key and pairs it. Then proves a session through the Board gateway with one read-only call. |
-| 6   | Start             | Starts the reviewer (`up`) and waits until it is ready. After it pairs a new key, it recreates the reviewer's container so the reviewer reads the new key.        |
-| 7   | Prove             | Offers `verify`: checks of this machine's setup and one real model turn.                                                                                          |
+| #   | Step              | What it does                                                                                                                                                       |
+| --- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | Prerequisites     | Checks Node 24 (not 24.5) and a running Docker with Compose v2.                                                                                                    |
+| 2   | Local credentials | Makes the agents' credentials in `.state/` (`bootstrap`), one Eve key for each agent.                                                                              |
+| 3   | Model API         | Asks for the URL and the key file. Checks that the model API refuses no key and accepts the key, then copies the key.                                              |
+| 4   | Bridge            | Asks for the production domain. Reads the project id from `apps/bridge/.vercel/project.json`, or asks.                                                             |
+| 5   | Pair this machine | Asks for a machine name and a pairing code, makes this machine's agent key and pairs it. Then proves a session through the Board gateway with one read-only call.  |
+| 6   | Start             | Starts the reviewer and the explainer (`up`) and waits until they are ready. After it pairs a new key, it recreates the containers so the agents read the new key. |
+| 7   | Prove             | Offers `verify`: checks of this machine's setup and one real model turn.                                                                                           |
 
 ### Pair a machine
 
@@ -310,13 +314,13 @@ Each machine that runs agents pairs one key with the bridge, for all its roles. 
 1. On a trusted machine that has `~/.access-guild/admin-secret`, make a pairing code:
 
    ```sh
-   pnpm factory pair create --name <machine> --agents reviewer
+   pnpm factory pair create --name <machine> --agents reviewer,explainer
    ```
 
    The code is valid for 10 minutes and works once. It is the only secret the factory prints.
 
 2. On the new machine, run `pnpm factory setup --name <machine>`. At step 5, type the code. Do not give it with `--pairing-code` on a shared machine: the shell history keeps it.
-3. The wizard prints `✓ Paired <machine> as reviewer (key <fingerprint>)`.
+3. The wizard prints `✓ Paired <machine> as reviewer, explainer (key <fingerprint>)`. A machine paired only as `reviewer` gets no explain tasks.
 
 When the trusted machine is the reviewer machine, the wizard makes the code itself from `~/.access-guild/admin-secret`, and asks only for the name.
 
@@ -340,7 +344,9 @@ The wizard never prints a secret. The `verify` step checks this machine's setup 
 
 `verify` does not check the code itself. Unit tests check the image's build context, and CI checks the container hardening in `compose.yaml`. The planned integration and end-to-end suite (issue #29) will check the runtime behavior, such as a clean start after a restart.
 
-Check: the wizard ends with "Setup done". The reviewer log shows `[board-worker] Board identity <project principal>+reviewer through the Board gateway; … (paired machine <machine>)`.
+Check: the wizard ends with "Setup done". The reviewer log shows `[board-worker] Board identity <project principal>+reviewer through the Board gateway; … (paired machine <machine>)`. The explainer log shows the same line with `+explainer`.
+
+Optional settings in the state dir's settings: `EXPLAINER_MODEL` (default: the reviewer's default model), `EXPLAINER_PORT` (default `3003`) and `EXPLAIN_DEADLINE_MINUTES` (default `10`).
 
 ## Step 6: Prove pairing
 
@@ -348,7 +354,7 @@ The factory has no command that tests the hosted path (GitHub, the bridge and Bo
 
 Prove agent pairing on the deployed bridge by hand. Do this after the bridge is deployed with `AGENT_ADMIN_SECRET` and the registry grants:
 
-1. `pnpm factory pair create --name <machine> --agents reviewer`, then `pnpm factory setup --name <machine>` with that code. Check the `✓ Paired` line.
+1. `pnpm factory pair create --name <machine> --agents reviewer,explainer`, then `pnpm factory setup --name <machine>` with that code. Check the `✓ Paired` line.
 2. Pair again with the same code. Check that the bridge refuses it as `already_used`. This proves the hosted `duplicate_id` behavior.
 3. `pnpm factory agents`. Check the machine is `active`, and `LAST SEEN` is set after the reviewer ran.
 4. `pnpm factory pair rotate`, then `down` and `up`. Check that the reviewer log names the machine, and `agents` shows the old key as `rotated`.
@@ -363,10 +369,11 @@ Prove agent pairing on the deployed bridge by hand. Do this after the bridge is 
 3. In the reviewer log, see the claim, the review and the completion.
 4. On the PR, see 👀 while the reviewer works, then one review on the reviewed commit: an approval for a PASS, a comment otherwise. 👀 changes to 👍 (PASS), 👎 (FAIL) or 😕 (INCOMPLETE).
 5. On the task, see the `publication=published` label.
+6. On Board, see the explain task (`kind=explain`) next to the review task. On the PR, see one walkthrough comment from the explainer. It does not wait for the review. A new head updates the same comment.
 
 When a new commit gets its review, the bridge dismisses its own earlier approvals on the PR. The PR then shows only the latest verdict as an approval. A person's approval is never dismissed.
 
-If a review fails, close and reopen the PR to retry it. Nothing else retries it. A new commit on the PR gets a new review and supersedes the old task.
+If a review or a walkthrough fails, close and reopen the PR to retry it. Only the kind that failed is retried. Nothing else retries it. A new commit on the PR gets a new review and supersedes the old task.
 
 ## Update the agents
 
@@ -392,6 +399,7 @@ Pause the agents before an update. The pause is kept across restarts and reboots
   - No publication record: the completion's wake-up never reached the bridge, for example because the watcher was not registered. Register it (Step 4), then push a new commit to the PR.
 - **The reviewer stopped claiming work:** a configuration or login failure stops the worker. Its log names the fix. If the bridge refuses or revoked this machine's agent key, pair this machine again with `pnpm factory setup`. For any other failure, fix it, then run `pnpm factory resume`.
 - **An agent is blocked:** `pnpm factory up`, `resume` and `status` name the failed startup check. If the agent cannot write its volume, the volume was made under another `FACTORY_UID`. Run `pnpm factory bootstrap` as the user it belongs to, or run `pnpm factory down` and remove the volume (`docker volume rm access-guild-factory_reviewer-repos`; it holds only repository caches). Then run `pnpm factory up` and `pnpm factory resume`.
+- **An agent's volume grows:** each agent with a workspace sweeps its volume when it starts and then once a day. The sweep removes attempt records and snapshot pins older than 7 days, then runs `git gc` on each repository cache. Look for `workspace sweep:` lines in the agent's log. A failed sweep is logged, and the agent keeps working.
 - **An agent does not claim work after a restart:** it may be paused. `pnpm factory status` shows it; `pnpm factory resume` ends the pause.
 - **The bridge refuses this machine's key** (`unknown_key`, `key_revoked`): the key was revoked, rotated or replaced. Make a new pairing code and pair this machine again with `pnpm factory setup --name <machine>`. Setup recreates the agents so they read the new key.
 

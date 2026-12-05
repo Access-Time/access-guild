@@ -3,7 +3,6 @@ import type { PullRequestFixture } from "./github-double.ts";
 
 export const WEBHOOK_SECRET = "webhook-secret-for-tests-0123456789";
 
-/** A `pull_request` payload as GitHub sends it to an App, trimmed to fields the bridge may read. */
 export function pullRequestEvent(
   pr: PullRequestFixture,
   options: { action?: string; installationId?: number } = {},
@@ -43,11 +42,9 @@ export function sign(body: string | Uint8Array, secret = WEBHOOK_SECRET): string
 export interface DeliveryOptions {
   event?: string;
   deliveryId?: string;
-  /** Overrides the signature header; `null` omits it. */
   signature?: string | null;
 }
 
-/** A webhook delivery as GitHub posts it: the body bytes and the headers signed over them. */
 export function delivery(payload: unknown, options: DeliveryOptions = {}): Request {
   const body = JSON.stringify(payload);
   const headers = new Headers({

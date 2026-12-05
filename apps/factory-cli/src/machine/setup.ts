@@ -134,7 +134,7 @@ export async function setup(answers: SetupAnswers, deps: SetupDeps): Promise<boo
       }
     }
     deps.say(
-      "\nSetup done. Open a non-draft PR in an enabled repository: the reviewer puts 👀 on it, then posts one review (an approval for a PASS, a comment otherwise).",
+      "\nSetup done. Open a non-draft PR in an enabled repository: the reviewer puts 👀 on it, then posts one review (an approval for a PASS, a comment otherwise), and the explainer posts one walkthrough comment.",
     );
     return true;
   } catch (error) {
@@ -197,7 +197,7 @@ async function modelApi(
     (answers.modelApiUrl !== undefined && answers.modelApiUrl !== configured);
   if (configured && storedKey && !changed) {
     await checkModelApiRequiresKey(deps, configured, storedKey);
-    deps.say(`✓ Model API ${configured} accepts the reviewer's key`);
+    deps.say(`✓ Model API ${configured} accepts the agents' key`);
     return;
   }
   const url =
@@ -209,7 +209,7 @@ async function modelApi(
   if (!url) throw new SetupStop("Setup needs the model API's base URL (--model-api-url).");
   const keyFile = resolve(
     answers.keyFile ??
-      (await deps.prompt.ask("File holding the client key the model API issued for the reviewer:", {
+      (await deps.prompt.ask("File holding the client key the model API issued for the agents:", {
         flag: "--key-file",
       })),
   );
@@ -259,7 +259,7 @@ async function checkModelApiRequiresKey(deps: SetupDeps, url: string, key: strin
   const withKey = await get(`Bearer ${key}`);
   if (!withKey.ok) {
     throw new SetupStop(
-      `The model API refuses the client key (${withKey.status} from ${models}). Check that the key file holds the key it issued for the reviewer.`,
+      `The model API refuses the client key (${withKey.status} from ${models}). Check that the key file holds the key it issued for the agents.`,
     );
   }
 }

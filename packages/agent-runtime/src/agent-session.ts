@@ -9,22 +9,12 @@ import {
 } from "@access-guild/contracts/agent-pairing";
 import { readCredential } from "./credentials.ts";
 
-/**
- * A paired machine's side of the bridge's session exchange: it signs a fresh challenge with its
- * private key and gets a short-lived session token, which it then presents as its bearer to the
- * Board gateway and repository access. The private key is read from its file at each signing and
- * never leaves this process; neither it nor a token is ever logged.
- */
-
-/** A paired machine's Ed25519 key, as its PKCS#8 PEM file holds it. */
 export interface AgentKey {
   privateKey: KeyObject;
-  /** The raw public key, base64url: what the registry records. */
   publicKey: string;
   fingerprint: string;
 }
 
-/** Reads an agent key from PEM text; throws naming `label` (never the key) when it is not one. */
 export function agentKeyOf(pem: string, label = "Agent key"): AgentKey {
   let privateKey: KeyObject;
   try {
@@ -39,15 +29,10 @@ export function agentKeyOf(pem: string, label = "Agent key"): AgentKey {
   return { privateKey, publicKey, fingerprint: agentKeyFingerprint(publicKey) };
 }
 
-/** Reads the agent key file at use time; fails closed naming the credential, never its value. */
 export function readAgentKey(file: string, label = "Agent key"): AgentKey {
   return agentKeyOf(readCredential(file, label), label);
 }
 
-/**
- * The bridge refused this key for good (unknown, revoked, replaced or rotated key, or a role it is
- * not paired as): no retry helps until the operator pairs the machine again.
- */
 export class AgentSessionRefused extends Error {
   readonly status: number;
   readonly code: string;
@@ -58,11 +43,9 @@ export class AgentSessionRefused extends Error {
   }
 }
 
-/** The bridge could not answer now, or refused for a reason that may pass (clock, rate limit). */
 export class AgentSessionUnavailable extends Error {}
 
 export interface SessionRequestOptions {
-  /** The bridge's origin, or any URL on it. */
   bridgeUrl: string;
   key: AgentKey;
   role: AgentRole;
@@ -71,7 +54,6 @@ export interface SessionRequestOptions {
   signal?: AbortSignal;
 }
 
-/** Asks the bridge for a session token for `key` as `role`. */
 export async function requestSession(options: SessionRequestOptions): Promise<SessionResponse> {
   const send = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
@@ -112,19 +94,13 @@ export async function requestSession(options: SessionRequestOptions): Promise<Se
 }
 
 export interface AgentSessionOptions extends Omit<SessionRequestOptions, "key"> {
-  /** The agent key's PEM file, read at each signing. */
   keyFile: string;
-  /** A token is renewed once less than this is left of it; 5 minutes by default. */
   renewBeforeMs?: number;
 }
 
-/** A paired machine's session with the bridge: a token, renewed before it expires. */
 export interface AgentSession {
-  /** A token valid for at least `renewBeforeMs` more, renewed when needed. */
   token(): Promise<string>;
-  /** Forgets the current token, so the next `token()` asks for a new one. */
   invalidate(): void;
-  /** The machine's name in the registry, once a session was issued. */
   name(): string | undefined;
 }
 

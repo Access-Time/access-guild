@@ -8,11 +8,6 @@ export interface OperatorPrincipal {
   attributes: Record<string, string>;
 }
 
-/**
- * Admits only requests carrying the operator bearer key of `agent` (e.g. `reviewer`). The key
- * is reread per request so rotation needs no rebuild, and it never leaves this function. A
- * missing, unreadable or empty key file is a configuration error, never a silent rejection.
- */
 export function authenticateOperator(
   request: Request,
   keyFile: string,

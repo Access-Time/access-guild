@@ -1,16 +1,8 @@
-/**
- * Which repositories the factory reviews (`GITHUB_ALLOWED_REPOSITORIES`). An entry is either one
- * repository, `owner/name`, or every repository of an account, `owner/*`. For an `owner/*`
- * entry, the App installation on that account decides which repositories are reachable.
- * Names are compared case-insensitively, as GitHub does.
- */
-
 const ENTRY = /^[A-Za-z0-9_.-]+\/(?:[A-Za-z0-9_.-]+|\*)$/;
 const WILDCARD = "/*";
 
 export class RepositoryPolicyError extends Error {}
 
-/** Parses the comma- or space-separated setting; refuses anything but `owner/name` and `owner/*`. */
 export function parseAllowedRepositories(value: string): string[] {
   const entries = value.split(/[\s,]+/).filter(Boolean);
   if (entries.length === 0 || !entries.every((entry) => ENTRY.test(entry))) {
@@ -21,7 +13,6 @@ export function parseAllowedRepositories(value: string): string[] {
   return entries;
 }
 
-/** Whether the policy enables the repository `owner/name`, by its exact entry or its owner's `owner/*`. */
 export function isRepositoryEnabled(allowed: readonly string[], fullName: string): boolean {
   const name = fullName.toLowerCase();
   const owner = name.split("/")[0];

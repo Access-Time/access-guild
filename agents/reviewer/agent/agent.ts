@@ -1,10 +1,10 @@
+import { agentModelSettings } from "@access-guild/agent-runtime/model-api";
 import { defineAgent } from "eve";
-import { agentSettings } from "../src/model/agent-settings.ts";
 
 const SESSION_IDLE_MS = 10 * 60_000;
 
 export default defineAgent({
-  ...agentSettings(),
+  ...agentModelSettings("reviewer"),
   limits: { sessionTimeoutMs: SESSION_IDLE_MS },
   experimental: { workflow: { retention: 0 } },
 });

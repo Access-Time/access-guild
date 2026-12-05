@@ -13,6 +13,12 @@ import {
   REVIEW_RESULT_SCHEMA,
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
+import {
+  formatWalkthroughResult,
+  WALKTHROUGH_REPORT_SCHEMA,
+  WALKTHROUGH_RESULT_SCHEMA,
+  type WalkthroughReport,
+} from "@access-guild/contracts/walkthrough-report";
 import { type Board, board } from "@vercel/board";
 import {
   AGENTS_ROUTE,
@@ -27,49 +33,26 @@ import { WEBHOOK_SECRET } from "./deliveries.ts";
 import { type GitHubDouble, startGitHubDouble } from "./github-double.ts";
 
 export { BRIDGE_PRINCIPAL } from "./bridge-board.ts";
-/** The bridge project's `AGENT_ADMIN_SECRET` in the rehearsal. */
 export const AGENT_ADMIN_SECRET = "agent-admin-secret-for-rehearsal-0123456789";
-/**
- * The reviewer as Board knows it: the bridge's principal with the `reviewer` profile, the actor
- * the Board gateway gives every call the reviewer makes through it.
- */
 export const REVIEWER_ACTOR = `${BRIDGE_PRINCIPAL}+reviewer`;
+export const EXPLAINER_ACTOR = `${BRIDGE_PRINCIPAL}+explainer`;
 
-/**
- * A local rehearsal of the hosted bridge: the built Vercel functions (webhook, repository
- * access, the Board gateway, agent pairing, the Board function) served
- * over real HTTP the way the Node launcher calls them, the GitHub double, and a local Board
- * reached over HTTP that authenticates the bridge as its project principal. It proves the bundle and raw-body path,
- * never hosted behavior.
- */
 export interface Rehearsal {
-  /** Deployed-shape webhook URL of the built function. */
   webhookUrl: string;
-  /** Deployed-shape URL of the built repository-access function. */
   repositoryAccessUrl: string;
   repositoryAccessFunctionDir: string;
-  /** Deployed-shape Board API URL of the built Board gateway function: the reviewer's `BOARD_URL`. */
   boardGatewayUrl: string;
   boardGatewayFunctionDir: string;
-  /** Deployed-shape URL of the built agent pairing function (`/api/agents`). */
   agentsUrl: string;
   agentsFunctionDir: string;
-  /** Deployed-shape URL of the built Board function, which runs the publication watcher. */
   boardRouteUrl: string;
   boardFunctionDir: string;
-  /** The Build Output API tree the deployment would serve. */
   outputDir: string;
   functionDir: string;
-  /** The Board's own handle, for observing tasks as an operator would. */
   team: Board;
-  /** The reviewer's handle, as `REVIEWER_ACTOR`: what the Board gateway forwards its calls as. */
   reviewer: Board;
+  explainer: Board;
   github: GitHubDouble;
-  /**
-   * Pairs a reviewer machine named `name` with the built agents function, as `pnpm factory setup`
-   * does with a pairing code: its new agent key (PKCS#8 PEM, for an `AGENT_KEY_FILE`) and a
-   * session token for it, which the built Board gateway and repository access accept.
-   */
   pairReviewer(name: string): Promise<{ agentKey: string; sessionToken: string }>;
   close(): Promise<void>;
 }
@@ -93,8 +76,8 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
 
   const bridgeBoard = await startBridgeBoard(channel);
   const { team } = bridgeBoard;
-  // Made while BOARD_URL and BOARD_TOKEN name the bridge, as the gateway's handle is.
   const reviewer = board().as("reviewer");
+  const explainer = board().as("explainer");
 
   const saved = { ...process.env };
   Object.assign(process.env, {
@@ -103,11 +86,11 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
     GITHUB_APP_PRIVATE_KEY: github.privateKey.replaceAll("\n", "\\n"),
     GITHUB_ALLOWED_REPOSITORIES: "acme/web, acme/api",
     GITHUB_API_URL: github.url,
-    BOARD_REVIEW_CHANNEL: channel,
+    BOARD_CHANNEL: channel,
     AGENT_ADMIN_SECRET,
     BOARD_REVIEWER_ACTOR: REVIEWER_ACTOR,
+    BOARD_EXPLAINER_ACTOR: EXPLAINER_ACTOR,
   });
-  // Each route served by its own built function, as Vercel routes the deployment.
   const webhook = await import(pathToFileURL(join(functionDir, "index.mjs")).href);
   const access = await import(pathToFileURL(join(repositoryAccessFunctionDir, "index.mjs")).href);
   const gateway = await import(pathToFileURL(join(boardGatewayFunctionDir, "index.mjs")).href);
@@ -117,7 +100,6 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
     const url = req.url ?? "";
     if (url.startsWith(`/${REPOSITORY_ACCESS_ROUTE}`)) return access.default(req, res);
     if (url.startsWith(`/${AGENTS_ROUTE}`)) return agents.default(req, res);
-    // The gateway's prefix starts with the Board function's: match it first.
     if (url.startsWith(`/${BOARD_GATEWAY_ROUTE}`)) return gateway.default(req, res);
     if (url.startsWith(`/${BOARD_ROUTE}`)) return boardRoute.default(req, res);
     return webhook.default(req, res);
@@ -137,6 +119,7 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
     functionDir,
     team,
     reviewer,
+    explainer,
     github,
     async pairReviewer(name) {
       const agentsUrl = `${bridgeOrigin}/${AGENTS_ROUTE}`;
@@ -185,11 +168,6 @@ export async function startRehearsal(channel = "review"): Promise<Rehearsal> {
   };
 }
 
-/**
- * The reviewer's side of an admitted review task, as the Docker reviewer writes it: a claim, an
- * accepted FAIL report on `src/app.ts` (one finding on line 2, one outside the diff) stored as
- * the reviewer's reply, and a completion naming it.
- */
 export async function reviewerCompletes(rehearsal: Rehearsal, taskId: string): Promise<void> {
   const { reviewer } = rehearsal;
   const claim = await reviewer.tasks.claim(taskId, { lease: 300 });
@@ -240,6 +218,43 @@ export async function reviewerCompletes(rehearsal: Rehearsal, taskId: string): P
       schema: REVIEW_RESULT_SCHEMA,
       attemptId: report.binding.attemptId,
       verdict: "FAIL",
+      report: {
+        message: stored.id,
+        attachment: file.id,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      },
+    }),
+  );
+}
+
+export async function explainerCompletes(rehearsal: Rehearsal, taskId: string): Promise<void> {
+  const { explainer } = rehearsal;
+  const claim = await explainer.tasks.claim(taskId, { lease: 300 });
+  const request = parseReviewTaskText(claim.task.text);
+  const report: WalkthroughReport = {
+    schema: WALKTHROUGH_REPORT_SCHEMA,
+    binding: {
+      taskId,
+      attemptId: `explain-${taskId}-e1-a1`,
+      requestId: request.requestId,
+      repository: { id: request.repository.id, fullName: request.repository.fullName },
+      pullRequest: {
+        number: request.pullRequest.number,
+        headSha: request.pullRequest.head.sha,
+        baseSha: request.pullRequest.base.sha,
+      },
+    },
+    walkthrough: { changed: "Adds two lines to the app.", works: "The app reads its input." },
+    externalEvidence: [],
+    sessions: [],
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(report));
+  const file = await explainer.upload({ data: bytes, name: "walkthrough-report.json" });
+  const stored = await explainer.reply(taskId, { text: "walkthrough", attachments: [file] });
+  await claim.complete(
+    formatWalkthroughResult({
+      schema: WALKTHROUGH_RESULT_SCHEMA,
+      attemptId: report.binding.attemptId,
       report: {
         message: stored.id,
         attachment: file.id,

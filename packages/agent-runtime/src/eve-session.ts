@@ -1,41 +1,28 @@
 import { operatorKeyLabel, readCredential } from "./credentials.ts";
 
-/** One tool call of a turn, as Eve's stream recorded it: what was asked and what came back. */
 export interface EveCall {
   callId: string;
   name: string;
   input: unknown;
-  /** `completed`, `failed`, `rejected`, ...; null while unsettled. */
   outcome: string | null;
   output?: unknown;
   error?: string;
 }
 
-/** One settled Eve turn of a session. */
 export interface EveTurn {
   sessionId: string;
-  /** `completed`, `failed` or `cancelled`; null when the stream ended unsettled. */
   outcome: string | null;
   reply: string;
-  /** Why a failed turn failed, as Eve reported it: `auth` needs a provider login. */
   failure: { code: string; category: "auth" | "inference" } | null;
-  /** Tool calls the turn made, in order. */
   calls: EveCall[];
-  /** The turn's structured result, when it was asked for one (`outputSchema`). */
   result: unknown;
 }
 
-/** Per-turn options: a JSON Schema the turn's structured result must satisfy. */
 export interface TurnOptions {
   outputSchema?: Record<string, unknown>;
 }
 
-/** Sessions on the agent's own Eve API. */
 export interface EveSessions {
-  /**
-   * Starts a fresh session with one message, tagged with an attempt, and awaits its turn.
-   * `started` hears the session's ID as soon as Eve created it.
-   */
   start(
     message: string,
     attempt: string,
@@ -43,9 +30,6 @@ export interface EveSessions {
     started?: (sessionId: string) => void,
     options?: TurnOptions,
   ): Promise<EveTurn>;
-  /**
-   * Sends a follow-up message to a session and awaits that turn (the session's `turn`-th, from 0).
-   */
   send(
     sessionId: string,
     message: string,
@@ -53,11 +37,9 @@ export interface EveSessions {
     signal: AbortSignal,
     options?: TurnOptions,
   ): Promise<EveTurn>;
-  /** Cancels the session's running turn, so obsolete work stops spending inference. */
   cancel(sessionId: string): Promise<void>;
 }
 
-/** The agent's own Eve API refused, or cannot be given, the operator key: bootstrap fixes it. */
 export class EveConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -65,15 +47,11 @@ export class EveConfigError extends Error {
   }
 }
 
-/** Provider login failures as Eve reports them; matched, never echoed. */
 const AUTH_FAILURE = /\b40[13]\b|unauthori[sz]ed|forbidden|invalid api key|authenticat/i;
 
 export interface EveSessionsConfig {
-  /** The agent's own Eve API, on loopback inside the container. */
   baseUrl: string;
-  /** The operator key file; Eve's channel admits only that bearer key. */
   keyFile: string;
-  /** The agent whose Eve API this is, as errors name it, e.g. `reviewer`. */
   agent: string;
 }
 
@@ -96,11 +74,6 @@ const emptyTurn = (sessionId: string): EveTurn => ({
   result: null,
 });
 
-/**
- * Reads a session's NDJSON stream until its `index`-th turn (from 0) settles, or, with
- * `index` null, until the stream ends, returning every settled turn read. Each turn keeps its
- * reply text, tool calls and structured result.
- */
 async function readTurns(
   sessionId: string,
   stream: Response,
@@ -164,22 +137,15 @@ async function readTurns(
           finish();
         }
       }
-      // Returning releases and cancels the live stream.
       if (index !== null && settled.length > index) return settled;
     }
   }
   return settled;
 }
 
-/** Times a turn's stream is reopened after ending before the turn settled. */
 const MAX_STREAM_REOPENS = 60;
 const REOPEN_PAUSE_MS = 500;
 
-/**
- * The session's `index`-th turn, read from `stream` until it settles. A stream that ends before
- * then (a connection dropped while the model works through a long call) is reopened from the
- * session's first event, until the turn settles, the signal aborts or the reopens run out.
- */
 async function turnAt(
   sessionId: string,
   stream: Response,
@@ -198,11 +164,6 @@ async function turnAt(
   }
 }
 
-/**
- * Sessions through the agent's own Eve HTTP API, the same authenticated route operators use.
- * `start` always creates a new session, so an attempt never inherits another conversation. The
- * attempt reference becomes the session title.
- */
 export function eveSessions(config: EveSessionsConfig): EveSessions {
   const label = operatorKeyLabel(config.agent);
   const headers = () => {

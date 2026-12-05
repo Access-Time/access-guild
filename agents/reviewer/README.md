@@ -26,9 +26,11 @@ sequenceDiagram
     R->>B: Store report, complete task
     B->>BD: Complete task
     BD-->>B: Watcher wake-up
-    B->>GH: Walkthrough comment, then one review
+    B->>GH: One review
     B->>BD: Record the publication on the task
 ```
+
+For the same PR head, the bridge also creates an explain task. The [explainer](../explainer/README.md) does that task and writes the walkthrough. The reviewer does not write it.
 
 The bridge reviews each PR head once. A new commit gets a new review and supersedes the old task. To retry a failed review, close and reopen the PR.
 
@@ -47,10 +49,8 @@ flowchart TD
     D -- full --> EXP[explorer<br/>maps the change]
     EXP --> ST[standards<br/>rules and correctness]
     EXP --> SP[spec<br/>linked requirements]
-    EXP --> EX[explainer<br/>walkthrough]
     ST --> REP[Report<br/>written by the agent]
     SP --> REP
-    EX --> REP
     RR --> REP
     REP --> C{Code checks}
     C -- issues --> R
@@ -68,7 +68,6 @@ The agent decides how to review:
 2. **explorer.** It maps the change first: what each changed module does, who calls it and where a defect is most likely. It judges nothing.
 3. **standards.** It reads every changed file's diff in full and the target branch's agent guides, coding standards and glossary in full. The target branch's rules are the baseline. If the PR edits a rule, the subagent assesses that edit (clarifies, strengthens, weakens or unclear) and still reviews against the old rule. So a PR cannot weaken a rule to excuse itself. A finding is blocking only when it breaks a project rule, an accepted ADR, a glossary meaning or correctness.
 4. **spec.** It runs only when a requirement source was retrieved. It decides the scope from what the PR claims: `Closes #7` claims the issue, and "part of #7" claims less. Work outside the scope is not a miss. Each finding quotes the requirement's exact words.
-5. **explainer.** It writes the walkthrough. See [Why a walkthrough](#why-a-walkthrough).
 
 The agent reads the subagents' answers critically, merges findings that are the same problem and writes the whole report, verdict included.
 
@@ -79,26 +78,13 @@ The code then checks the report. It never rewrites it. When the code finds an is
 - PASS has full coverage. In a full review, `standards` read every material changed file and every required rule in full. In a trivial review, the agent itself read them. Each applied requirement source was read in full by `spec` and was not truncated at retrieval. The code checks this from the tools' own read records, not from what the model says it read.
 - Each finding points at a file an agent read and a line that exists. Each spec finding quotes words that are in its source, and cites a source assessed as applied.
 - Every governing rule the PR changes and every retrieved source is assessed.
+- Each axis result agrees with the findings: a FAIL result needs a blocking finding on its axis, and PASS needs every axis to pass. A spec result needs an applied source.
 
-The code adds what only it knows: the binding to the task and snapshot, the sessions, the files read and the gaps, the CI evidence, each source's version and read status, and the standard limits (static inspection, CI unavailable, sources that could not be read).
+The code adds what only it knows: the binding to the task and snapshot, the sessions, the files read and the gaps, the CI evidence, each source's version and read status, and the standard limits (static inspection, CI unavailable, sources that could not be read). Then it binds the report to its contract. If the contract refuses it there, the attempt fails at once and the code sends no correction. The agent cannot fix what code made.
 
 The bridge posts the findings as one GitHub review. A finding goes inline when its lines are in the PR's diff. Other findings go in the review body, with the reason they are not inline. The body also lists what the reviewer could not establish, for example files it did not read in full or CI results it could not get. When a new commit gets its review, the bridge dismisses its own earlier approvals, so the PR shows only the latest verdict as an approval.
 
 The agent and its subagents get read-only tools over the pinned snapshot. They cannot run a shell, write files or fetch pages. They never run, build or test the code, so the review is static.
-
-## Why a walkthrough
-
-A verdict and a list of findings tell people what is wrong. They do not tell people what the change does. A reviewer who does not understand the change cannot judge the findings, and cannot find the problems the model missed. The walkthrough fills that gap.
-
-The `explainer` subagent is not a reviewer. It reads the PR description and the diff, and it writes three parts:
-
-- **What changed and why:** the old behavior, the new behavior and the problem it solves.
-- **How it works:** the important path, step by step, with a small diagram where one helps.
-- **Risks:** compatibility, rollback or remaining work, only when there are concrete ones.
-
-The explainer gets the explorer's map but never the findings, and it judges nothing. So the walkthrough cannot argue for the findings or soften them. When the walkthrough and the findings disagree, that is a signal for the human reviewer to look closer.
-
-The bridge posts the walkthrough as one PR comment before the review, and updates the same comment for each new head. If GitHub refuses the comment, the review still goes out.
 
 ## Access
 
@@ -106,15 +92,17 @@ The reviewer holds one secret for the bridge: its machine's agent key, made when
 
 ## Where the code is
 
-| Path                        | Holds                                                              |
-| --------------------------- | ------------------------------------------------------------------ |
-| `agent/`                    | Eve config: the agent, its subagents, instructions, tools, channel |
-| `src/reviewer-lifecycle.ts` | Entry point: starts and stops the Board runtime                    |
-| `src/board/`                | Board worker: claims, bounds and completes review tasks            |
-| `src/analysis/`             | Review analysis: the review session, report checks and corrections |
-| `src/tools/`                | The read-only review tools the agent and its subagents use         |
-| `src/workspace/`            | Snapshots, retrieved requirements and the read log of each attempt |
-| `src/model/`                | Model API settings and the settings every agent shares             |
-| `src/credentials.ts`        | Paths of the mounted secret files                                  |
-| `testing/`                  | Test doubles: scripted Eve, local Board, fixture repository        |
-| `Dockerfile`                | The reviewer image                                                 |
+| Path                   | Holds                                                                                   |
+| ---------------------- | --------------------------------------------------------------------------------------- |
+| `agent/`               | Eve config: the agent, its subagents, instructions, tools, channel and its start-up     |
+| `src/reviewer.ts`      | The agent worker definition: task words, workspace, brief, report schema and contract   |
+| `src/report-checks.ts` | The report checks that send corrections, and the fields that only code adds to a report |
+| `src/review-tools.ts`  | The read-only snapshot tools of the agent and its subagents                             |
+| `testing/`             | Review test data: a failing review, review task admission, the records golden file      |
+| `Dockerfile`           | The reviewer image                                                                      |
+
+The reviewer and the explainer share code in `packages/`:
+
+- `packages/agent-runtime`: the model settings, the Eve channel, Eve sessions, the agent lifecycle, and the attempt records with the read log of each attempt.
+- `packages/agent-worker`: the agent worker pipeline (`defineAgentWorker`), Board access, the start-up runtime, the Board task lifecycle and the checked Eve session with its corrections. It knows nothing about pull requests or repositories.
+- `packages/repository`: snapshots, retrieved requirements, the read-only snapshot tools with their Eve definitions, and the pull request parts: the task subject, the workspace (snapshot and requirements, and the sweep that removes them after 7 days) and the brief lines.

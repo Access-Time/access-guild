@@ -19,9 +19,7 @@ import { createAgentsHandler } from "./agents.ts";
 const ADMIN = `Bearer ${GATEWAY_ADMIN_SECRET}`;
 
 let gateway: BoardGateway;
-/** The bridge deployment's own handle on the local board, as `vercel-board.ts` makes it. */
 let deployment: Board;
-/** The clock of `handler()`; the served routes use the real one. */
 let clock: number;
 let logs: Record<string, unknown>[];
 
@@ -36,7 +34,6 @@ afterEach(async () => {
   await gateway.close();
 });
 
-/** The agent pairing routes with a clock of the test's, over the same registry as the served ones. */
 function handler(attemptsPerMinute = 100) {
   const routes = createAgentsHandler({
     config: () => ({ agentAdminSecret: GATEWAY_ADMIN_SECRET, registryChannel: REGISTRY_CHANNEL }),
@@ -58,7 +55,6 @@ function handler(attemptsPerMinute = 100) {
     );
 }
 
-/** A machine's Ed25519 key pair, as `pnpm factory setup` makes it. */
 function machineKey() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const raw = publicKey.export({ format: "jwk" }).x as string;
@@ -135,7 +131,6 @@ describe("agent pairing", () => {
     expect(issued.status).toBe(200);
     const answer = await json<{ token: string; expiresAt: string; name: string }>(issued);
     expect(answer.name).toBe("laptop");
-    // Fifteen minutes, counted in whole seconds.
     expect(Date.parse(answer.expiresAt) - clock).toBeGreaterThan(15 * 60_000 - 1000);
     expect(Date.parse(answer.expiresAt) - clock).toBeLessThanOrEqual(15 * 60_000);
 
@@ -143,12 +138,10 @@ describe("agent pairing", () => {
     expect(identity.status).toBe(200);
     expect(await json(identity)).toMatchObject({ actor: `${BRIDGE_PRINCIPAL}+reviewer` });
     expect(gateway.logs.at(-1)).toMatchObject({ route: "GET /me", agent: "laptop" });
-    // The record is the bridge's own, written as its registry actor.
     const { threads } = await gateway.board.team.threads({ channel: REGISTRY_CHANNEL });
     expect(threads.map(({ message }) => message.by.actor)).toEqual([
       `${BRIDGE_PRINCIPAL}+registry`,
     ]);
-    // Neither the admin secret, the code nor the token is ever logged.
     const logged = JSON.stringify([...logs, ...gateway.logs]);
     for (const secret of [GATEWAY_ADMIN_SECRET, code, answer.token]) {
       expect(logged).not.toContain(secret);
@@ -319,7 +312,6 @@ describe("agent pairing", () => {
     const refused = await session(call, key);
     expect(refused.status).toBe(401);
     expect((await json<{ error: { code: string } }>(refused)).error.code).toBe("key_revoked");
-    // A token issued before revocation lasts until it expires, at most 15 minutes.
     expect((await me(before)).status).toBe(200);
     expect((await call("POST", "/revoke", { name: "laptop" }, ADMIN)).status).toBe(404);
   });
@@ -406,7 +398,6 @@ describe("agent pairing", () => {
       fingerprint: forger.fingerprint,
       status: "active",
     };
-    // Another profile of the bridge's own principal, and the board's own code.
     await deployment.as("bridge").post(REGISTRY_CHANNEL, { text: record(forger), labels });
     await gateway.board.team
       .as("impostor")

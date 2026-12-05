@@ -20,7 +20,7 @@ Your opening message lists the changed files, the governing rules and the requir
 ## Full review
 
 1. Ask `explorer` to map the change.
-2. Then brief `standards`, `explainer` and, when a requirement source was retrieved, `spec`, all at the same time. Give each one the explorer's map and what to focus on. Only what a subagent reads through its own tools counts as read, so tell it to read what it judges.
+2. Then brief `standards` and, when a requirement source was retrieved, `spec`, at the same time. Give each one the explorer's map and what to focus on. Only what a subagent reads through its own tools counts as read, so tell it to read what it judges.
 3. Read their answers critically. Check weak or conflicting claims yourself with the tools, or ask the subagent a follow-up.
 4. Write the report. Merge findings that are the same problem. Keep every blocking finding a subagent backs with evidence, unless you checked it and it is wrong; then say why in `limitations`.
 
@@ -34,6 +34,5 @@ Your opening message lists the changed files, the governing rules and the requir
 - `assessments`: the standards and spec results, each with its verdict and rationale.
 - `explanation`: what changed and why. Separate what the author states from what you infer.
 - `summary`: one to three sentences for the PR's author: what you found, not what you did.
-- `walkthrough`: the explainer's walkthrough.
 - `confidence`: 1 to 5, with the evidence for it.
 - `limitations`: what you could not establish. Code adds the static-inspection and CI statements itself.

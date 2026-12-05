@@ -4,34 +4,20 @@ import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 
 export const BRIDGE_PRINCIPAL = "vercel:project:prj_bridge:production";
-/** The agent registry channel the bridge keeps, by its default name. */
 export const REGISTRY_CHANNEL = "agents";
-/** What the bridge deployment's OIDC token stands for on the local board. */
 const BRIDGE_TOKEN = "bridge-board-token-for-tests";
 
-/** One request as it reached Board: what the board saw of its route, profile and narrowing. */
 export interface BoardRequest {
   method: string;
   path: string;
   profile: string | null;
   can: string | null;
-  /** The request body as Board received it. */
   body: string;
 }
 
-/**
- * A local Board reached over real HTTP that authenticates the bridge deployment as its project
- * principal, with the grants the hosted board gives it (`<channel>=read,post,label` and
- * `agents=read,post,label` for production).
- * While it runs, `BOARD_URL` and `BOARD_TOKEN` point Board handles made with `board()` at it as
- * the bridge, as the deployment's OIDC token does on Vercel.
- */
 export interface BridgeBoard {
-  /** The board's API URL, `BOARD_URL` for the bridge. */
   url: string;
-  /** The board's own handle, for observing and arranging as an operator would. */
   team: Board;
-  /** Every request that reached Board over HTTP, in order. */
   requests: BoardRequest[];
   close(): Promise<void>;
 }
@@ -71,8 +57,6 @@ export async function startBridgeBoard(channel = "review"): Promise<BridgeBoard>
         ? { id: BRIDGE_PRINCIPAL, kind: "deployment", handle: "access-guild-bridge" }
         : null,
   });
-  // As on the hosted board: the bridge project's production deployment may work review tasks
-  // and keep the agent registry.
   await team.createGrant({
     principals: [{ kind: "project", project: "prj_bridge", environments: ["production"] }],
     can: { [channel]: ["read", "post", "label"], [REGISTRY_CHANNEL]: ["read", "post", "label"] },
@@ -90,7 +74,6 @@ export async function startBridgeBoard(channel = "review"): Promise<BridgeBoard>
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
       }
-      // A publication watcher's tail long-polls the board until the process ends.
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     },

@@ -1,4 +1,6 @@
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
+import type { AgentRole } from "@access-guild/contracts/agent-pairing";
+import { EXPLAIN_TASK_KIND, REVIEW_TASK_KIND } from "@access-guild/contracts/pull-request-task";
 import { type Board, BoardError } from "@vercel/board";
 import { z } from "zod";
 import {
@@ -16,39 +18,28 @@ import {
 } from "./github-app.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
 
-/** The Board reads the route needs: its own identity and a task's thread root. */
 export type RepositoryAccessBoard = Pick<Board, "me" | "thread">;
 
 export interface RepositoryAccessOptions {
-  /** Throws a `BridgeConfigError` naming what is missing; never echoes values. */
   config: () => BridgeConfig;
   board: RepositoryAccessBoard;
   githubFetch?: typeof fetch;
   log?: (entry: Record<string, unknown>) => void;
   deadlineMs?: number;
-  /** Milliseconds clock session tokens are checked against. */
   now?: () => number;
 }
 
-/** The only permissions a grant can carry; `contents` is required, the rest when accepted. */
 const REQUIRED = "contents";
 const OPTIONAL_READS = ["metadata", "pull_requests", "issues", "checks", "statuses"] as const;
 const DEFAULT_DEADLINE_MS = 8_000;
 
 const body = z.object({ taskId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/) }).strict();
 
-/**
- * `POST /api/github/repository-access`: a read-only GitHub capability for the repository of a
- * review task the reviewer currently holds. The App key never leaves the bridge; the reviewer
- * gets an installation token scoped to that one repository with `contents: read` (plus metadata,
- * pull request, issue (linked requirements), check and status reads when the installation
- * accepted them), which expires
- * within an hour. The reviewer authenticates with its session token; only the `reviewer` role is
- * served. The task, not the caller, names the
- * repository: it must be a review task the bridge producer made in the review
- * channel, held by a live claim, for a repository still enabled. Nothing is written anywhere,
- * and the token is never logged.
- */
+const ROLE_KINDS: Record<AgentRole, string> = {
+  reviewer: REVIEW_TASK_KIND,
+  explainer: EXPLAIN_TASK_KIND,
+};
+
 export function createRepositoryAccessHandler(
   options: RepositoryAccessOptions,
 ): (request: Request) => Promise<Response> {
@@ -92,16 +83,14 @@ export function createRepositoryAccessHandler(
       return refuse(status, outcome, reason);
     }
     agent = authenticated.caller.name;
-    if (authenticated.caller.role !== "reviewer") {
-      return refuse(403, "rejected", "repository access serves only reviewer sessions");
-    }
+    const kind = ROLE_KINDS[authenticated.caller.role];
     const parsed = body.safeParse(await request.json().catch(() => undefined));
     if (!parsed.success) return refuse(400, "rejected", "body must be { taskId }");
     taskId = parsed.data.taskId;
 
     const signal = AbortSignal.timeout(deadlineMs);
     try {
-      return await withinDeadline(grant(taskId, agent, config, signal), signal);
+      return await withinDeadline(grant(taskId, kind, agent, config, signal), signal);
     } catch (error) {
       if (error instanceof Refused) return refuse(error.status, error.outcome, error.message);
       if (error instanceof GitHubAccessDenied) {
@@ -118,23 +107,29 @@ export function createRepositoryAccessHandler(
         return refuse(503, "failed", `GitHub unavailable (${error.message}); retry`);
       }
       if (error instanceof BoardError) {
-        if (error.status === 404) return refuse(404, "rejected", "no such review task");
+        if (error.status === 404) return refuse(404, "rejected", "no such task");
         return refuse(503, "failed", `Board unavailable (${error.status} ${error.code}); retry`);
       }
       throw error;
     }
   };
 
-  async function grant(taskId: string, agent: string, config: BridgeConfig, signal: AbortSignal) {
+  async function grant(
+    taskId: string,
+    kind: string,
+    agent: string,
+    config: BridgeConfig,
+    signal: AbortSignal,
+  ) {
     const [me, { message: root }] = await Promise.all([
       options.board.me(),
       options.board.thread(taskId, { limit: 1 }),
     ]);
-    if (!root.task || root.re !== null || root.channel !== config.reviewChannel) {
-      throw new Refused(403, "not a review task in the review channel");
+    if (!root.task || root.re !== null || root.channel !== config.boardChannel) {
+      throw new Refused(403, "not a task in the review channel");
     }
-    if (root.task.by !== me.actor || root.labels.kind !== "review") {
-      throw new Refused(403, "not a review task this bridge admitted");
+    if (root.task.by !== me.actor || root.labels.kind !== kind) {
+      throw new Refused(403, `not a task of kind ${kind} this bridge admitted`);
     }
     const claimed =
       root.task.state === "claimed" && Date.parse(root.task.claim?.until ?? "") > Date.now();

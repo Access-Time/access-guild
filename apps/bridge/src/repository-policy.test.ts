@@ -18,7 +18,6 @@ describe("which repositories the factory reviews", () => {
     expect(isRepositoryEnabled(allowed, "ACME/anything")).toBe(true);
     expect(isRepositoryEnabled(allowed, "partner/one")).toBe(true);
     expect(isRepositoryEnabled(allowed, "partner/two")).toBe(false);
-    // An owner is matched whole: a similarly named account is not the same account.
     expect(isRepositoryEnabled(allowed, "acme-evil/web")).toBe(false);
     expect(isRepositoryEnabled(allowed, "evil-acme/web")).toBe(false);
   });
@@ -44,7 +43,7 @@ describe("which repositories the factory reviews", () => {
       GITHUB_WEBHOOK_SECRET: "secret",
       GITHUB_APP_ID: "1",
       GITHUB_APP_PRIVATE_KEY: "key",
-      BOARD_REVIEW_CHANNEL: "review",
+      BOARD_CHANNEL: "review",
     });
 
     expect(config.allowedRepositories).toEqual(["access-time/*", "other/repo"]);

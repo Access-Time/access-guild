@@ -3,6 +3,11 @@ import {
   REVIEW_REQUEST_SCHEMA,
   type ReviewRequest,
 } from "@access-guild/contracts";
+import {
+  EXPLAIN_TASK_KIND,
+  type PULL_REQUEST_TASK_KINDS,
+  REVIEW_TASK_KIND,
+} from "@access-guild/contracts/pull-request-task";
 import { type Board, BoardError, type MessageView, type NewTaskOptions } from "@vercel/board";
 import {
   GitHubAccessDenied,
@@ -16,44 +21,26 @@ import { isRepositoryEnabled } from "./repository-policy.ts";
 import { requirementReferences } from "./requirements.ts";
 import {
   type PullRequestTasks,
-  ReviewTasksTruncated,
-  reviewTasksOf,
+  PullRequestTasksTruncated,
+  pullRequestTasksOf,
   type SupersessionBoard,
   supersedeObsoleteTasks,
 } from "./supersession.ts";
 
-/** Settings read per request, so rotated secrets apply without keeping them in module state. */
 export interface BridgeConfig {
   webhookSecret: string;
   appId: string;
   privateKey: string;
-  /**
-   * Repositories the factory reviews: `owner/name`, or `owner/*` for every repository the App
-   * installation on that account reaches. Compared case-insensitively (`repository-policy.ts`).
-   */
   allowedRepositories: readonly string[];
-  reviewChannel: string;
+  boardChannel: string;
   githubApiUrl: string;
-  /**
-   * Derives the key that signs agents' session tokens (`AGENT_ADMIN_SECRET`): the reviewer
-   * presents a session token to get repository access for a review task it holds. Without it the
-   * repository-access route refuses every request.
-   */
   agentAdminSecret?: string | undefined;
-  /**
-   * The Board actor of the authorized reviewer (`BOARD_REVIEWER_ACTOR`): the Board gateway's
-   * `<bridge principal>+reviewer`. Only a review task this actor completed, naming a report it
-   * stored, is published. Without it, or with any other value, publication withholds every result.
-   */
   reviewerActor?: string | undefined;
+  explainerActor?: string | undefined;
 }
 
 export class BridgeConfigError extends Error {}
 
-/**
- * The part of a Board handle admission uses: a handle acting as the bridge producer profile,
- * which creates review tasks and supersedes the ones it made for obsolete heads.
- */
 export type ReviewTaskBoard = SupersessionBoard &
   Pick<Board, "me"> & {
     tasks: Pick<Board["tasks"], "list" | "cancel"> & {
@@ -63,7 +50,6 @@ export type ReviewTaskBoard = SupersessionBoard &
 
 export type Outcome = "admitted" | "superseded" | "ignored" | "rejected" | "failed";
 
-/** What admission decided, as the HTTP status, outcome and details a caller reports. */
 export interface Admission {
   status: number;
   outcome: Outcome;
@@ -81,60 +67,44 @@ export function withinDeadline<T>(work: Promise<T>, signal: AbortSignal): Promis
   });
 }
 
-/**
- * Board idempotency key for an automatic review of one PR snapshot. The head's first review has
- * no number; each review retry after a failed review adds its number (`:retry-1`, `:retry-2`).
- */
+export type PullRequestTaskKind = (typeof PULL_REQUEST_TASK_KINDS)[number];
+
 export function automaticRequestId(
   repositoryId: number,
   pr: number,
   headSha: string,
   retry = 0,
+  kind: PullRequestTaskKind = REVIEW_TASK_KIND,
 ): string {
-  const key = `github:${repositoryId}:pr:${pr}:head:${headSha}:automatic`;
+  const automatic = `github:${repositoryId}:pr:${pr}:head:${headSha}:automatic`;
+  const key = kind === REVIEW_TASK_KIND ? automatic : `${automatic}:${kind}`;
   return retry === 0 ? key : `${key}:retry-${retry}`;
 }
 
-/** Board label holding a review retry's number for its head. */
 const RETRY_LABEL = "retry";
 
-/** A review task's retry number for its head; the head's first review is 0. */
 function retryOf(task: MessageView): number {
   const retry = Number(task.labels?.[RETRY_LABEL] ?? "0");
   return Number.isSafeInteger(retry) && retry >= 0 ? retry : 0;
 }
 
-/**
- * The PR action that asks for a retry: closing and reopening the PR makes a new review task for
- * its head when the head's last review failed. Nothing else retries a failed review.
- */
 const RETRY_ACTION = "reopened";
 
-/** A PR a webhook delivery asks the bridge to consider. */
 export interface AdmissionIntake {
   number: number;
   repository: { id: number; full_name: string; html_url: string };
   installationId: number;
-  /** Where the request comes from, recorded on the task. */
   source: ReviewRequest["source"];
 }
 
 export interface AdmissionContext {
   config: BridgeConfig;
   board: ReviewTaskBoard;
-  /** Budget of this admission; GitHub calls are aborted and Board calls abandoned at it. */
   deadline: AbortSignal;
   githubFetch?: typeof fetch;
-  /** How the caller's retry happens, appended to retryable failure reasons. */
   retry: string;
 }
 
-/**
- * Admission of one PR: applies repository policy and installation access, reads current PR state, admits a review task for the current head to Board under its
- * semantic key and supersedes the PR's tasks for older heads, dismissing the App's approvals of
- * the heads it superseded. It reports `admitted` only after Board confirmed the
- * task and the supersession.
- */
 export async function admitPullRequest(
   intake: AdmissionIntake,
   context: AdmissionContext,
@@ -204,7 +174,7 @@ export async function admitPullRequest(
   if (pr.state !== "open") return result(200, "ignored", { reason: "pull request not open" });
 
   const of = async () => ({
-    channel: config.reviewChannel,
+    channel: config.boardChannel,
     repository: repository.full_name,
     pr: pr.number,
     producerActor: (await board.me()).actor,
@@ -214,28 +184,40 @@ export async function admitPullRequest(
     listed = await withinDeadline(
       (async () => {
         const pullRequestTasks = await of();
-        return { of: pullRequestTasks, tasks: await reviewTasksOf(board, pullRequestTasks) };
+        return { of: pullRequestTasks, tasks: await pullRequestTasksOf(board, pullRequestTasks) };
       })(),
       deadline,
     );
   } catch (error) {
-    if (error instanceof ReviewTasksTruncated) {
+    if (error instanceof PullRequestTasksTruncated) {
       return result(503, "failed", { reason: error.message });
     }
-    return boardFailure(error, "Board did not list the PR's review tasks");
+    return boardFailure(error, "Board did not list the PR's review and explain tasks");
   }
 
-  let admitted: { task: MessageView; requestId: string } | undefined;
-  if (!pr.draft) {
-    // The head's latest review answers every delivery, except a reopen after it failed.
+  const retryOfKind = (kind: PullRequestTaskKind) => {
     const latest = listed.tasks
-      .filter((task) => task.labels?.trigger === "automatic" && task.labels?.head === pr.head.sha)
+      .filter(
+        (task) =>
+          task.labels?.kind === kind &&
+          task.labels?.trigger === "automatic" &&
+          task.labels?.head === pr.head.sha,
+      )
       .sort((a, b) => retryOf(b) - retryOf(a))[0];
     const retryNow =
       latest?.task?.state === "failed" &&
       intake.source.kind === "github-webhook" &&
       intake.source.action === RETRY_ACTION;
-    const retry = latest === undefined ? 0 : retryOf(latest) + (retryNow ? 1 : 0);
+    return latest === undefined ? 0 : retryOf(latest) + (retryNow ? 1 : 0);
+  };
+
+  let admitted: { task: MessageView; requestId: string } | undefined;
+  let explained:
+    | { task: MessageView; requestId: string }
+    | { requestId: string; failure: Admission }
+    | undefined;
+  if (!pr.draft) {
+    const retry = retryOfKind(REVIEW_TASK_KIND);
     const request: ReviewRequest = {
       schema: REVIEW_REQUEST_SCHEMA,
       requestId: automaticRequestId(repository.id, pr.number, pr.head.sha, retry),
@@ -257,40 +239,69 @@ export async function admitPullRequest(
       requirements: requirementReferences(pr.body, repository.full_name),
     };
 
-    const labels = {
-      kind: "review",
+    const explainRetry = retryOfKind(EXPLAIN_TASK_KIND);
+    const explainRequest: ReviewRequest = {
+      ...request,
+      requestId: automaticRequestId(
+        repository.id,
+        pr.number,
+        pr.head.sha,
+        explainRetry,
+        EXPLAIN_TASK_KIND,
+      ),
+    };
+    const labelsOf = (kind: PullRequestTaskKind, kindRetry: number) => ({
+      kind,
       repository: request.repository.fullName,
       pr: String(request.pullRequest.number),
       head: request.pullRequest.head.sha,
       trigger: request.trigger.kind,
-      ...(retry === 0 ? {} : { [RETRY_LABEL]: String(retry) }),
-    };
+      ...(kindRetry === 0 ? {} : { [RETRY_LABEL]: String(kindRetry) }),
+    });
     let text: string;
+    let explainText: string;
     try {
       text = formatReviewTaskText(request);
+      explainText = formatReviewTaskText(explainRequest);
     } catch {
-      // Validated at the exchange: never admit a request reviewers could not read.
       return result(500, "failed", { reason: "could not form a valid review request" });
     }
-    try {
-      const { task } = await withinDeadline(
-        board.tasks.create(config.reviewChannel, {
-          text,
-          labels,
-          id: request.requestId,
-          noSync: true,
-        }),
+    const create = (kindText: string, labels: Record<string, string>, id: string) =>
+      withinDeadline(
+        board.tasks.create(config.boardChannel, { text: kindText, labels, id, noSync: true }),
         deadline,
       );
+    try {
+      const { task } = await create(text, labelsOf(REVIEW_TASK_KIND, retry), request.requestId);
       admitted = { task, requestId: request.requestId };
     } catch (error) {
       return boardFailure(error, "Board did not confirm the task", {
         requestId: request.requestId,
       });
     }
+    try {
+      const { task } = await create(
+        explainText,
+        labelsOf(EXPLAIN_TASK_KIND, explainRetry),
+        explainRequest.requestId,
+      );
+      explained = { task, requestId: explainRequest.requestId };
+    } catch (error) {
+      explained = {
+        requestId: explainRequest.requestId,
+        failure: boardFailure(error, "Board did not confirm the explain task", {
+          taskId: admitted.task.id,
+          requestId: admitted.requestId,
+          explainRequestId: explainRequest.requestId,
+        }),
+      };
+    }
   }
+  const created = [
+    admitted?.task,
+    explained && "task" in explained ? explained.task : undefined,
+  ].filter((task): task is MessageView => task !== undefined);
 
-  // A new head makes the PR's tasks for other heads obsolete, whatever this admission's source.
   let supersession: { head: string | null; superseded: string[] };
   try {
     supersession = await withinDeadline(
@@ -302,7 +313,7 @@ export async function admitPullRequest(
             const now = await github.pullRequest(token, repository.full_name, pr.number);
             return now.state === "open" ? now.head.sha : null;
           },
-          admitted?.task,
+          created,
           listed.tasks,
         ))(),
       deadline,
@@ -311,7 +322,7 @@ export async function admitPullRequest(
     const admission = admitted
       ? { taskId: admitted.task.id, requestId: admitted.requestId }
       : undefined;
-    if (error instanceof ReviewTasksTruncated) {
+    if (error instanceof PullRequestTasksTruncated) {
       return result(503, "failed", { reason: error.message, ...admission });
     }
     if (error instanceof DeadlineExceeded || error instanceof BoardError) {
@@ -321,9 +332,6 @@ export async function admitPullRequest(
   }
   const superseded = supersession.superseded;
 
-  // The App's approval of an older head must not outlive it: the new head's review may fail or be
-  // withheld and never replace it. Best effort, like the review's own dismissals: the admission
-  // stands whatever GitHub answers, and the outcome goes into the delivery's details.
   let approvals: Record<string, unknown> = {};
   if (superseded.length > 0 && supersession.head !== null) {
     try {
@@ -353,32 +361,46 @@ export async function admitPullRequest(
     });
   }
   const { task, requestId } = admitted;
+  const explain =
+    explained && "task" in explained
+      ? { explainTaskId: explained.task.id, explainRequestId: explained.requestId }
+      : {};
   if (superseded.includes(task.id)) {
-    // The head moved while this admission ran; the newer head's own admission covers it.
     return result(200, "superseded", {
       taskId: task.id,
       requestId,
       supersededBy: supersession.head,
+      ...explain,
       ...approvals,
     });
   }
+  if (explained && "failure" in explained) {
+    const { failure } = explained;
+    return { ...failure, details: { ...failure.details, superseded, ...approvals } };
+  }
   if (task.task?.state === "canceled") {
-    // A replay finds the original task as it is; Board never reopens a canceled task.
     return result(200, "ignored", {
       reason: "automatic review of this head was canceled earlier; a new push requests another",
       taskId: task.id,
       requestId,
+      ...explain,
       ...approvals,
     });
   }
   if (task.task?.state === "failed") {
-    // Board never reopens a failed task either; only a reopen of the PR retries it.
     return result(200, "ignored", {
       reason: "automatic review of this head failed; close and reopen the pull request to retry",
       taskId: task.id,
       requestId,
+      ...explain,
       ...approvals,
     });
   }
-  return result(202, "admitted", { taskId: task.id, requestId, superseded, ...approvals });
+  return result(202, "admitted", {
+    taskId: task.id,
+    requestId,
+    ...explain,
+    superseded,
+    ...approvals,
+  });
 }

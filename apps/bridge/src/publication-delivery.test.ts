@@ -15,20 +15,10 @@ import {
   WEB,
 } from "../testing/review-results.ts";
 import type { BridgeConfig } from "./admission.ts";
-import {
-  PUBLISHER_PROFILE,
-  type PublicationOutcome,
-  publicationWatcher,
-  publishCompletedReview,
-} from "./publication.ts";
+import type { PublicationOutcome } from "./publication.ts";
 import { type PublicationRecord, publicationRecords } from "./publication-record.ts";
-
-/**
- * Delivery of completed reviews through the publication watcher alone: replayed and concurrent
- * events, retries Board makes after the watcher throws, crashes between the GitHub review and
- * its Board record, and currency checks. There is no scheduled recovery: each case is driven by
- * Board's events, or by handling one completion directly as a wake-up would.
- */
+import { PUBLISHER_PROFILE, publicationWatcher } from "./publication-watcher.ts";
+import { reviewPublication } from "./review-publication.ts";
 
 let github: GitHubDouble;
 let team: Board;
@@ -36,9 +26,7 @@ let bridge: Board;
 let reviewer: Board;
 let logs: Record<string, unknown>[];
 let settings: Partial<BridgeConfig>;
-/** `missed` drops the publication watcher's wake-ups, so a test handles completions itself. */
 let wakeups: "delivered" | "missed";
-/** The publisher's own Board handle, as the watcher acts. */
 let publisher: Board | undefined;
 let current: symbol;
 
@@ -50,7 +38,6 @@ beforeEach(async () => {
   github = await startGitHubDouble();
   addReviewedPullRequest(github);
   const watcher = publicationWatcher(options());
-  // Earlier tests' boards keep running their watchers: only this test's may set the handle.
   const generation = Symbol("test");
   current = generation;
   const observed: Watcher = {
@@ -85,7 +72,6 @@ function completedReview(change: Partial<Completion> = {}): Promise<string> {
   return completed({ producer: bridge, as: reviewer, ...change });
 }
 
-/** The publisher's handle, once the watcher has seen the review channel. */
 async function publisherBoard(): Promise<Board> {
   for (let tries = 0; !publisher && tries < 100; tries++) {
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -104,7 +90,6 @@ async function records(taskId: string): Promise<PublicationRecord[]> {
   return publicationRecords((await thread(taskId)).replies, actor);
 }
 
-/** Waits until the task's latest publication record satisfies `done`. */
 async function until(
   taskId: string,
   done: (latest: PublicationRecord | undefined) => boolean,
@@ -118,16 +103,12 @@ async function until(
   }
 }
 
-/**
- * Handles the task's completion as a wake-up would, as the publisher, with its clock `laterMs`
- * ahead: past the time an earlier attempt could still be writing.
- */
 async function deliverCompletion(
   taskId: string,
   { laterMs = 0, maxDeliveryAttempts }: { laterMs?: number; maxDeliveryAttempts?: number } = {},
 ): Promise<PublicationOutcome> {
   const { root } = await thread(taskId);
-  return publishCompletedReview(
+  return reviewPublication.publish(
     {
       taskId,
       epoch: root.task?.epoch ?? 0,
@@ -147,7 +128,6 @@ const reviewsOnPr = () => github.reviews(WEB.fullName, 12);
 const reviewWrites = () =>
   github.calls.filter((call) => call.method === "POST" && call.path.endsWith("/reviews"));
 
-/** What the reviewer's side of the task looks like: its state, claims and result. */
 async function reviewWork(taskId: string) {
   const { root, replies } = await thread(taskId);
   return {
@@ -158,7 +138,6 @@ async function reviewWork(taskId: string) {
   };
 }
 
-/** Fault injection at the Board client: the process dies as it writes a record with this suffix. */
 function dyingBefore(suffix: string, handle: Board): Board {
   return new Proxy(handle, {
     get(target, property) {
@@ -242,7 +221,6 @@ describe("interrupted delivery", () => {
     github.afterReviewCreated = () => {
       if (lost) return;
       lost = true;
-      // The answer is lost, and GitHub stays unreachable for the rest of this attempt.
       github.outage = 503;
       throw new Error("connection lost");
     };
@@ -269,7 +247,7 @@ describe("interrupted delivery", () => {
     const work = await reviewWork(taskId);
     const { root } = await thread(taskId);
     await expect(
-      publishCompletedReview(
+      reviewPublication.publish(
         {
           taskId,
           epoch: root.task?.epoch ?? 0,
@@ -283,11 +261,9 @@ describe("interrupted delivery", () => {
     expect(written).toHaveLength(1);
     expect((await records(taskId)).map((record) => record.status)).toEqual(["pending"]);
 
-    // A run while the crashed attempt could still be writing leaves it alone.
     expect(await deliverCompletion(taskId)).toBe("in-progress");
     expect(reviewsOnPr()).toEqual(written);
 
-    // A push after the review landed does not hide it: it is this publication's, already made.
     github.updatePullRequest(WEB.fullName, 12, { headSha: NEW_HEAD });
 
     expect(await deliverCompletion(taskId, { laterMs: 121_000 })).toBe("published");
@@ -313,7 +289,7 @@ describe("interrupted delivery", () => {
     const first = await completedReview({ report: approving("First review.") });
     const { root } = await thread(first);
     await expect(
-      publishCompletedReview(
+      reviewPublication.publish(
         {
           taskId: first,
           epoch: root.task?.epoch ?? 0,
@@ -339,9 +315,7 @@ describe("interrupted delivery", () => {
       review: { id: earlier?.id },
     });
     expect(reviewsOnPr().map((review) => review.state)).toEqual(["DISMISSED", "APPROVED"]);
-    const comments = github.issueComments(WEB.fullName, 12);
-    expect(comments).toHaveLength(1);
-    expect(comments[0]?.body).toContain("Second review.");
+    expect(github.issueComments(WEB.fullName, 12)).toEqual([]);
     expect(github.calls.filter((call) => call.path.includes("/reactions"))).toEqual(
       reactionsBefore,
     );
@@ -374,7 +348,6 @@ describe("nonretryable failures", () => {
     expect(found.at(-1)).toMatchObject({ status: "failed", cause: "permission" });
     expect((await thread(taskId)).root.labels.publication).toBe("failed");
 
-    // Board would run a throwing watcher again within seconds; a settled failure does not throw.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect(await records(taskId)).toHaveLength(found.length);
     expect(await deliverCompletion(taskId, { laterMs: 121_000 })).toBe("ignored");

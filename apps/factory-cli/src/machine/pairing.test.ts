@@ -11,6 +11,7 @@ import {
   GATEWAY_ADMIN_SECRET,
   startBoardGateway,
 } from "@access-guild/bridge/testing/board-gateway";
+import type { AgentRole } from "@access-guild/contracts/agent-pairing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   agentsTable,
@@ -44,8 +45,8 @@ afterAll(async () => {
 
 const admin = { adminSecret: GATEWAY_ADMIN_SECRET };
 
-async function pairNew(name: string) {
-  const { code } = await createPairingCode({ bridgeUrl, ...admin, name, roles: ["reviewer"] });
+async function pairNew(name: string, roles: AgentRole[] = ["reviewer"]) {
+  const { code } = await createPairingCode({ bridgeUrl, ...admin, name, roles });
   const key = newAgentKey();
   const agent = await pairMachine({ bridgeUrl, code, name, publicKey: key.publicKey });
   return { key, agent, code };
@@ -325,6 +326,22 @@ describe("the bearer for the agent registry", () => {
 
     const listed = await listAgents({ bridgeUrl, bearer });
     expect(listed.map((entry) => entry.name)).toContain("bearer-box");
+  });
+
+  it("uses a session of any role the machine is paired for", async () => {
+    const { key } = await pairNew("explainer-box", ["explainer"]);
+    const stateDir = mkdtempSync(join(tmpdir(), "factory-bearer-"));
+    storeAgentKey(stateDir, key.pem);
+
+    const bearer = await registryBearer({
+      bridgeUrl,
+      adminSecretFile: undefined,
+      defaultAdminSecretFile: join(stateDir, "no-admin-secret"),
+      machine: () => ({ FACTORY_STATE_DIR: stateDir }),
+    });
+
+    const listed = await listAgents({ bridgeUrl, bearer });
+    expect(listed.map((entry) => entry.name)).toContain("explainer-box");
   });
 
   it("refuses an unpaired machine without an admin secret file, naming the file", async () => {

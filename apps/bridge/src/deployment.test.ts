@@ -8,6 +8,7 @@ import { pullRequestEvent, sign } from "../testing/deliveries.ts";
 import {
   AGENT_ADMIN_SECRET,
   BRIDGE_PRINCIPAL,
+  explainerCompletes,
   REVIEWER_ACTOR,
   type Rehearsal,
   reviewerCompletes,
@@ -74,9 +75,20 @@ describe("built bridge function", () => {
     const response = await post(body, { "x-hub-signature-256": sign(body) });
 
     expect(response.status).toBe(202);
-    const { tasks } = await rehearsal.team.tasks.list({ channel: "review", state: "all" });
+    const { tasks } = await rehearsal.team.tasks.list({
+      channel: "review",
+      state: "all",
+      label: { kind: "review" },
+    });
     expect(tasks).toHaveLength(1);
-    // Owner is the authenticated principal reviewers trust; the profile only attributes it.
+    const explains = await rehearsal.team.tasks.list({
+      channel: "review",
+      state: "all",
+      label: { kind: "explain" },
+    });
+    expect(explains.tasks.map((task) => task.message.task?.by)).toEqual([
+      `${BRIDGE_PRINCIPAL}+bridge`,
+    ]);
     expect(tasks[0]?.message.task).toMatchObject({
       owner: BRIDGE_PRINCIPAL,
       by: `${BRIDGE_PRINCIPAL}+bridge`,
@@ -96,12 +108,15 @@ describe("built bridge function", () => {
     };
     const tasksOfPr = async () =>
       (
-        await rehearsal.team.tasks.list({ channel: "review", state: "all", label: { pr: "8" } })
+        await rehearsal.team.tasks.list({
+          channel: "review",
+          state: "all",
+          label: { kind: "review", pr: "8" },
+        })
       ).tasks.map((task) => task.message);
     rehearsal.github.addPullRequest(pr);
     expect((await deliver("opened")).status).toBe(202);
 
-    // Commits land while the PR is a draft: no new task, and the old head is obsolete.
     rehearsal.github.addPullRequest({ ...pr, headSha: "f".repeat(40), draft: true });
     expect((await deliver("synchronize")).status).toBe(200);
     const [obsolete] = await tasksOfPr();
@@ -201,10 +216,8 @@ describe("built bridge function", () => {
       "x-github-delivery": "deploy-forged-1",
     });
     const { taskId } = (await admitted.json()) as { taskId: string };
-    // The reviewer holds the task but has not completed it.
     await rehearsal.reviewer.tasks.claim(taskId, { lease: 300 });
 
-    // Anyone can reach the Board route; the wake-up claims the task completed with a result.
     const forged = await fetch(`${rehearsal.boardRouteUrl}/wake`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-board-watchers": "forged" },
@@ -239,7 +252,6 @@ describe("built bridge function", () => {
       headSha: "5".repeat(40),
       files: [{ filename: "src/app.ts", patch: "@@ -1,1 +1,2 @@\n line\n+added" }],
     };
-    // The watcher follows the board from the function's first use, as a tail with BOARD_URL.
     await fetch(`${rehearsal.boardRouteUrl}/watchers`, { method: "POST" });
     const taskId = await reviewerCompleted(fixture, "deploy-publish-1");
 
@@ -258,6 +270,35 @@ describe("built bridge function", () => {
     expect(replies.at(-1)?.by.actor).toBe(`${BRIDGE_PRINCIPAL}+publisher`);
   }, 20_000);
 
+  it("publishes the walkthrough of an explain task the explainer completed, through the built Board function's watcher", async () => {
+    const fixture = { ...PR, number: 41, headSha: "6".repeat(40) };
+    rehearsal.github.addPullRequest(fixture);
+    rehearsal.github.install(77, [PR.repositoryId], { metadata: "read", pull_requests: "write" });
+    await fetch(`${rehearsal.boardRouteUrl}/watchers`, { method: "POST" });
+    const opened = JSON.stringify(pullRequestEvent(fixture));
+    const admitted = await post(opened, {
+      "x-hub-signature-256": sign(opened),
+      "x-github-delivery": "deploy-explain-1",
+    });
+    const { explainTaskId } = (await admitted.json()) as { explainTaskId: string };
+    await explainerCompletes(rehearsal, explainTaskId);
+
+    let records: ReturnType<typeof publicationRecords> = [];
+    for (let waited = 0; waited < 100 && !records.some((r) => r.status === "published"); waited++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      records = publicationRecords(
+        (await rehearsal.team.thread(explainTaskId, { limit: 100 })).replies,
+      );
+    }
+    const comments = rehearsal.github.issueComments("acme/web", fixture.number);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain("Adds two lines to the app.");
+    expect(records.find((record) => record.status === "published")?.walkthrough?.url).toContain(
+      `/pull/${fixture.number}#issuecomment-`,
+    );
+    expect(rehearsal.github.reviews("acme/web", fixture.number)).toEqual([]);
+  }, 20_000);
+
   it("builds the Board gateway as its own function with room for a capped claim-and-wait", () => {
     const config = readFileSync(join(rehearsal.boardGatewayFunctionDir, ".vc-config.json"), "utf8");
     const output = JSON.parse(readFileSync(join(rehearsal.outputDir, "config.json"), "utf8"));
@@ -269,7 +310,6 @@ describe("built bridge function", () => {
       shouldAddHelpers: false,
       maxDuration: 30,
     });
-    // Every Board path under the prefix reaches the one function, apart from the Board function's.
     expect(output.routes).toEqual([
       { handle: "filesystem" },
       { src: "^/api/board-gateway/(.*)$", dest: "/api/board-gateway?board-path=$1" },
@@ -281,7 +321,6 @@ describe("built bridge function", () => {
   it("pairs a machine through the built agents function, whose session token the built gateway accepts", async () => {
     const config = readFileSync(join(rehearsal.agentsFunctionDir, ".vc-config.json"), "utf8");
     expect(JSON.parse(config)).toMatchObject({ runtime: "nodejs24.x", maxDuration: 15 });
-    // As the deployment's rewrite delivers each path below /api/agents.
     const agents = (path: string, body: unknown, authorization?: string) =>
       fetch(`${rehearsal.agentsUrl}?agents-path=${path}`, {
         method: "POST",
@@ -352,12 +391,10 @@ describe("built bridge function", () => {
       task: { id: string; task: { by: string; claim: { actor: string } } };
       claim: { epoch: number; token: string };
     };
-    // The oldest ready review task the bridge admitted, this one or one an earlier test left.
     expect(task.task.by).toBe(`${BRIDGE_PRINCIPAL}+bridge`);
     expect(task.task.claim.actor).toBe(`${BRIDGE_PRINCIPAL}+reviewer`);
     const taskId = task.id;
 
-    // As the deployment's rewrite delivers it, when the function sees the rewritten URL.
     const completed = await fetch(
       `${rehearsal.boardGatewayUrl}?board-path=tasks/${taskId}/complete`,
       {
@@ -373,10 +410,6 @@ describe("built bridge function", () => {
   });
 });
 
-/**
- * A PR opened through the built webhook function, whose review task the reviewer claims and
- * completes with an accepted FAIL report: the task id.
- */
 async function reviewerCompleted(
   fixture: typeof PR & { files: { filename: string; patch: string }[] },
   deliveryId: string,

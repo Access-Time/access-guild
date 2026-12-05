@@ -2,11 +2,6 @@ import { generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-/**
- * A deterministic stand-in for the GitHub REST API at its HTTP boundary. It checks App JWTs
- * with the App's public key, mints installation tokens only for repositories an installation
- * was granted, and serves pull requests only to tokens scoped to their repository.
- */
 export interface PullRequestFixture {
   owner: string;
   repo: string;
@@ -16,23 +11,19 @@ export interface PullRequestFixture {
   draft?: boolean;
   headSha: string;
   headRef?: string;
-  /** Contributor fork; omit for a same-repository branch. */
   fork?: { fullName: string; id: number };
   baseSha: string;
   baseRef?: string;
   body?: string | null;
-  /** The PR's changed files as GitHub lists them, with their unified-diff `patch`. */
   files?: PullRequestFile[];
 }
 
 export interface PullRequestFile {
   filename: string;
   status?: "added" | "modified" | "removed" | "renamed";
-  /** Absent for binary files and diffs GitHub does not show. */
   patch?: string;
 }
 
-/** A pull request review as the double keeps it: what GitHub would show on the PR. */
 export interface StoredReview {
   id: number;
   user: { login: string; type: "Bot" | "User" };
@@ -40,7 +31,6 @@ export interface StoredReview {
   event: string;
   state: string;
   commitId: string;
-  /** The message an approval was dismissed with. */
   dismissal?: string;
   comments: {
     path: string;
@@ -52,13 +42,11 @@ export interface StoredReview {
   }[];
 }
 
-/** The App's slug; reviews it creates are by `<slug>[bot]`. */
 export const APP_SLUG = "access-guild-review";
 
 export interface RecordedCall {
   method: string;
   path: string;
-  /** Query string without `?`, empty when there is none. */
   query: string;
   body?: unknown;
 }
@@ -68,69 +56,38 @@ export interface GitHubDouble {
   appId: string;
   privateKey: string;
   calls: RecordedCall[];
-  /**
-   * Grants an installation access to repositories, as selecting them in the App's settings does,
-   * with the App permissions the installation accepted (by default what admission needs).
-   */
   install(
     installationId: number,
     repositoryIds: number[],
     permissions?: Record<string, "read" | "write">,
   ): void;
-  /** Removes an installation, as uninstalling the App or revoking it does. */
   uninstall(installationId: number): void;
   addPullRequest(pr: PullRequestFixture): void;
-  /** Every request answers this status until cleared, as during a GitHub outage. */
   outage: number | null;
-  /** Every request answers GitHub's rate-limit 403 until cleared. */
   rateLimited: boolean;
-  /**
-   * Answers a request with the returned status instead of serving it, as a partial outage
-   * does; `null` serves it. Consulted before `outage`.
-   */
   fault: ((call: RecordedCall) => number | null) | null;
-  /**
-   * Runs once each pull request read has its answer, before sending it, with how many reads
-   * there have been. A test moves the PR on here, as a push landing mid-delivery does, and can
-   * hold the answer back until other deliveries finish.
-   */
   afterPullRequestRead: ((reads: number) => void | Promise<void>) | null;
-  /** Tokens the double minted, so tests can prove none leaked. */
   mintedTokens: string[];
-  /** The reviews on a PR, oldest first. */
   reviews(repository: string, number: number): StoredReview[];
-  /** The reactions on a PR (as an issue), oldest first: what each one is and who added it. */
   reactions(repository: string, number: number): { content: string; login: string }[];
-  /** Reaction calls answer this status instead, when set (403 for a missing permission). */
   reactionFault: number | null;
-  /** The comments on a PR (as an issue), oldest first, with their edit count. */
   issueComments(
     repository: string,
     number: number,
   ): { body: string; login: string; edits: number }[];
-  /** Adds a comment by someone else, such as a person quoting a marker. */
   addIssueComment(
     repository: string,
     number: number,
     comment: { body: string; login: string },
   ): void;
-  /** Comment writes answer this status instead, when set (403 for a missing permission). */
   issueCommentFault: number | null;
-  /** Review dismissals answer this status instead, when set (403 on a protected branch). */
   dismissalFault: number | null;
-  /** A review someone else wrote, as a person posting on the PR would. */
   addReview(repository: string, number: number, review: Omit<StoredReview, "id">): void;
-  /** Changes a PR, as a push or a close does. */
   updatePullRequest(repository: string, number: number, change: Partial<PullRequestFixture>): void;
-  /**
-   * Runs once a review was created, before answering. Throwing here drops the answer, as a
-   * connection lost after GitHub accepted the review does.
-   */
   afterReviewCreated: ((review: StoredReview) => void) | null;
   close(): Promise<void>;
 }
 
-/** The head-side lines each hunk of a file's patch shows, one set per hunk. */
 function commentableLines(files: PullRequestFile[], path: string): Set<number>[] {
   const patch = files.find((file) => file.filename === path)?.patch;
   if (!patch) return [];
@@ -255,7 +212,6 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
     );
   }
 
-  /** A pull request as GitHub's REST API represents it. */
   function pullRequestObject(pr: PullRequestFixture) {
     const baseFullName = `${pr.owner}/${pr.repo}`;
     const headRepo = pr.fork
@@ -319,7 +275,6 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       const installationId = Number(tokenRoute[1]);
       const granted = installations.get(installationId);
       if (!granted) return send(res, 404, { message: "Not Found" });
-      // Repository names are resolved within what the installation was granted.
       const named = (body?.repositories as string[] | undefined)?.map(
         (name) =>
           [...repositoryIds].find(
@@ -330,7 +285,6 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       if (requested.some((id) => !granted.has(id))) {
         return send(res, 422, { message: "There is at least one repository that does not exist" });
       }
-      // GitHub refuses a token asking for more than the installation accepted.
       const accepted = installationPermissions.get(installationId) ?? {};
       const asked = (body?.permissions ?? {}) as Record<string, string>;
       if (
@@ -438,7 +392,6 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
           return send(res, 403, { message: "Resource not accessible by integration" });
         }
         const comments = (body?.comments ?? []) as StoredReview["comments"];
-        // GitHub places a comment only on lines of the diff, a range within one hunk.
         for (const comment of comments) {
           const hunks = commentableLines(pr.files ?? [], comment.path);
           const start = comment.start_line ?? comment.line;
@@ -619,8 +572,6 @@ export async function startGitHubDouble(): Promise<GitHubDouble> {
       });
     }
 
-    // Repository and commit reads, and a blob write, with an installation token, as a reviewer's
-    // repository access uses them: scoped to the token's repositories and permissions.
     const repositoryRoute = path.match(
       /^\/repos\/([^/]+)\/([^/]+)(\/commits\/([0-9a-f]+)|\/git\/blobs)?$/,
     );

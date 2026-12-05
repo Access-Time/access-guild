@@ -4,23 +4,15 @@ import {
   requirementReference,
 } from "@access-guild/contracts";
 
-/** GitHub's closing keywords, then `#N`, `owner/repo#N` or an issue URL. */
 const CLOSING =
   /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:(?:([\w.-]+\/[\w.-]+))?#(\d+)|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+))/gi;
-/** A line that labels what follows as a specification: `Spec: <url>`, `- **Requirements:** <url>`. */
 const LABELLED_LINE =
   /^\s*(?:[-*]\s+)?(?:\*\*|__)?(?:specs?|specification|requirements?|prd|design(?: doc)?)(?:\*\*|__)?\s*:/i;
-/** A Markdown link whose text names a specification: `[the spec](<url>)`. */
 const LABELLED_LINK = /\[([^\]]*\b(?:specs?|specification|requirements?)\b[^\]]*)\]\((\S+?)\)/gi;
 const URL = /https?:\/\/[^\s<>()`"']+/g;
 
 const trimUrl = (url: string) => url.replace(/[.,;:!?]+$/, "");
 
-/**
- * Requirement sources the PR description identifies: issues it closes by GitHub's keywords and
- * links it explicitly labels as specifications. Other URLs are not requirements. References are
- * preserved, not fetched; no description template is required, so none found is normal.
- */
 export function requirementReferences(
   body: string | null,
   repositoryFullName: string,

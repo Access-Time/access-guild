@@ -14,15 +14,6 @@ import {
   SESSION_TTL_S,
 } from "@access-guild/contracts/agent-pairing";
 
-/**
- * What the bridge derives from `AGENT_ADMIN_SECRET`: the operator's admin authentication, the MAC
- * of pairing codes and the signature of session tokens. Each use has its own key (HKDF-SHA256
- * with its purpose), so a value made for one use is never valid for another. Nothing here is
- * stored: a pairing code and a session token carry what the bridge needs to check them, and
- * changing the admin secret invalidates every outstanding code and token at once.
- */
-
-/** A random secret of this length is far beyond guessing; shorter values are refused. */
 export const MIN_SECRET_LENGTH = 32;
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -31,16 +22,9 @@ function derive(secret: string, purpose: string): Buffer {
   return Buffer.from(hkdfSync("sha256", secret, "access-guild-bridge", purpose, 32));
 }
 
-/** Whether `authorization` is the admin secret as a bearer, compared in constant time. */
 export function isAdminBearer(secret: string, authorization: string | null): boolean {
   return !!authorization && timingSafeEqual(digest(authorization), digest(`Bearer ${secret}`));
 }
-
-// Pairing codes. Twelve Crockford base32 symbols (60 bits), shown as XXXX-XXXX-XXXX: the roles
-// as a bit mask over AGENT_ROLES (5 bits), a nonce (15 bits) and a MAC (40 bits) over the name,
-// the roles, the minute the code was made and the nonce. The bridge keeps nothing per code: it
-// recomputes the MAC for each minute of the last ten, and the registry record's ID, made from the
-// minute and nonce, makes the code work once.
 
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const SYMBOLS = 12;
@@ -53,10 +37,8 @@ export interface PairingCode {
   expiresAt: number;
 }
 
-/** What a valid code gives: the roles it was made for, and the code's one-use identity. */
 export interface ReadPairingCode {
   roles: AgentRole[];
-  /** `<minute>-<nonce>`: the same code always has it; no other code of the name has it. */
   use: string;
 }
 
@@ -64,7 +46,6 @@ function pairingMac(key: Buffer, name: string, mask: number, minute: number, non
   const mac = createHmac("sha256", key)
     .update(`access-guild/pairing-code/v1\n${name}\n${mask}\n${minute}\n${nonce}`)
     .digest();
-  // The first 40 bits, as a number (fits in a double exactly).
   return mac.readUIntBE(0, MAC_BITS / 8);
 }
 
@@ -91,11 +72,6 @@ export function createPairingCode(
   };
 }
 
-/**
- * The roles of a code made for `name` in the last ten minutes, or null for a wrong, expired or
- * malformed code. Letters are read as people type them: any case, `O` as zero, `I` and `L` as one,
- * hyphens and spaces ignored.
- */
 export function readPairingCode(
   secret: string,
   code: string,
@@ -129,16 +105,11 @@ export function readPairingCode(
   return null;
 }
 
-// Session tokens: JWTs (HS256) bound to one machine's name, one role and its key's fingerprint.
-// `@vercel/board` reads a JWT's `exp` and asks for the bearer again a minute before it, which is
-// how the reviewer's Board handle picks up a renewed token.
-
 const TOKEN_HEADER = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString(
   "base64url",
 );
 const AUDIENCE = "access-guild-bridge";
 
-/** Who a session token stands for. */
 export interface SessionClaims {
   name: string;
   role: AgentRole;
@@ -170,15 +141,10 @@ export function issueSessionToken(
   return { token: `${signed}.${signature}`, expiresAt: exp * 1000 };
 }
 
-/** Whether a bearer is shaped as a session token (a JWT), rather than the admin secret. */
 export function looksLikeSessionToken(bearer: string): boolean {
   return bearer.startsWith(`${TOKEN_HEADER}.`) && bearer.split(".").length === 3;
 }
 
-/**
- * A session token's claims; `expired` for a genuine token past its expiry; null for anything
- * else. The signature is checked, in constant time, before anything in the token is read.
- */
 export function readSessionToken(
   secret: string,
   token: string,
@@ -211,7 +177,6 @@ export function readSessionToken(
   return { name: sub, role: role as AgentRole, fingerprint: fpr, expiresAt: exp * 1000 };
 }
 
-/** Whether `signature` is the Ed25519 signature of `message` by `publicKey` (raw, base64url). */
 export function verifyAgentSignature(
   publicKey: string,
   message: string,

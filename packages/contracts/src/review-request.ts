@@ -1,14 +1,7 @@
 import { z } from "zod";
 
-/**
- * The review request exchanged through a Board review task: the bridge writes it, a
- * reviewer validates it before claiming work. It pins what to review; it carries no PR text,
- * credentials or instructions. Fields are only ever added in a compatible way; an incompatible
- * change is a new schema version.
- */
 export const REVIEW_REQUEST_SCHEMA = "access-guild.review-request/v1";
 
-/** Bounds keep the task within Board's message limit whatever a PR body links. */
 export const MAX_REQUIREMENT_REFERENCES = 10;
 const MAX_URL_LENGTH = 500;
 
@@ -20,10 +13,6 @@ const httpsUrl = z
   .refine((url) => !/[\s`]/.test(url), "URL without whitespace or backticks");
 const repositoryFullName = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
 
-/**
- * A requirement source the PR identifies. References are preserved, never fetched here: an
- * inaccessible one is disclosed by review analysis, it does not block admission.
- */
 export const requirementReference = z.discriminatedUnion("kind", [
   z
     .object({
@@ -36,24 +25,13 @@ export const requirementReference = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("link"), url: httpsUrl }).strict(),
 ]);
 
-/**
- * Why the review was requested. Automatic requests follow PR events; they are
- * the only kind today. The field stays a tagged object so another kind can be added compatibly.
- */
 export const reviewTrigger = z.object({ kind: z.literal("automatic") }).strict();
 
 export const reviewRequest = z
   .object({
     schema: z.literal(REVIEW_REQUEST_SCHEMA),
-    /**
-     * Stable identity of this request, also the Board idempotency key. Automatic requests are
-     * keyed by repository, PR and head, so every delivery describing the same snapshot maps to
-     * one task. A retry after a failed review of the head, asked for by reopening the PR, adds
-     * its retry number (`…:automatic:retry-1`).
-     */
     requestId: z.string().min(1).max(200),
     trigger: reviewTrigger,
-    /** Where admission came from, for tracing; never authority on its own. */
     source: z
       .object({
         kind: z.literal("github-webhook"),
@@ -64,7 +42,6 @@ export const reviewRequest = z
         receivedAt: z.iso.datetime(),
       })
       .strict(),
-    /** The base repository the PR targets; the App's installation is scoped to it. */
     repository: z.object({ id: positiveId, fullName: repositoryFullName, url: httpsUrl }).strict(),
     pullRequest: z
       .object({
@@ -74,13 +51,11 @@ export const reviewRequest = z
           .object({
             sha: commitSha,
             ref: z.string().min(1).max(255),
-            /** Null when the head repository was deleted. */
             repositoryFullName: repositoryFullName.nullable(),
           })
           .strict(),
         base: z.object({ sha: commitSha, ref: z.string().min(1).max(255) }).strict(),
         fromFork: z.boolean(),
-        /** Base-repository ref that fetches the head, including from forks. */
         checkoutRef: z.string().regex(/^refs\/pull\/\d+\/head$/),
       })
       .strict(),
@@ -94,10 +69,6 @@ export type ReviewTrigger = z.infer<typeof reviewTrigger>;
 
 const FENCE = "```review-request";
 
-/**
- * The review task's text: a one-line summary for people, then the validated request in a
- * fenced block for agents. The summary is derived from the request only, never from PR text.
- */
 export function formatReviewTaskText(request: ReviewRequest): string {
   const valid = reviewRequest.parse(request);
   const { pullRequest: pr } = valid;
@@ -107,7 +78,6 @@ export function formatReviewTaskText(request: ReviewRequest): string {
   return `${summary}\n\n${pr.url}\n\n${FENCE}\n${JSON.stringify(valid, null, 2)}\n\`\`\``;
 }
 
-/** Reads and validates the request from a review task's text; throws when there is none. */
 export function parseReviewTaskText(text: string): ReviewRequest {
   const match = text.match(/^```review-request\n([\s\S]*?)\n```$/m);
   if (!match?.[1]) throw new Error("Task text carries no review request block.");

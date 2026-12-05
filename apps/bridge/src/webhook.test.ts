@@ -53,7 +53,7 @@ function bridge(overrides: Partial<BridgeOptions> = {}) {
       appId: github.appId,
       privateKey: github.privateKey,
       allowedRepositories: ["acme/web"],
-      reviewChannel: CHANNEL,
+      boardChannel: CHANNEL,
       githubApiUrl: github.url,
     }),
     board: team.as("bridge"),
@@ -62,9 +62,12 @@ function bridge(overrides: Partial<BridgeOptions> = {}) {
   });
 }
 
-async function reviewTasks() {
-  return (await team.tasks.list({ channel: CHANNEL, state: "all" })).tasks;
+async function tasksOfKind(kind: string) {
+  return (await team.tasks.list({ channel: CHANNEL, state: "all", label: { kind } })).tasks;
 }
+
+const reviewTasks = () => tasksOfKind("review");
+const explainTasks = () => tasksOfKind("explain");
 
 describe("signed pull request deliveries", () => {
   it("admit a newly opened PR as a claimable review task from the bridge producer", async () => {
@@ -116,7 +119,7 @@ describe("signed pull request deliveries", () => {
 
     const claim = await team
       .as("reviewer")
-      .tasks.claim({ channel: CHANNEL, from: ["board:client:bridge"] });
+      .tasks.claim({ channel: CHANNEL, from: ["board:client:bridge"], label: { kind: "review" } });
     expect(claim?.task.id).toBe(task?.message.id);
   });
 });
@@ -285,7 +288,7 @@ describe("following the latest PR snapshot", () => {
     expect(obsolete?.labels).toMatchObject({ head: HEAD, "superseded-by": NEXT });
     const claim = await team
       .as("reviewer")
-      .tasks.claim({ channel: CHANNEL, from: ["board:client:bridge"] });
+      .tasks.claim({ channel: CHANNEL, from: ["board:client:bridge"], label: { kind: "review" } });
     expect(claim?.task.id).toBe(current?.id);
   });
 
@@ -296,6 +299,7 @@ describe("following the latest PR snapshot", () => {
     const claim = await reviewer.tasks.claim({
       channel: CHANNEL,
       from: ["board:client:bridge"],
+      label: { kind: "review" },
     });
     await reviewer.reply(claim?.task.id ?? "", "standards pass started");
     pushHead(NEXT);
@@ -321,7 +325,7 @@ describe("following the latest PR snapshot", () => {
     await handler(delivery(pullRequestEvent(OPENED)));
     const claim = await team
       .as("reviewer")
-      .tasks.claim({ channel: CHANNEL, from: ["board:client:bridge"] });
+      .tasks.claim({ channel: CHANNEL, from: ["board:client:bridge"], label: { kind: "review" } });
     await claim?.complete("verdict PASS for the old head");
     pushHead(NEXT);
 
@@ -428,7 +432,6 @@ describe("following the latest PR snapshot", () => {
       delivery(pullRequestEvent({ ...OPENED, headSha: NEXT }, { action: "synchronize" })),
     );
 
-    // GitHub's earlier deliveries, arriving after the newer one.
     const late = await Promise.all([
       handler(delivery(pullRequestEvent(OPENED, { action: "opened" }))),
       handler(delivery(pullRequestEvent(OPENED, { action: "ready_for_review" }))),
@@ -445,7 +448,6 @@ describe("following the latest PR snapshot", () => {
 
   it("supersedes the work a delivery admitted when the head moves while it runs", async () => {
     const handler = bridge();
-    // The head moves right after this delivery first reads the PR, before the next delivery.
     github.afterPullRequestRead = (reads) => {
       if (reads === 1) pushHead(NEXT);
     };
@@ -469,7 +471,6 @@ describe("following the latest PR snapshot", () => {
   it("never lets a delivery that read an older head supersede newer work", async () => {
     const handler = bridge();
     let newer: Response | undefined;
-    // This delivery reads the old head; a push and its whole delivery happen before it goes on.
     github.afterPullRequestRead = async (reads) => {
       if (reads !== 1) return;
       pushHead(NEXT);
@@ -603,10 +604,9 @@ describe("following the latest PR snapshot", () => {
     expect(await reviewTasks()).toHaveLength(2);
   });
 
-  it("fails the delivery visibly when the PR has more review tasks than supersession reads", async () => {
+  it("fails the delivery visibly when the PR has more review and explain tasks than supersession reads", async () => {
     const handler = bridge();
-    // Earlier review tasks of this head; at 500 tasks with the admitted one, every page is read.
-    await seedEarlierReviews(team.as("bridge"), OPENED, 499);
+    await seedEarlierReviews(team.as("bridge"), OPENED, 498);
 
     const atLimit = await handler(delivery(pullRequestEvent(OPENED)));
 
@@ -619,7 +619,7 @@ describe("following the latest PR snapshot", () => {
     expect(await overLimit.json()).toMatchObject({
       outcome: "failed",
       reason:
-        "more than 500 review tasks on Board for the PR; only the oldest 500 are read, so newer work cannot be superseded",
+        "more than 500 review and explain tasks on Board for the PR; only the oldest 500 are read, so newer work cannot be superseded",
     });
   }, 30_000);
 
@@ -628,7 +628,7 @@ describe("following the latest PR snapshot", () => {
     await handler(delivery(pullRequestEvent(OPENED)));
     pushHead(NEXT);
     await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
-    pushHead(HEAD); // force-pushed back
+    pushHead(HEAD);
 
     const response = await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
 
@@ -645,17 +645,16 @@ describe("following the latest PR snapshot", () => {
 describe("retrying a failed review", () => {
   const FIRST = `github:${OPENED.repositoryId}:pr:${OPENED.number}:head:${HEAD}:automatic`;
 
-  /** The reviewer claims the PR's ready review task and fails it, as when its attempts run out. */
   async function failReview() {
     const reviewer = team.as("reviewer");
     const claim = await reviewer.tasks.claim({
       channel: CHANNEL,
       from: ["board:client:bridge"],
+      label: { kind: "review" },
     });
     await claim?.fail("review attempts exhausted");
   }
 
-  /** The bridge's task for a request id. */
   async function taskOf(requestId: string) {
     const tasks = (await reviewTasks()).filter(
       (task) => parseReviewTaskText(task.message.text).requestId === requestId,
@@ -758,6 +757,169 @@ describe("retrying a failed review", () => {
   });
 });
 
+describe("the explain task beside each review task", () => {
+  const REVIEW_ID = `github:${OPENED.repositoryId}:pr:${OPENED.number}:head:${HEAD}:automatic`;
+  const EXPLAIN_ID = `${REVIEW_ID}:explain`;
+  const NEXT = "c".repeat(40);
+
+  async function fail(kind: string) {
+    const claim = await team.as(kind === "review" ? "reviewer" : "explainer").tasks.claim({
+      channel: CHANNEL,
+      from: ["board:client:bridge"],
+      label: { kind },
+    });
+    await claim?.fail("attempts exhausted");
+  }
+
+  const requestIds = async (tasks: Awaited<ReturnType<typeof explainTasks>>) =>
+    tasks.map((task) => parseReviewTaskText(task.message.text).requestId);
+  const reopen = () => delivery(pullRequestEvent(OPENED, { action: "reopened" }));
+
+  it("admits an explain task with the same review request under its own request id", async () => {
+    const response = await bridge()(delivery(pullRequestEvent(OPENED)));
+
+    expect(response.status).toBe(202);
+    const [review] = await reviewTasks();
+    const explains = await explainTasks();
+    expect(explains).toHaveLength(1);
+    const [explain] = explains;
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      taskId: review?.message.id,
+      requestId: REVIEW_ID,
+      explainTaskId: explain?.message.id,
+      explainRequestId: EXPLAIN_ID,
+    });
+    expect(explain?.message.task).toMatchObject({ state: "ready", by: "board:client:bridge" });
+    expect(explain?.message.labels).toMatchObject({
+      kind: "explain",
+      repository: "acme/web",
+      pr: "12",
+      head: HEAD,
+      trigger: "automatic",
+    });
+    const reviewRequest = parseReviewTaskText(review?.message.text ?? "");
+    expect(parseReviewTaskText(explain?.message.text ?? "")).toEqual({
+      ...reviewRequest,
+      requestId: EXPLAIN_ID,
+    });
+  });
+
+  it("admits neither task for a draft", async () => {
+    github.addPullRequest({ ...OPENED, draft: true });
+
+    await bridge()(delivery(pullRequestEvent(OPENED)));
+
+    expect(await reviewTasks()).toEqual([]);
+    expect(await explainTasks()).toEqual([]);
+  });
+
+  it("supersedes the explain task of an older head with its review task", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    github.addPullRequest({ ...OPENED, headSha: NEXT });
+
+    const response = await handler(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    const [review] = (await reviewTasks()).filter((task) => task.message.labels?.head === HEAD);
+    const explains = await explainTasks();
+    const obsolete = explains.find((task) => task.message.labels?.head === HEAD)?.message;
+    expect((await response.json()) as { superseded: string[] }).toMatchObject({
+      outcome: "admitted",
+      superseded: expect.arrayContaining([review?.message.id, obsolete?.id]),
+    });
+    expect(obsolete?.task).toMatchObject({
+      state: "canceled",
+      reason: `superseded by head ${NEXT}`,
+    });
+    expect(obsolete?.labels?.["superseded-by"]).toBe(NEXT);
+    const current = explains.find((task) => task.message.labels?.head === NEXT)?.message;
+    expect(current?.task?.state).toBe("ready");
+  });
+
+  it("retries only the failed explain task when the PR is reopened", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    await fail("explain");
+
+    const response = await handler(reopen());
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      requestId: REVIEW_ID,
+      explainRequestId: `${EXPLAIN_ID}:retry-1`,
+    });
+    expect(await requestIds(await reviewTasks())).toEqual([REVIEW_ID]);
+    expect(await requestIds(await explainTasks())).toEqual([EXPLAIN_ID, `${EXPLAIN_ID}:retry-1`]);
+    const retry = (await explainTasks()).at(-1)?.message;
+    expect(retry?.labels).toMatchObject({ kind: "explain", head: HEAD, retry: "1" });
+  });
+
+  it("retries only the failed review task when the PR is reopened", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    await fail("review");
+
+    const response = await handler(reopen());
+
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      requestId: `${REVIEW_ID}:retry-1`,
+      explainRequestId: EXPLAIN_ID,
+    });
+    expect(await requestIds(await reviewTasks())).toEqual([REVIEW_ID, `${REVIEW_ID}:retry-1`]);
+    expect(await requestIds(await explainTasks())).toEqual([EXPLAIN_ID]);
+  });
+
+  it("reports an explain task Board did not confirm as a failed delivery, still superseding older work, and admits it on retry", async () => {
+    const handler = bridge();
+    await handler(delivery(pullRequestEvent(OPENED)));
+    github.addPullRequest({ ...OPENED, headSha: NEXT });
+    const real = team.as("bridge");
+    let failExplain = true;
+    const flaky = bridge({
+      board: {
+        me: () => real.me(),
+        label: (id, change) => real.label(id, change),
+        tasks: {
+          async create(channel, input) {
+            if (failExplain && input.labels?.kind === "explain") {
+              failExplain = false;
+              throw new BoardError("unreachable", "Board didn't answer", 502);
+            }
+            return real.tasks.create(channel, input);
+          },
+          list: (query) => real.tasks.list(query),
+          cancel: (id, reason) => real.tasks.cancel(id, reason),
+        },
+      },
+    });
+
+    const failed = await flaky(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+
+    expect(failed.status).toBe(503);
+    const review = (await reviewTasks()).find((task) => task.message.labels?.head === NEXT);
+    expect(await failed.json()).toMatchObject({
+      outcome: "failed",
+      reason: "Board did not confirm the explain task; retry the delivery",
+      taskId: review?.message.id,
+      explainRequestId: `github:1001:pr:12:head:${NEXT}:automatic:explain`,
+    });
+    const older = (await explainTasks()).find((task) => task.message.labels?.head === HEAD);
+    expect(older?.message.task?.state).toBe("canceled");
+
+    const retried = await flaky(delivery(pullRequestEvent(OPENED, { action: "synchronize" })));
+    expect(retried.status).toBe(202);
+    expect((await reviewTasks()).filter((task) => task.message.labels?.head === NEXT)).toHaveLength(
+      1,
+    );
+    expect(
+      (await explainTasks()).filter((task) => task.message.labels?.head === NEXT),
+    ).toHaveLength(1);
+  });
+});
+
 describe("credentials stay in the bridge", () => {
   it("keeps App, webhook and installation credentials out of the task and logs", async () => {
     await bridge()(delivery(pullRequestEvent(OPENED)));
@@ -797,7 +959,7 @@ describe("credentials stay in the bridge", () => {
         appId: github.appId,
         privateKey: otherKey,
         allowedRepositories: ["acme/web"],
-        reviewChannel: CHANNEL,
+        boardChannel: CHANNEL,
         githubApiUrl: github.url,
       }),
       board: team.as("bridge"),
@@ -868,10 +1030,6 @@ describe("requirement references", () => {
   });
 });
 
-/**
- * The bridge's Board handle with the first task creation failing at the transport: before
- * reaching Board (outage), after Board stored it (lost acknowledgement), or never answering.
- */
 function faultyBoard(fault: "outage" | "lost-acknowledgement" | "no-answer"): ReviewTaskBoard {
   const real = team.as("bridge");
   let faults = 1;
@@ -1006,7 +1164,7 @@ describe("repository policy and installation access", () => {
         appId: github.appId,
         privateKey: github.privateKey,
         allowedRepositories: ["acme/*"],
-        reviewChannel: CHANNEL,
+        boardChannel: CHANNEL,
         githubApiUrl: github.url,
       }),
       board: team.as("bridge"),

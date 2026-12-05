@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL } from "@access-guild/agent-runtime/model-api";
 import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-pairing";
 
 interface AgentSpec {
@@ -6,11 +7,18 @@ interface AgentSpec {
   workspacePackages: readonly string[];
 }
 
+const WORKSPACE_PACKAGES = ["contracts", "agent-runtime", "agent-worker", "repository"];
+
 const SPECS: Record<AgentRole, AgentSpec> = {
   reviewer: {
-    defaultModel: "gpt-6.2-sol",
+    defaultModel: DEFAULT_MODEL,
     defaultPort: "3002",
-    workspacePackages: ["contracts", "agent-runtime", "repository-snapshot", "board-worker"],
+    workspacePackages: WORKSPACE_PACKAGES,
+  },
+  explainer: {
+    defaultModel: DEFAULT_MODEL,
+    defaultPort: "3003",
+    workspacePackages: WORKSPACE_PACKAGES,
   },
 };
 

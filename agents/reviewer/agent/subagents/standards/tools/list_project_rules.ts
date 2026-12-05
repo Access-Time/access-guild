@@ -1,3 +1,3 @@
-import { reviewTool } from "../../../../src/tools/review-tool-definitions.ts";
+import { reviewTool } from "../../../../src/review-tools.ts";
 
 export default reviewTool("list_project_rules", "standards");

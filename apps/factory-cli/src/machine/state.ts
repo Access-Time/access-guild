@@ -20,14 +20,20 @@ export interface ComposeSettings {
   MODEL_API_URL?: string;
   FACTORY_UID: string;
   FACTORY_GID: string;
-  BOARD_REVIEW_CHANNEL?: string;
+  BOARD_CHANNEL?: string;
   BOARD_TRUSTED_PRODUCER?: string;
   REVIEW_DEADLINE_MINUTES?: string;
+  EXPLAIN_DEADLINE_MINUTES?: string;
   BRIDGE_URL?: string;
 }
 
-const BOARD_SETTINGS = ["BOARD_REVIEW_CHANNEL", "BOARD_TRUSTED_PRODUCER"] as const;
-const OPERATOR_SETTINGS = ["BRIDGE_URL", "MODEL_API_URL", "REVIEW_DEADLINE_MINUTES"] as const;
+const BOARD_SETTINGS = ["BOARD_CHANNEL", "BOARD_TRUSTED_PRODUCER"] as const;
+const OPERATOR_SETTINGS = [
+  "BRIDGE_URL",
+  "MODEL_API_URL",
+  "REVIEW_DEADLINE_MINUTES",
+  "EXPLAIN_DEADLINE_MINUTES",
+] as const;
 export const IMAGE_NODE_ID = "1000";
 
 const POSITIVE_WHOLE_NUMBER = /^[1-9]\d*$/;
@@ -288,7 +294,7 @@ export function configureBoard(setup: BoardSetup): { trustedProducer: string } {
   }
   const trustedProducer = `${principal}+${BRIDGE_PRODUCER_PROFILE}`;
   const settings = { ...previous } as ComposeSettings & Record<string, string>;
-  settings.BOARD_REVIEW_CHANNEL = setup.channel;
+  settings.BOARD_CHANNEL = setup.channel;
   settings.BOARD_TRUSTED_PRODUCER = trustedProducer;
   writeComposeSettings(setup.envFile, settings);
   return { trustedProducer };

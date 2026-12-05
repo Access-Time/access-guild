@@ -1,10 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-/**
- * Serves a Web `Request -> Response` handler through Node's `(req, res)` signature, which the
- * Vercel Node launcher calls with request helpers disabled: the body arrives as the exact bytes
- * GitHub sent, so signatures are verified over them.
- */
 export function toNodeHandler(
   handler: (request: Request) => Promise<Response>,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
@@ -29,7 +24,6 @@ export function toNodeHandler(
       });
       res.end(Buffer.from(await response.arrayBuffer()));
     } catch (error) {
-      // Only the error's class: raw errors can carry request bodies or headers.
       console.error(
         JSON.stringify({ outcome: "failed", reason: "unhandled", error: (error as Error)?.name }),
       );

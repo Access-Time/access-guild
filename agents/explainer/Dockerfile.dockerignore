@@ -1,0 +1,21 @@
+# Allowlist: everything else in the repository root context is excluded.
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!agents/explainer/package.json
+!agents/explainer/agent/**
+!agents/explainer/src/**
+!packages/contracts/package.json
+!packages/contracts/src/**
+!packages/agent-runtime/package.json
+!packages/agent-runtime/src/**
+!packages/agent-worker/package.json
+!packages/agent-worker/src/**
+!packages/repository/package.json
+!packages/repository/src/**
+agents/explainer/src/**/*.test.ts
+packages/contracts/src/**/*.test.ts
+packages/agent-runtime/src/**/*.test.ts
+packages/agent-worker/src/**/*.test.ts
+packages/repository/src/**/*.test.ts

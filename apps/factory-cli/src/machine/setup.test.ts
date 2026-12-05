@@ -57,7 +57,7 @@ function network(endpoints: Endpoints) {
     publicKeyByName: new Map(),
     nameByCode: new Map([[PAIRING_CODE, "reviewer-box"]]),
   };
-  const gateway = [...(endpoints.gateway ?? [{ status: 200, actor: `${PRINCIPAL}+reviewer` }])];
+  const gateway = [...(endpoints.gateway ?? [])];
   const doFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     const authorization = new Headers(init?.headers).get("authorization");
@@ -103,7 +103,7 @@ function network(endpoints: Endpoints) {
       return Response.json(
         {
           name,
-          roles: ["reviewer"],
+          roles: ["reviewer", "explainer"],
           fingerprint: agentKeyFingerprint(input_.publicKey ?? ""),
           pairedAt: "2026-12-03T10:00:00.000Z",
           status: "active",
@@ -122,21 +122,27 @@ function network(endpoints: Endpoints) {
         );
       }
       return Response.json({
-        token: SESSION,
+        token: `${SESSION}-${input_.role}`,
         expiresAt: "2026-12-03T10:15:00.000Z",
         name,
-        role: "reviewer",
+        role: input_.role,
         fingerprint: input_.fingerprint,
       });
     }
     if (url === `${BRIDGE}/api/board-gateway/me`) {
-      const answer = gateway.length > 1 ? gateway.shift() : gateway[0];
-      if (!answer || answer === "down") throw new TypeError("fetch failed");
-      if (authorization !== `Bearer ${SESSION}`) {
+      const role = authorization?.slice(`Bearer ${SESSION}-`.length);
+      const answer =
+        (gateway.length > 1 ? gateway.shift() : gateway[0]) ??
+        ({ status: 200, actor: `${PRINCIPAL}+${role}` } as const);
+      if (answer === "down") throw new TypeError("fetch failed");
+      if (!authorization?.startsWith(`Bearer ${SESSION}-`)) {
         return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
       }
       return "actor" in answer
-        ? Response.json({ actor: answer.actor, principal: PRINCIPAL })
+        ? Response.json({
+            actor: answer.actor.replace(/\+reviewer$/, `+${role}`),
+            principal: PRINCIPAL,
+          })
         : Response.json(
             { error: { code: "refused", message: answer.reason } },
             { status: answer.status },
@@ -266,7 +272,7 @@ describe("pnpm factory setup: first run", () => {
     expect(asked).toEqual([]);
     const env = readComposeSettings(envFile);
     expect(env.MODEL_API_URL).toBe(ENDPOINT);
-    expect(env.BOARD_REVIEW_CHANNEL).toBe("review");
+    expect(env.BOARD_CHANNEL).toBe("review");
     expect(env.BOARD_TRUSTED_PRODUCER).toBe(`${PRINCIPAL}+bridge`);
     expect(env.BRIDGE_URL).toBe(`${BRIDGE}/api/github/repository-access`);
     expect(calls).toEqual(["checkHost", "start", "verify"]);
@@ -292,7 +298,9 @@ describe("pnpm factory setup: first run", () => {
     expect(asked).toHaveLength(6);
     expect(asked[0]).not.toContain("[");
     expect(asked[3]).toContain("[reviewer-box]");
-    expect(asked[4]).toContain("pnpm factory pair create --name reviewer-box --agents reviewer");
+    expect(asked[4]).toContain(
+      "pnpm factory pair create --name reviewer-box --agents reviewer,explainer",
+    );
     expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBe(`${PRINCIPAL}+bridge`);
   });
 
@@ -365,14 +373,16 @@ describe("pnpm factory setup: pairing this machine", () => {
     expect(statSync(keyPath).mode & 0o777).toBe(0o400);
     const publicKey = registry.publicKeyByName.get("reviewer-box") ?? "";
     expect(output).toContain(
-      `✓ Paired reviewer-box as reviewer (key ${agentKeyFingerprint(publicKey)})`,
+      `✓ Paired reviewer-box as reviewer, explainer (key ${agentKeyFingerprint(publicKey)})`,
     );
     const body = requests.find((request) => request.url.endsWith("/api/agents/pair"))?.body ?? "";
     expect(body).not.toContain("PRIVATE");
     expect(body).not.toContain(agentKey().split("\n")[1]);
     expect(
-      requests.find((request) => request.url.endsWith("/api/board-gateway/me"))?.authorization,
-    ).toBe(`Bearer ${SESSION}`);
+      requests
+        .filter((request) => request.url.endsWith("/api/board-gateway/me"))
+        .map((request) => request.authorization),
+    ).toEqual([`Bearer ${SESSION}-reviewer`, `Bearer ${SESSION}-explainer`]);
   });
 
   it("makes the pairing code itself with the operator's admin secret file, printing neither", async () => {
@@ -408,7 +418,9 @@ describe("pnpm factory setup: pairing this machine", () => {
     const { passed, output, calls } = await run(flags({ pairingCode: "WRNG-CODE-0000" }));
 
     expect(passed).toBe(false);
-    expect(output).toContain("pnpm factory pair create --name reviewer-box --agents reviewer");
+    expect(output).toContain(
+      "pnpm factory pair create --name reviewer-box --agents reviewer,explainer",
+    );
     expect(existsSync(join(stateDir, AGENT_KEY_FILE)) && agentKey().trim()).toBeFalsy();
     expect(calls).not.toContain("start");
   });

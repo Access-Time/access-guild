@@ -11,16 +11,13 @@ import { verifyWebhookSignature } from "./signature.ts";
 export { type BridgeConfig, BridgeConfigError, type ReviewTaskBoard } from "./admission.ts";
 
 export interface BridgeOptions {
-  /** Throws a `BridgeConfigError` naming what is missing; never echoes values. */
   config: () => BridgeConfig;
   board: ReviewTaskBoard;
-  /** Whole-delivery budget, below GitHub's 10 s response deadline. */
   deadlineMs?: number;
   githubFetch?: typeof fetch;
   log?: (entry: Record<string, unknown>) => void;
 }
 
-/** Payloads GitHub delivers are at most 25 MB; PR events are far smaller. */
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const DEFAULT_DEADLINE_MS = 8_000;
 
@@ -35,17 +32,12 @@ const pullRequestDelivery = z.object({
   installation: z.object({ id: z.number().int().positive() }),
 });
 
-/**
- * `pull_request` actions after which the PR may need review of its current head. Each only
- * prompts a read of current PR state; the delivery's own copy of the PR is never trusted.
- */
 const ADMITTING_ACTIONS = new Set(["opened", "reopened", "ready_for_review", "synchronize"]);
 
 function answer(status: number, outcome: Outcome, details: Record<string, unknown>): Response {
   return Response.json({ outcome, ...details }, { status });
 }
 
-/** What an authenticated delivery asks the bridge to consider, before GitHub is consulted. */
 interface Intake {
   event: "pull_request";
   action: string;
@@ -54,7 +46,6 @@ interface Intake {
   installationId: number;
 }
 
-/** A delivery the bridge answers without admitting work. */
 interface Decision {
   status: number;
   outcome: Outcome;
@@ -79,12 +70,6 @@ function pullRequestIntake(json: unknown): Intake | Decision {
   };
 }
 
-/**
- * The bridge's webhook route: verifies the delivery, applies repository and installation
- * policy, reads current PR state, admits a review task for the current head to Board and
- * supersedes the PR's tasks for older heads. A 2xx is returned only after Board confirmed the
- * task and the supersession, or when nothing is to be admitted.
- */
 export function createWebhookHandler(
   options: BridgeOptions,
 ): (request: Request) => Promise<Response> {

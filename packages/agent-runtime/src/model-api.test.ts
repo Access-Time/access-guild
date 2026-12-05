@@ -12,7 +12,6 @@ import {
   ModelUnavailable,
 } from "./model-api.ts";
 
-/** How the reviewer names itself and its model setting in model check messages. */
 const CHECKED_AS = { agent: "reviewer", modelSetting: "REVIEWER_MODEL" };
 
 interface Seen {
@@ -26,7 +25,6 @@ afterEach(
   () => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())),
 );
 
-/** Minimal OpenAI-compatible model API: serves one model id, rejects anything else. */
 async function startEndpoint(
   servedModel: string,
   clientKey: string,
@@ -243,7 +241,6 @@ describe("model check before a review", () => {
   });
 });
 
-/** An endpoint that answers every request with `status` and `body`, keeping the request bodies. */
 async function answering(
   status: number,
   body: string,

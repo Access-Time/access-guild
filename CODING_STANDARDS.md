@@ -33,7 +33,7 @@ Rules a reviewer checks and tools cannot. Biome, TypeScript and CI enforce forma
   - Provider logins: the model API, outside this project. Agents get only the client key it issued.
   - GitHub App credentials, Board credentials and `AGENT_ADMIN_SECRET`: the bridge's Vercel project. The operator's trusted machine also keeps the admin secret.
   - An agent key: its own machine. The agent gets short-lived session tokens for it from the bridge.
-- Read secret files when they are used. Do not copy them into environment variables, config objects or errors. There are two exceptions: the bridge's sensitive Vercel variables, and the reviewer's Board handle (see `packages/board-worker/src/gateway-board.ts`).
+- Read secret files when they are used. Do not copy them into environment variables, config objects or errors. There are two exceptions: the bridge's sensitive Vercel variables, and the reviewer's Board handle (see `packages/agent-worker/src/board/board-gateway.ts`).
 - A repository access grant reaches git only in one child process's `GIT_CONFIG_*` environment. It never goes into arguments, remote URLs or files, and git's output is redacted.
 - Fail closed. Name the unusable credential, never its value.
 

@@ -1,10 +1,5 @@
 import { readFileSync } from "node:fs";
 
-/**
- * Reads a mounted credential at use time and fails closed when it is missing, unreadable or
- * empty. The error names the credential and the errno, never the value; diagnostics classify
- * "<label> is unreadable|empty" as a configuration failure.
- */
 export function readCredential(file: string, label: string): string {
   let value: string;
   try {
@@ -17,7 +12,14 @@ export function readCredential(file: string, label: string): string {
   return value;
 }
 
-/** How errors name an agent's operator key, e.g. `Reviewer operator key` for `reviewer`. */
 export function operatorKeyLabel(agent: string): string {
   return `${agent.charAt(0).toUpperCase()}${agent.slice(1)} operator key`;
+}
+
+export function agentSecretFiles(agent: string) {
+  return {
+    modelKey: `/run/secrets/${agent}_model_key`,
+    operatorKey: `/run/secrets/${agent}_eve_key`,
+    agentKey: `/run/secrets/${agent}_agent_key`,
+  };
 }

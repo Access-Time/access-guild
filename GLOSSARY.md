@@ -15,6 +15,9 @@ _Avoid_: Integration (for a source)
 **Task type**:
 What a Board worker needs from its agent: the task kind (the `kind` label and the prefix of its records, such as `review-attempt`), the request, the result contract and the words its replies use. Recovery reads records already on Board, so a task type's kind and words never change once its tasks exist.
 
+**Agent worker definition**:
+One agent's work in one object, made with `defineAgentWorker`: its role, task, optional workspace, brief, output schema, checks, result and contract. The shared Board worker code runs every definition the same way: claim, prepare the workspace, one Eve session, corrections, bind and complete.
+
 **Attempt**:
 One run of a task under a valid claim, in a fresh Eve session. An attempt is never continued. After a crash, restart or lost lease, the next claim starts a new attempt. A review attempt is the reviewer's kind of attempt.
 _Avoid_: Resume (that word names the end of a pause), rerun
@@ -30,10 +33,13 @@ A Board task to review one fixed PR head. It completes when the reviewer's repor
 _Avoid_: Review job
 
 **Review request**:
-The versioned record a review task carries: repository, PR, pinned head and base, trigger and requirement references. Its request id is the task's idempotency key: one review per PR head.
+The versioned record a review task carries: repository, PR, pinned head and base, trigger and requirement references. Its request id is the task's idempotency key: one review per PR head. An explain task carries the same record, with its own request id.
+
+**Explain task**:
+A Board task (`kind=explain`) to write the walkthrough of one fixed PR head. The bridge admits it next to the review task, in the same channel. The explainer agent works it and returns a walkthrough report (`walkthrough-report/v1`). It never blocks or waits for the review.
 
 **Repository snapshot**:
-The exact base and head commits one attempt reads, pinned by SHA. Reads go through git's object store. Nothing is checked out or run, and a missing head is never replaced by another commit.
+The exact base and head commits one attempt reads, pinned by SHA. Reads go through git's object store. Nothing is checked out or run, and a missing head is never replaced by another commit. The agent removes its pins and attempt records after 7 days.
 _Avoid_: Checkout, working copy
 
 **Governing project rules**:
@@ -51,21 +57,21 @@ _Avoid_: Review comment
 Has two meanings. As a report's verdict, the review ran but could not read what it needed: the task completes with that report. As the `review-incomplete` marker, the execution budget ran out before any report: the task fails.
 
 **Review depth**:
-How far the reviewer agent takes one review. `trivial` is a small documentation-only change that the agent reads itself. `full` sends the change to the explorer, standards, spec and explainer subagents. Code refuses a trivial depth that the change does not allow.
+How far the reviewer agent takes one review. `trivial` is a small documentation-only change that the agent reads itself. `full` sends the change to the explorer, standards and spec subagents. Code refuses a trivial depth that the change does not allow.
 
 **Report correction**:
-A message the reviewer's code sends back to the review session when the agent's report fails a check. The agent fixes its own report. Code never rewrites it.
+A message the reviewer's code sends back to the review session when the agent's report fails a check. The agent fixes its own report. Code never rewrites it. A contract failure in the fields code made gets no correction: the attempt fails at once.
 _Avoid_: Retry (that word names a new attempt)
 
 **Walkthrough**:
-The explainer subagent's account of a change for people. It sees the diff but not the findings, and judges nothing. The bridge posts it as one PR comment, before the review.
+The explainer agent's account of a change for people, from the explain task. It sees the diff but not the findings, and judges nothing. The bridge posts it as one PR comment and updates that comment for each new head.
 
 **Superseded review task**:
-A review task whose head is no longer the PR's head. The bridge labels and cancels it unless it already completed. Its result is never published as the current review.
+A review or explain task whose head is no longer the PR's head. The bridge labels and cancels it unless it already completed. Its result is never published as the current review.
 _Avoid_: Stale task
 
 **Review retry**:
-A new review task for a head whose last task failed. Closing and reopening the PR is the only way to ask for one. Nothing retries a failed review on its own.
+A new task for a head whose last task of the same kind failed. Closing and reopening the PR is the only way to ask for one. It retries only the kind that failed. Nothing retries a failed task on its own.
 _Avoid_: Rerun
 
 ## Bridge

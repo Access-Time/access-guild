@@ -10,21 +10,24 @@ import {
   REVIEW_RESULT_SCHEMA,
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
+import {
+  formatWalkthroughResult,
+  WALKTHROUGH_REPORT_SCHEMA,
+  WALKTHROUGH_RESULT_SCHEMA,
+  type WalkthroughReport,
+} from "@access-guild/contracts/walkthrough-report";
 import type { Board } from "@vercel/board";
 import type { BridgeConfig } from "../src/admission.ts";
 import { WEBHOOK_SECRET } from "./deliveries.ts";
 import type { GitHubDouble } from "./github-double.ts";
 
-/**
- * Review tasks the bridge admitted and the reviewer completed with an accepted report, on a
- * local Board, for the publication tests, with the GitHub double's matching PR.
- */
 export const CHANNEL = "review";
 export const HEAD = "a".repeat(40);
 export const NEW_HEAD = "c".repeat(40);
 export const BASE = "b".repeat(40);
 export const WEB = { id: 1001, fullName: "acme/web" };
 export const REVIEWER_ACTOR = "board:client:reviewer";
+export const EXPLAINER_ACTOR = "board:client:explainer";
 export const PATCH = [
   "@@ -40,3 +40,6 @@ def refund(amount):",
   "     charge = find_charge()",
@@ -39,7 +42,6 @@ export const PATCH = [
   "     return",
 ].join("\n");
 
-/** PR 12 of acme/web at HEAD, with an installation that may write reviews. */
 export function addReviewedPullRequest(github: GitHubDouble): void {
   github.addPullRequest({
     owner: "acme",
@@ -66,9 +68,10 @@ export function bridgeConfig(github: GitHubDouble, settings: Partial<BridgeConfi
     appId: github.appId,
     privateKey: github.privateKey,
     allowedRepositories: ["acme/web"],
-    reviewChannel: CHANNEL,
+    boardChannel: CHANNEL,
     githubApiUrl: github.url,
     reviewerActor: REVIEWER_ACTOR,
+    explainerActor: EXPLAINER_ACTOR,
     ...settings,
   } satisfies BridgeConfig;
 }
@@ -138,19 +141,15 @@ export function failingReport(taskId: string, attemptId = `review-${taskId}-e1-a
 }
 
 export interface Completion {
-  /** Who made the task; the bridge producer. */
   producer: Board;
-  /** Who claims, stores and completes; the reviewer. */
   as: Board;
-  /** Report to store, or a function of the task id. */
   report?: (taskId: string) => unknown;
   channel?: string;
   labels?: Record<string, string>;
-  /** Changes the completion result after it was formed. */
+  request?: ReviewRequest;
   result?: (result: Record<string, unknown>) => Record<string, unknown>;
 }
 
-/** A review task the bridge admitted, reviewed and completed with an accepted report on Board. */
 export async function completedReview(options: Completion): Promise<string> {
   const worker = options.as;
   const { task } = await options.producer.tasks.create(options.channel ?? CHANNEL, {
@@ -192,6 +191,80 @@ export async function completedReview(options: Completion): Promise<string> {
     options.result
       ? JSON.stringify(options.result(result))
       : formatReviewResult(result as Parameters<typeof formatReviewResult>[0]),
+  );
+  return task.id;
+}
+
+export const EXPLAIN_REQUEST_ID = `${reviewRequest().requestId}:explain`;
+
+export function walkthroughReport(
+  taskId: string,
+  attemptId = `explain-${taskId}-e1-a1`,
+): WalkthroughReport {
+  return {
+    schema: WALKTHROUGH_REPORT_SCHEMA,
+    binding: {
+      taskId,
+      attemptId,
+      requestId: EXPLAIN_REQUEST_ID,
+      repository: WEB,
+      pullRequest: { number: 12, headSha: HEAD, baseSha: BASE },
+    },
+    walkthrough: {
+      changed: "Adds a refund path to payments.",
+      works:
+        "```mermaid\nflowchart LR\n  Refund --> Provider\n```\nThe refund calls the provider. Ask @octocat <img src=x>.",
+      risks: "Zero refunds are not validated.",
+    },
+    externalEvidence: [
+      { kind: "ci", source: "GitHub check runs for the head commit", summary: "2 passed" },
+    ],
+    sessions: ["ses_2"],
+  };
+}
+
+export async function completedExplain(options: Completion): Promise<string> {
+  const worker = options.as;
+  const { task } = await options.producer.tasks.create(options.channel ?? CHANNEL, {
+    text: formatReviewTaskText(
+      options.request ?? { ...reviewRequest(), requestId: EXPLAIN_REQUEST_ID },
+    ),
+    labels: {
+      kind: "explain",
+      repository: WEB.fullName,
+      pr: "12",
+      head: options.request?.pullRequest.head.sha ?? HEAD,
+      trigger: "automatic",
+      ...options.labels,
+    },
+    noSync: true,
+  });
+  const claim = await worker.tasks.claim(task.id, { lease: 300 });
+  const report = (options.report ?? walkthroughReport)(task.id) as WalkthroughReport;
+  const bytes = new TextEncoder().encode(`${JSON.stringify(report, null, 2)}\n`);
+  const file = await worker.upload({
+    data: bytes,
+    name: "walkthrough-report.json",
+    type: "application/json",
+  });
+  const reply = await worker.reply(task.id, {
+    text: "Walkthrough report (summary)",
+    attachments: [file],
+    noSync: true,
+  });
+  const result = {
+    schema: WALKTHROUGH_RESULT_SCHEMA,
+    attemptId: report.binding?.attemptId ?? "explain-x",
+    report: {
+      message: reply.id,
+      attachment: file.id,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    },
+  };
+  await claim.complete(
+    options.result
+      ? JSON.stringify(options.result(result))
+      : formatWalkthroughResult(result as Parameters<typeof formatWalkthroughResult>[0]),
   );
   return task.id;
 }

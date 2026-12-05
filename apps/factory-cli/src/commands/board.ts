@@ -6,9 +6,9 @@ import { channelOption } from "./options.ts";
 export function addBoardCommands(program: Command): void {
   program
     .command("board-setup")
-    .summary("point the reviewer's Board worker at the review channel and its trusted producer")
+    .summary("point the agents' Board workers at the review channel and its trusted producer")
     .description(
-      "Points the reviewer's Board worker at the review channel and the bridge producer actor it trusts (<PRINCIPAL>+bridge, PRINCIPAL being the bridge's production principal). Non-secret settings only: the reviewer reaches Board through the bridge's Board gateway as a paired machine. Run `pnpm factory up` afterwards.",
+      "Points the agents' Board workers at the review channel and the bridge producer actor they trust (<PRINCIPAL>+bridge, PRINCIPAL being the bridge's production principal). Non-secret settings only: the agents reach Board through the bridge's Board gateway as a paired machine. Run `pnpm factory up` afterwards.",
     )
     .requiredOption("--producer <principal>", "the bridge's production principal")
     .addOption(channelOption())
@@ -19,12 +19,12 @@ export function addBoardCommands(program: Command): void {
     .action((options) => {
       if (options.tokenFile || options.vercelLogin) {
         throw new Error(
-          "board-setup no longer takes a Board credential (--token-file, --vercel-login): the reviewer reaches Board through the bridge's Board gateway as a paired machine (`pnpm factory setup`).",
+          "board-setup no longer takes a Board credential (--token-file, --vercel-login): the agents reach Board through the bridge's Board gateway as a paired machine (`pnpm factory setup`).",
         );
       }
       if (options.team || options.boardName) {
         throw new Error(
-          "board-setup no longer takes --team or --board-name: the bridge's Board gateway fixes the board the reviewer works on.",
+          "board-setup no longer takes --team or --board-name: the bridge's Board gateway fixes the board the agents work on.",
         );
       }
       const { trustedProducer } = configureBoard({
@@ -33,7 +33,7 @@ export function addBoardCommands(program: Command): void {
         producer: options.producer,
       });
       console.log(
-        `Review channel ${options.channel}; the reviewer trusts tasks by ${trustedProducer} only. Next: \`pnpm factory up\`.`,
+        `Review channel ${options.channel}; the agents trust tasks by ${trustedProducer} only. Next: \`pnpm factory up\`.`,
       );
     });
 }
