@@ -12,7 +12,3 @@ __pycache__/
 # Runtime secret state and generated Compose settings (never commit)
 .state/
 .env
-
-# Legacy prototype secret state retained in the operator's original checkout
-prototype/proxy/.state/
-prototype/eve/.state/

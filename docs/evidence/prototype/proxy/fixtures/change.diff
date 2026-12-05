@@ -1,9 +1,0 @@
-diff --git a/payments.py b/payments.py
-new file mode 100644
---- /dev/null
-+++ b/payments.py
-@@ -0,0 +1,4 @@
-+def create_payment(amount_cents):
-+    if amount_cents < 0:
-+        raise ValueError("amount must be positive")
-+    return {"amount_cents": amount_cents}

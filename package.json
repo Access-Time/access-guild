@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "factory": "node infra/src/cli.ts",
+    "factory": "node apps/factory-cli/src/cli.ts",
     "check": "biome check .",
     "format": "biome format --write .",
     "lint": "biome lint .",

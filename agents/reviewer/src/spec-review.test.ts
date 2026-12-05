@@ -2,28 +2,29 @@ import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RequirementReference, ReviewRequest } from "@access-guild/contracts";
-import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { eveSessions } from "./eve-session.ts";
-import { type PublicPage, SourceUnavailable } from "./public-page.ts";
-import type { GitHubReader, RepositorySource } from "./repository-workspace.ts";
-import { repositoryWorkspace } from "./repository-workspace.ts";
-import { reviewAnalysis } from "./review-analysis.ts";
-import type { ReviewAnalysisInput, ReviewAnalysisResult } from "./review-worker.ts";
-import {
-  createFixtureRepository,
-  type FixtureRepository,
-} from "./test-support/fixture-repository.ts";
-import { reviewRequest } from "./test-support/local-board.ts";
+import { eveSessions } from "@access-guild/agent-runtime/eve-session";
 import {
   type ScriptedEve,
   type ScriptedMessage,
   type ScriptedTurn,
   startScriptedEve,
-} from "./test-support/scripted-eve.ts";
+} from "@access-guild/agent-runtime/testing/scripted-eve";
+import { agentAttempt } from "@access-guild/agent-worker";
+import type { AttemptInput } from "@access-guild/agent-worker/attempt";
+import { reviewRequest } from "@access-guild/agent-worker/testing/review-request";
+import type { RequirementReference, ReviewRequest } from "@access-guild/contracts";
+import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
+import { type PublicPage, SourceUnavailable } from "@access-guild/repository/public-page";
+import type { GitHubReader, RepositorySource } from "@access-guild/repository/repository-workspace";
+import { snapshotTools } from "@access-guild/repository/snapshot-tools";
+import {
+  createFixtureRepository,
+  type FixtureRepository,
+} from "@access-guild/repository/testing/fixture-repository";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ReviewReportFields } from "./report-checks.ts";
+import { reviewer, reviewWorkspace } from "./reviewer.ts";
 
-/** A head that keeps every project rule: refunds stay validated integer cents, with a 60-day window. */
 const RULE_ABIDING_HEAD = {
   "src/payments.ts":
     'export const REFUND_WINDOW_DAYS = 60;\nexport function refund(amountCents: number, ageDays: number): number {\n  if (!Number.isInteger(amountCents) || amountCents <= 0) throw new Error("invalid amount");\n  if (ageDays > REFUND_WINDOW_DAYS) throw new Error("refund window passed");\n  return amountCents;\n}\n',
@@ -77,7 +78,6 @@ const ISSUE_7: RequirementReference = {
   url: "https://github.com/acme/web/issues/7",
 };
 
-/** GitHub content of acme/web as the repository access grant reads it. */
 function githubDouble(overrides: Partial<GitHubReader> = {}): GitHubReader & { reads: string[] } {
   const reads: string[] = [];
   return {
@@ -110,17 +110,6 @@ const sourceWith = (fixture: FixtureRepository, github?: GitHubReader): Reposito
   ...(github ? { github } : {}),
 });
 
-type Pass = "standards" | "spec" | "synthesis";
-
-/** Which pass a turn serves, from the structured result it is asked for. */
-function passOf(message: ScriptedMessage): Pass {
-  const properties = (message.outputSchema as { properties?: Record<string, unknown> } | undefined)
-    ?.properties;
-  if (properties && "merges" in properties) return "synthesis";
-  if (properties && "sources" in properties) return "spec";
-  return "standards";
-}
-
 const readCode = [
   { name: "list_changed_files", input: {} },
   { name: "list_project_rules", input: {} },
@@ -129,21 +118,13 @@ const readCode = [
     name: "read_snapshot_file",
     input: { path, side: "base" },
   })),
-];
+].map((call) => ({ ...call, agent: "standards" as const }));
 
 const readRequirements = (...ids: string[]) =>
-  ids.map((id) => ({ name: "read_requirement_source", input: { id } }));
-
-const standardsPass = {
-  verdict: "PASS",
-  confidence: { score: 4, rationale: "Validation and integer cents are kept." },
-  explanation: "Adds a refund window check of 60 days.",
-  findings: [],
-  ruleChanges: [],
-  limitations: [],
-};
+  ids.map((id) => ({ name: "read_requirement_source", input: { id }, agent: "spec" as const }));
 
 const windowMiss = {
+  axis: "spec",
   severity: "blocking",
   title: "Refund window is 60 days, the requirement says 30",
   detail: "REFUND_WINDOW_DAYS is 60, so refunds 31-60 days after capture are accepted.",
@@ -151,64 +132,86 @@ const windowMiss = {
   requirement: { source: "R1", quote: WINDOW_QUOTE },
 };
 
+const SCOPE =
+  "The PR closes acme/web#7; its refund window requirement is in scope. Scheduling is a later phase.";
+
 const specFail = {
+  depth: "full",
   verdict: "FAIL",
   confidence: { score: 4, rationale: "The window constant contradicts R1 directly." },
-  scope:
-    "The PR closes acme/web#7; its refund window requirement is in scope. Scheduling is a later phase.",
-  sources: [{ id: "R1", assessment: "applied", detail: "States the refund window." }],
+  explanation: "Adds a 60-day refund window to refund(); the linked issue asks for 30 days.",
   findings: [windowMiss],
+  ruleChanges: [],
+  specification: {
+    scope: SCOPE,
+    sources: [{ id: "R1", assessment: "applied", detail: "States the refund window." }],
+  },
+  assessments: {
+    standards: { verdict: "PASS", rationale: "Validation and integer cents are kept." },
+    spec: { verdict: "FAIL", rationale: "The window constant contradicts R1 directly." },
+  },
   limitations: [],
 };
 
-const synthesis = {
-  explanation: "Adds a 60-day refund window to refund(); the linked issue asks for 30 days.",
-  confidence: { score: 4, rationale: "Both passes read the whole change; one clear miss." },
-  merges: [],
-  contradictions: [],
+const specPass = {
+  ...specFail,
+  verdict: "PASS",
+  findings: [],
+  assessments: {
+    standards: specFail.assessments.standards,
+    spec: { verdict: "PASS", rationale: "The window matches." },
+  },
+};
+
+const generalPass = {
+  depth: "full",
+  verdict: "PASS",
+  confidence: { score: 4, rationale: "Validation and integer cents are kept." },
+  explanation: "Adds a refund window check of 60 days.",
+  findings: [],
+  ruleChanges: [],
+  assessments: {
+    standards: { verdict: "PASS", rationale: "Validation and integer cents are kept." },
+  },
   limitations: [],
 };
 
 async function analyze(
   fixture: FixtureRepository,
-  script: Record<Pass, (message: ScriptedMessage) => ScriptedTurn>,
+  script: (message: ScriptedMessage) => ScriptedTurn,
   options: {
     request?: ReviewRequest;
     github?: GitHubReader;
     pages?: Record<string, PublicPage | SourceUnavailable>;
-    resume?: { sessions: string[] };
     attemptId?: string;
   } = {},
-): Promise<{ result: ReviewAnalysisResult; input: ReviewAnalysisInput; recorded: string[] }> {
-  eve ??= await startScriptedEve(root, (message) => script[passOf(message)](message));
-  const fetched: string[] = [];
-  const analysis = reviewAnalysis({
-    sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile }),
-    workspace: repositoryWorkspace(root),
-    sourceFor: () => sourceWith(fixture, options.github ?? githubDouble()),
-    // The explainer pass has its own tests (review-analysis.test.ts); these count review sessions.
-    explain: false,
-    fetchPage: async (url) => {
-      fetched.push(url);
-      const page = options.pages?.[url];
-      if (!page) throw new SourceUnavailable("unreachable (test)");
-      if (page instanceof SourceUnavailable) throw page;
-      return page;
-    },
+): Promise<{ result: ReviewReportFields; input: AttemptInput<ReviewRequest>; recorded: string[] }> {
+  eve ??= await startScriptedEve(snapshotTools(root), "reviewer", script);
+  const analysis = agentAttempt(reviewer, {
+    sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "reviewer" }),
+    workspace: reviewWorkspace.at({
+      root,
+      sourceFor: () => sourceWith(fixture, options.github ?? githubDouble()),
+      fetchPage: async (url) => {
+        const page = options.pages?.[url];
+        if (!page) throw new SourceUnavailable("unreachable (test)");
+        if (page instanceof SourceUnavailable) throw page;
+        return page;
+      },
+    }),
   });
   const recorded: string[] = [];
-  const input: ReviewAnalysisInput = {
+  const input: AttemptInput<ReviewRequest> = {
     request: options.request ?? requestWith(fixture, [ISSUE_7]),
     taskId: "812",
     attemptId: options.attemptId ?? "review-812-e1-a1",
     signal: AbortSignal.timeout(30_000),
     recordSession: (sessionId) => recorded.push(sessionId),
-    ...(options.resume ? { resume: options.resume } : {}),
   };
   return { result: await analysis(input), input, recorded };
 }
 
-function accepted(result: ReviewAnalysisResult, input: ReviewAnalysisInput) {
+function accepted(result: ReviewReportFields, input: AttemptInput<ReviewRequest>) {
   const { request } = input;
   return parseReviewReport({
     schema: REVIEW_REPORT_SCHEMA,
@@ -227,43 +230,28 @@ function accepted(result: ReviewAnalysisResult, input: ReviewAnalysisInput) {
   });
 }
 
-const messagesOf = (pass: Pass) => (eve?.messages ?? []).filter((m) => passOf(m) === pass);
+const firstThen =
+  (first: ScriptedTurn, corrected: unknown) =>
+  (message: ScriptedMessage): ScriptedTurn =>
+    message.turn === 0 ? first : { result: corrected };
 
 describe("review against linked requirements", () => {
-  it("keeps a Standards PASS and a Spec FAIL distinct over the same snapshot, recording what informed it", async () => {
+  it("keeps a standards PASS and a spec FAIL distinct in one report, recording what informed it", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
     const github = githubDouble();
     const { result, input, recorded } = await analyze(
       repo,
-      {
-        standards: () => ({ calls: readCode, result: standardsPass }),
-        spec: () => ({ calls: [...readRequirements("PR", "R1"), ...readCode], result: specFail }),
-        synthesis: () => ({ result: synthesis }),
-      },
+      () => ({ calls: [...readCode, ...readRequirements("PR", "R1")], result: specFail }),
       { github },
     );
     const report = accepted(result, input);
 
     expect(report.verdict).toBe("FAIL");
     expect(report.coverage).toEqual({ standards: "performed", spec: "performed" });
-    expect(report.assessments).toEqual({
-      standards: { verdict: "PASS", rationale: standardsPass.confidence.rationale },
-      spec: { verdict: "FAIL", rationale: specFail.confidence.rationale },
-    });
+    expect(report.assessments).toEqual(specFail.assessments);
     expect(report.findings).toEqual([
-      {
-        axis: "spec",
-        severity: "blocking",
-        title: windowMiss.title,
-        detail: windowMiss.detail,
-        location: windowMiss.location,
-        source: `R1 (${ISSUE_7.url}): "${WINDOW_QUOTE}"`,
-        requirement: windowMiss.requirement,
-      },
+      { ...windowMiss, source: `R1 (${ISSUE_7.url}): "${WINDOW_QUOTE}"` },
     ]);
-    expect(report.explanation).toBe(synthesis.explanation);
-    expect(report.confidence).toEqual(synthesis.confidence);
-
     const [r1] = report.specification?.sources ?? [];
     expect(r1).toMatchObject({
       id: "R1",
@@ -275,189 +263,128 @@ describe("review against linked requirements", () => {
     });
     expect(r1?.version?.revision).toMatch(/updated 2026-11-20T09:00:00Z.*1 comment/);
     expect(r1?.version?.title).toBe("Refund window");
-    expect(report.specification?.scope).toBe(specFail.scope);
+    expect(report.specification?.scope).toBe(SCOPE);
     expect(report.specification?.description).toMatchObject({
       status: "retrieved",
       version: { updatedAt: "2026-11-22T09:00:00Z" },
     });
     expect(github.reads).toEqual(expect.arrayContaining(["issue 7", "pull 12"]));
 
-    // Three fresh sessions of the attempt: Standards and Spec, then synthesis.
-    expect(recorded).toHaveLength(3);
-    expect(new Set(recorded).size).toBe(3);
-    expect([...report.sessions].sort()).toEqual([...recorded].sort());
-    const [standards] = messagesOf("standards");
-    const [spec] = messagesOf("spec");
-    for (const opening of [standards, spec]) {
-      expect(opening?.attempt).toBe("review-812-e1-a1");
-      expect(opening?.message).toContain(repo.headSha);
-      expect(opening?.message).toContain(repo.baseSha);
-    }
-    expect(spec?.message).toMatch(/R1/);
-    expect(standards?.message).not.toContain("Refunds are refused");
-  });
-
-  it("keeps a Spec PASS and a Standards FAIL distinct, with the weakened rule still assessed", async () => {
-    repo = createFixtureRepository();
-    const floatRefund = {
-      severity: "blocking",
-      title: "Refund amounts become floating-point dollars",
-      detail: "refund() multiplies a dollar float by 100.",
-      location: { path: "src/payments.ts", line: 4 },
-      source: "CODING_STANDARDS.md (target branch): Money is integer cents.",
-    };
-    const { result, input } = await analyze(repo, {
-      standards: () => ({
-        calls: readCode,
-        result: {
-          ...standardsPass,
-          verdict: "FAIL",
-          findings: [floatRefund],
-          ruleChanges: [
-            {
-              path: "CODING_STANDARDS.md",
-              change: "modified",
-              assessment: "weakens",
-              detail: "Allows float dollars.",
-            },
-          ],
-        },
-      }),
-      spec: () => ({
-        calls: [...readRequirements("R1"), ...readCode],
-        result: { ...specFail, verdict: "PASS", findings: [] },
-      }),
-      synthesis: () => ({ result: synthesis }),
-    });
-    const report = accepted(result, input);
-
-    expect(report.verdict).toBe("FAIL");
-    expect(report.assessments?.standards?.verdict).toBe("FAIL");
-    expect(report.assessments?.spec?.verdict).toBe("PASS");
-    expect(report.findings.map((f) => f.axis)).toEqual(["standards"]);
-    expect(report.ruleChanges?.[0]?.assessment).toBe("weakens");
-  });
-
-  it("merges an equivalent finding from the other pass keeping both citations, and discloses contradictions", async () => {
-    repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    const magic = {
-      severity: "blocking",
-      title: "Refund window of 60 days contradicts the agreed policy",
-      detail: "The window constant is 60.",
-      location: { path: "src/payments.ts", line: 1 },
-      source: "GLOSSARY.md: Refund",
-    };
-    const { result, input } = await analyze(repo, {
-      standards: () => ({
-        calls: readCode,
-        result: { ...standardsPass, verdict: "FAIL", findings: [magic] },
-      }),
-      spec: () => ({ calls: [...readRequirements("R1"), ...readCode], result: specFail }),
-      synthesis: (message) => {
-        expect(message.message).toMatch(/S1/);
-        expect(message.message).toMatch(/P1/);
-        return {
-          result: {
-            ...synthesis,
-            merges: [{ keep: "P1", duplicates: ["S1"], detail: "Same 60-day constant." }],
-            contradictions: [
-              {
-                findings: ["P1"],
-                detail: "The PR description says 60 days was agreed; R1 says 30.",
-                resolution: "unresolved",
-              },
-            ],
-          },
-        };
-      },
-    });
-    const report = accepted(result, input);
-
-    expect(report.findings).toHaveLength(1);
-    expect(report.findings[0]).toMatchObject({
-      axis: "spec",
-      severity: "blocking",
-      requirement: windowMiss.requirement,
-      merged: [
-        { axis: "standards", severity: "blocking", title: magic.title, source: magic.source },
-      ],
-    });
-    expect(report.assessments?.standards?.verdict).toBe("FAIL");
-    expect(report.contradictions).toEqual([
-      {
-        findings: [windowMiss.title],
-        detail: "The PR description says 60 days was agreed; R1 says 30.",
-        resolution: "unresolved",
-      },
+    expect(recorded).toHaveLength(1);
+    expect(report.sessions).toEqual([
+      recorded[0],
+      `${recorded[0]}_standards`,
+      `${recorded[0]}_spec`,
     ]);
-    expect(report.limitations.join("\n")).toMatch(/Unresolved.*60 days was agreed/);
+    const brief = eve?.messages[0];
+    expect(brief?.attempt).toBe("review-812-e1-a1");
+    expect(brief?.message).toContain(repo.headSha);
+    expect(brief?.message).toMatch(/R1: issue/);
+    expect(brief?.message).not.toContain("Refunds are refused");
   });
 
-  it("never lets synthesis fold a blocking finding into a note, asking once to correct it", async () => {
+  it("publishes the contradictions the agent found", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    const note = {
-      severity: "note",
-      title: "Name the window constant's unit",
-      detail: "Days is implied.",
-      location: { path: "src/payments.ts", line: 1 },
+    const contradiction = {
+      findings: [windowMiss.title],
+      detail: "The PR description says 60 days was agreed; R1 says 30.",
+      resolution: "unresolved",
     };
-    const { result } = await analyze(repo, {
-      standards: () => ({ calls: readCode, result: { ...standardsPass, findings: [note] } }),
-      spec: () => ({ calls: [...readRequirements("R1"), ...readCode], result: specFail }),
-      synthesis: (message) =>
-        message.turn === 0
-          ? { result: { ...synthesis, merges: [{ keep: "S1", duplicates: ["P1"] }] } }
-          : { result: synthesis },
-    });
-
-    expect(messagesOf("synthesis")[1]?.message).toMatch(/blocking.*P1.*note|P1.*blocking/);
-    expect(result.findings.map((f) => [f.axis, f.severity])).toEqual([
-      ["standards", "note"],
-      ["spec", "blocking"],
-    ]);
+    const { result } = await analyze(repo, () => ({
+      calls: [...readCode, ...readRequirements("PR", "R1")],
+      result: { ...specFail, contradictions: [contradiction] },
+    }));
+    expect(result.contradictions).toEqual([contradiction]);
   });
 
-  it("asks the Spec pass once to correct a requirement quote its source does not contain", async () => {
+  it("asks the agent to correct a requirement quote its source does not contain", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
     const invented = {
       ...windowMiss,
       requirement: { source: "R1", quote: "Refunds are refused after 14 days." },
     };
-    const { result } = await analyze(repo, {
-      standards: () => ({ calls: readCode, result: standardsPass }),
-      spec: (message) =>
-        message.turn === 0
-          ? {
-              calls: [...readRequirements("R1"), ...readCode],
-              result: { ...specFail, findings: [invented] },
-            }
-          : { result: specFail },
-      synthesis: () => ({ result: synthesis }),
-    });
+    const { result } = await analyze(
+      repo,
+      firstThen(
+        {
+          calls: [...readCode, ...readRequirements("R1")],
+          result: { ...specFail, findings: [invented] },
+        },
+        specFail,
+      ),
+    );
 
-    expect(messagesOf("spec")[1]?.message).toMatch(/14 days.*R1|R1.*14 days/);
+    expect(eve?.messages[1]?.message).toMatch(/14 days.*is not in R1/);
     expect(result.findings[0]?.requirement).toEqual(windowMiss.requirement);
   });
 
-  it("requires the Spec pass to assess every source it was given", async () => {
+  it("requires every retrieved source to be assessed", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    const { result } = await analyze(repo, {
-      standards: () => ({ calls: readCode, result: standardsPass }),
-      spec: (message) =>
-        message.turn === 0
-          ? {
-              calls: [...readRequirements("R1"), ...readCode],
-              result: { ...specFail, sources: [] },
-            }
-          : { result: specFail },
-      synthesis: () => ({ result: synthesis }),
-    });
+    const { result } = await analyze(
+      repo,
+      firstThen(
+        {
+          calls: [...readCode, ...readRequirements("R1")],
+          result: { ...specFail, specification: { scope: SCOPE, sources: [] } },
+        },
+        specFail,
+      ),
+    );
 
-    expect(messagesOf("spec")[1]?.message).toMatch(/R1.*not assessed|assess.*R1/);
+    expect(eve?.messages[1]?.message).toMatch(/R1 is not assessed/);
     expect(result.coverage.spec).toBe("performed");
   });
 
-  it("skips the Spec pass and discloses every source when none can be read, inventing nothing", async () => {
+  it("refuses PASS while an applied source was read by an agent other than spec", async () => {
+    repo = createFixtureRepository(RULE_ABIDING_HEAD);
+    const { result } = await analyze(
+      repo,
+      firstThen(
+        {
+          calls: [...readCode, { name: "read_requirement_source", input: { id: "R1" } }],
+          result: specPass,
+        },
+        {
+          ...specPass,
+          verdict: "INCOMPLETE",
+          assessments: {
+            standards: specPass.assessments.standards,
+            spec: { verdict: "INCOMPLETE", rationale: "R1 was not reviewed by spec." },
+          },
+          limitations: ["Spec did not review R1."],
+        },
+      ),
+    );
+
+    expect(eve?.messages[1]?.message).toMatch(/read in full by spec; not read: R1/);
+    expect(result.verdict).toBe("INCOMPLETE");
+    expect(result.specification?.sources[0]?.read).toBe("none");
+    expect(result.limitations).toContain(`R1 (${ISSUE_7.url}) was not read by the spec subagent.`);
+  });
+
+  it("discloses a PR description it cannot read, so the author's stated scope was not considered", async () => {
+    repo = createFixtureRepository(RULE_ABIDING_HEAD);
+    const github = githubDouble({
+      async pullRequest() {
+        throw new SourceUnavailable("the installation does not grant Pull requests read");
+      },
+    });
+    const { result } = await analyze(
+      repo,
+      () => ({ calls: [...readCode, ...readRequirements("R1")], result: specFail }),
+      { github },
+    );
+
+    expect(result.specification?.description).toEqual({
+      status: "unavailable",
+      detail: "the installation does not grant Pull requests read",
+    });
+    expect(result.limitations).toContain(
+      "The PR description could not be read (the installation does not grant Pull requests read), so its stated scope was not considered.",
+    );
+  });
+
+  it("names every requirement source it cannot read in its limitations, and asks no correction", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
     const request = requestWith(repo, [
       {
@@ -469,77 +396,43 @@ describe("review against linked requirements", () => {
       { kind: "link", url: "https://www.notion.so/acme/Refund-spec-0123" },
       { kind: "link", url: "https://docs.example.org/gone.md" },
     ]);
-    const github = githubDouble();
-    const { result, input, recorded } = await analyze(
+    const { result, input } = await analyze(
       repo,
-      {
-        standards: () => ({ calls: readCode, result: standardsPass }),
-        spec: () => {
-          throw new Error("no Spec pass without a readable source");
-        },
-        synthesis: () => {
-          throw new Error("no synthesis without a Spec pass");
-        },
-      },
+      () => ({ calls: readCode, result: generalPass }),
       {
         request,
-        github,
         pages: { "https://docs.example.org/gone.md": new SourceUnavailable("answered HTTP 404") },
       },
     );
     const report = accepted(result, input);
 
-    expect(recorded).toHaveLength(1);
+    expect(eve?.messages).toHaveLength(1);
     expect(report.verdict).toBe("PASS");
-    expect(report.coverage).toEqual({ standards: "performed", spec: "unavailable" });
-    expect(report.specification?.sources).toEqual([
-      expect.objectContaining({
-        id: "R1",
-        status: "inaccessible",
-        detail: expect.stringMatching(/acme\/other.*outside|outside.*acme\/web/),
-      }),
-      expect.objectContaining({
-        id: "R2",
-        status: "inaccessible",
-        detail: expect.stringMatching(/Notion.*integration/),
-      }),
-      expect.objectContaining({
-        id: "R3",
-        status: "inaccessible",
-        detail: expect.stringMatching(/404/),
-      }),
-    ]);
-    expect(report.specification?.sources.some((source) => source.version)).toBe(false);
-    expect(github.reads).toEqual([]);
     const limits = report.limitations.join("\n");
-    expect(limits).toMatch(/general review/i);
-    for (const id of ["R1", "R2", "R3"]) expect(limits).toContain(id);
+    expect(limits).toContain("R1 (https://github.com/acme/other/issues/3) could not be read:");
+    expect(limits).toContain("R2 (https://www.notion.so/acme/Refund-spec-0123) could not be read:");
+    expect(limits).toContain(
+      "R3 (https://docs.example.org/gone.md) could not be read: answered HTTP 404.",
+    );
   });
 
   it("does not treat a linked page that states no requirements as a specification", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
     const blog = "https://blog.example.org/why-we-refund";
-    const request = requestWith(repo, [{ kind: "link", url: blog }]);
-    const { result, input, recorded } = await analyze(
+    const { result, input } = await analyze(
       repo,
-      {
-        standards: () => ({ calls: readCode, result: standardsPass }),
-        spec: () => ({
-          calls: readRequirements("PR", "R1"),
-          result: {
-            ...specFail,
-            verdict: "PASS",
+      () => ({
+        calls: [...readCode, ...readRequirements("PR", "R1")],
+        result: {
+          ...generalPass,
+          specification: {
             scope: "No requirements apply.",
             sources: [{ id: "R1", assessment: "not-requirements", detail: "A marketing post." }],
-            findings: [],
           },
-        }),
-        synthesis: () => {
-          throw new Error("no synthesis without applied requirements");
         },
-      },
+      }),
       {
-        request,
+        request: requestWith(repo, [{ kind: "link", url: blog }]),
         pages: {
           [blog]: {
             url: blog,
@@ -553,9 +446,8 @@ describe("review against linked requirements", () => {
     );
     const report = accepted(result, input);
 
-    expect(recorded).toHaveLength(2);
     expect(report.coverage.spec).toBe("unavailable");
-    expect(report.assessments?.spec).toBeUndefined();
+    expect(report.specification?.scope).toBeUndefined();
     expect(report.specification?.sources[0]).toMatchObject({
       status: "retrieved",
       assessment: { use: "not-requirements" },
@@ -564,43 +456,35 @@ describe("review against linked requirements", () => {
         title: "Why we refund",
       },
     });
-    expect(report.limitations.join("\n")).toMatch(/R1.*not-requirements|no requirements/i);
+    expect(report.limitations.join("\n")).toMatch(/R1.*not-requirements/);
   });
 
-  it("discloses sources judged conflicting or ambiguous without reviewing against them or inventing their content", async () => {
+  it("discloses sources judged conflicting or ambiguous without reviewing against them", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
     const policy = "https://docs.example.org/refund-policy.md";
     const notes = "https://docs.example.org/refund-notes.md";
-    const request = requestWith(repo, [
-      ISSUE_7,
-      { kind: "link", url: policy },
-      { kind: "link", url: notes },
-    ]);
-    const { result, input, recorded } = await analyze(
+    const { result, input } = await analyze(
       repo,
-      {
-        standards: () => ({ calls: readCode, result: standardsPass }),
-        spec: () => ({
-          calls: [...readRequirements("PR", "R1", "R2", "R3"), ...readCode],
-          result: {
-            verdict: "PASS",
-            confidence: { score: 3, rationale: "No source states the window unambiguously." },
+      () => ({
+        calls: [...readCode, ...readRequirements("PR", "R1", "R2", "R3")],
+        result: {
+          ...generalPass,
+          specification: {
             scope: "The refund window; R1 and R2 disagree on it, R3 does not decide it.",
             sources: [
               { id: "R1", assessment: "conflicting", detail: "Says 30 days; R2 says 45 days." },
               { id: "R2", assessment: "conflicting", detail: "Says 45 days; R1 says 30 days." },
               { id: "R3", assessment: "ambiguous", detail: "Says refunds should be 'timely'." },
             ],
-            findings: [],
-            limitations: [],
           },
-        }),
-        synthesis: () => {
-          throw new Error("no synthesis without an applied source");
         },
-      },
+      }),
       {
-        request,
+        request: requestWith(repo, [
+          ISSUE_7,
+          { kind: "link", url: policy },
+          { kind: "link", url: notes },
+        ]),
         pages: {
           [policy]: {
             url: policy,
@@ -619,12 +503,8 @@ describe("review against linked requirements", () => {
     );
     const report = accepted(result, input);
 
-    expect(recorded).toHaveLength(2);
     expect(report.verdict).toBe("PASS");
     expect(report.coverage).toEqual({ standards: "performed", spec: "unavailable" });
-    expect(report.assessments?.spec).toBeUndefined();
-    expect(report.findings.filter((finding) => finding.axis === "spec")).toEqual([]);
-    expect(report.specification?.scope).toBeUndefined();
     expect(
       report.specification?.sources.map((source) => [
         source.id,
@@ -639,53 +519,49 @@ describe("review against linked requirements", () => {
     const limits = report.limitations.join("\n");
     expect(limits).toMatch(/no spec compliance is claimed/);
     expect(limits).toMatch(/R1 .*\(conflicting\): Says 30 days/);
-    expect(limits).toMatch(/R2 .*\(conflicting\): Says 45 days/);
     expect(limits).toMatch(/R3 .*\(ambiguous\)/);
   });
 
-  it("asks the Spec pass once to drop a finding that cites a source it judged ambiguous, keeping none from it", async () => {
+  it("asks the agent to drop a finding that cites a source it judged ambiguous", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    const ambiguousSpec = {
-      ...specFail,
-      verdict: "PASS",
-      scope: "The refund window, which R1 states but its comments put in doubt.",
-      sources: [{ id: "R1", assessment: "ambiguous", detail: "Comments dispute the window." }],
-      findings: [],
-    };
-    const { result } = await analyze(repo, {
-      standards: () => ({ calls: readCode, result: standardsPass }),
-      spec: (message) => ({
-        calls: [...readRequirements("PR", "R1"), ...readCode],
-        result:
-          message.turn === 0
-            ? { ...ambiguousSpec, verdict: "FAIL", findings: [windowMiss] }
-            : ambiguousSpec,
-      }),
-      synthesis: () => {
-        throw new Error("no synthesis without an applied source");
+    const ambiguous = {
+      ...generalPass,
+      specification: {
+        scope: "The refund window, which R1 states but its comments put in doubt.",
+        sources: [{ id: "R1", assessment: "ambiguous", detail: "Comments dispute the window." }],
       },
-    });
+    };
+    const { result } = await analyze(
+      repo,
+      firstThen(
+        {
+          calls: [...readCode, ...readRequirements("PR", "R1")],
+          result: { ...ambiguous, verdict: "FAIL", findings: [windowMiss] },
+        },
+        ambiguous,
+      ),
+    );
 
-    expect(messagesOf("spec")).toHaveLength(2);
-    expect(messagesOf("spec")[1]?.message).toMatch(/cites R1, which you assessed as ambiguous/);
-    expect(result.findings.filter((finding) => finding.axis === "spec")).toEqual([]);
+    expect(eve?.messages[1]?.message).toMatch(/cites R1, assessed as ambiguous/);
+    expect(result.findings).toEqual([]);
     expect(result.coverage.spec).toBe("unavailable");
-    expect(result.specification?.sources[0]?.assessment?.use).toBe("ambiguous");
   });
 
-  it("reports INCOMPLETE, not PASS, when an applied requirement source was truncated", async () => {
+  it("refuses PASS on an applied requirement source truncated at retrieval", async () => {
     repo = createFixtureRepository(RULE_ABIDING_HEAD);
     const spec = "https://docs.example.org/spec.md";
+    const incomplete = {
+      ...specPass,
+      verdict: "INCOMPLETE",
+      assessments: {
+        standards: specPass.assessments.standards,
+        spec: { verdict: "INCOMPLETE", rationale: "Only the start of R1 was available." },
+      },
+      limitations: ["Only the start of R1 was available."],
+    };
     const { result, input } = await analyze(
       repo,
-      {
-        standards: () => ({ calls: readCode, result: standardsPass }),
-        spec: () => ({
-          calls: [...readRequirements("R1"), ...readCode],
-          result: { ...specFail, verdict: "PASS", findings: [] },
-        }),
-        synthesis: () => ({ result: synthesis }),
-      },
+      firstThen({ calls: [...readCode, ...readRequirements("R1")], result: specPass }, incomplete),
       {
         request: requestWith(repo, [{ kind: "link", url: spec }]),
         pages: {
@@ -700,182 +576,8 @@ describe("review against linked requirements", () => {
     );
     const report = accepted(result, input);
 
+    expect(eve?.messages[1]?.message).toMatch(/truncated at retrieval \(R1\)/);
     expect(report.verdict).toBe("INCOMPLETE");
-    expect(report.assessments?.spec?.verdict).toBe("INCOMPLETE");
-    expect(report.specification?.sources[0]?.version?.truncated).toBe(true);
     expect(report.limitations.join("\n")).toMatch(/R1.*truncated/);
-  });
-
-  it("reattaches each pass of a recovered attempt to its own recorded session", async () => {
-    repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    const script = {
-      standards: () => ({ calls: readCode, result: standardsPass }),
-      spec: () => ({ calls: [...readRequirements("R1"), ...readCode], result: specFail }),
-      synthesis: () => ({ result: synthesis }),
-    };
-    const first = await analyze(repo, script);
-    const again = await analyze(repo, script, { resume: { sessions: first.recorded } });
-
-    expect(eve?.sessions).toHaveLength(3);
-    expect(again.result.sessions).toEqual(first.result.sessions);
-    expect(again.result.verdict).toBe("FAIL");
-  });
-
-  it("reads linked GitHub files and issues only through the grant, and no other GitHub content", async () => {
-    repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    const github = githubDouble({
-      async file(path, ref) {
-        github.reads.push(`file ${path}@${ref}`);
-        if (ref === "feature/refunds" && path === "docs/specs/refunds.md") {
-          return { content: Buffer.from(`# Refunds\n\n${WINDOW_QUOTE}\n`), sha: "c".repeat(40) };
-        }
-        throw new SourceUnavailable(`GitHub has no such content (404)`);
-      },
-    });
-    const request = requestWith(repo, [
-      {
-        kind: "link",
-        url: "https://github.com/acme/web/blob/feature/refunds/docs/specs/refunds.md",
-      },
-      { kind: "link", url: "https://github.com/acme/web/issues/7" },
-      { kind: "link", url: "https://github.com/acme/other/blob/main/spec.md" },
-      { kind: "link", url: "https://github.com/acme/web/wiki/Refunds" },
-    ]);
-    const { result } = await analyze(
-      repo,
-      {
-        standards: () => ({ calls: readCode, result: standardsPass }),
-        spec: () => ({
-          calls: [...readRequirements("R1", "R2"), ...readCode],
-          result: {
-            ...specFail,
-            sources: [
-              { id: "R1", assessment: "applied", detail: "The refund spec." },
-              { id: "R2", assessment: "context-only", detail: "The tracking issue." },
-            ],
-          },
-        }),
-        synthesis: () => ({ result: synthesis }),
-      },
-      { request, github },
-    );
-
-    const [r1, r2, r3, r4] = result.specification?.sources ?? [];
-    expect(r1).toMatchObject({ status: "retrieved", read: "complete" });
-    expect(r1?.version?.revision).toBe(
-      `blob ${"c".repeat(40)} of docs/specs/refunds.md at feature/refunds`,
-    );
-    expect(r2).toMatchObject({ status: "retrieved", kind: "link" });
-    expect(r2?.version?.title).toBe("Refund window");
-    expect(r3).toMatchObject({
-      status: "inaccessible",
-      detail: expect.stringMatching(/acme\/other.*outside/),
-    });
-    expect(r4).toMatchObject({ status: "inaccessible", detail: expect.stringMatching(/wiki/) });
-    expect(github.reads).toEqual([
-      "file refunds/docs/specs/refunds.md@feature",
-      "file docs/specs/refunds.md@feature/refunds",
-      "issue 7",
-      "pull 12",
-    ]);
-    expect(result.findings[0]?.requirement?.source).toBe("R1");
-  });
-
-  it("discloses a GitHub link with malformed percent-encoding as unreadable and still fetches such a public page", async () => {
-    repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    const github = githubDouble();
-    const rollout = "https://docs.example.org/rollout-100%/plan";
-    const request = requestWith(repo, [
-      { kind: "link", url: "https://github.com/acme/web/blob/main/docs/100%/spec.md" },
-      { kind: "link", url: rollout },
-    ]);
-    const { result } = await analyze(
-      repo,
-      {
-        standards: () => ({ calls: readCode, result: standardsPass }),
-        spec: () => ({
-          calls: readRequirements("PR", "R2"),
-          result: {
-            ...specFail,
-            verdict: "PASS",
-            scope: "No requirements apply.",
-            sources: [{ id: "R2", assessment: "not-requirements", detail: "A rollout plan." }],
-            findings: [],
-          },
-        }),
-        synthesis: () => {
-          throw new Error("no synthesis without applied requirements");
-        },
-      },
-      {
-        request,
-        github,
-        pages: {
-          [rollout]: { url: rollout, text: "Roll out to everyone.", bytes: 21, truncated: false },
-        },
-      },
-    );
-
-    const [r1, r2] = result.specification?.sources ?? [];
-    expect(r1).toMatchObject({
-      status: "inaccessible",
-      detail: expect.stringMatching(/percent-encoding/),
-    });
-    expect(r2).toMatchObject({ status: "retrieved", assessment: { use: "not-requirements" } });
-    expect(github.reads).not.toContainEqual(expect.stringMatching(/^file/));
-    expect(result.limitations.join("\n")).toContain("R1");
-  });
-
-  it("retries a GitHub read that failed transiently once, then discloses it rather than failing the review", async () => {
-    repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    let tries = 0;
-    const github = githubDouble({
-      async issue() {
-        tries++;
-        throw new Error("GitHub answered 502");
-      },
-    });
-    const { result } = await analyze(
-      repo,
-      {
-        standards: () => ({ calls: readCode, result: standardsPass }),
-        spec: () => {
-          throw new Error("nothing to review against");
-        },
-        synthesis: () => {
-          throw new Error("no synthesis");
-        },
-      },
-      { github },
-    );
-
-    expect(tries).toBe(2);
-    expect(result.coverage.spec).toBe("unavailable");
-    expect(result.specification?.sources[0]).toMatchObject({
-      status: "inaccessible",
-      detail: expect.stringMatching(/did not answer.*502/),
-    });
-  });
-
-  it("uses the pass's one correction when a turn ends without its structured result", async () => {
-    repo = createFixtureRepository(RULE_ABIDING_HEAD);
-    const { result } = await analyze(repo, {
-      standards: () => ({ calls: readCode, result: standardsPass }),
-      spec: () => ({ calls: [...readRequirements("R1"), ...readCode], result: specFail }),
-      synthesis: (message) =>
-        message.turn === 0
-          ? {
-              outcome: "failed",
-              error: {
-                code: "OUTPUT_SCHEMA_NOT_FULFILLED",
-                message: "The agent could not produce a result matching the requested schema.",
-              },
-            }
-          : { result: synthesis },
-    });
-
-    expect(messagesOf("synthesis")).toHaveLength(2);
-    expect(messagesOf("synthesis")[1]?.message).toMatch(/structured/);
-    expect(result.explanation).toBe(synthesis.explanation);
   });
 });

@@ -1,85 +1,116 @@
-# Self-hosted factory runtime: the reviewer Eve agent.
-# Run `pnpm factory bootstrap` and `pnpm factory model-endpoint`, then start with `pnpm factory up`.
-# The model endpoint runs outside this project; the reviewer gets only its URL and a client key.
+# Self-hosted factory runtime: one Eve agent service per role (agents/<role>).
+# Run `pnpm factory setup` (it bootstraps, sets the model API and pairs this machine with the
+# bridge), or start with `pnpm factory up` once it has.
+# The model API runs outside this project; agents get only its URL and this machine's client key.
 # Plain `docker compose up` skips the factory's env-override, secret-access and volume-ownership checks.
-# The GitHub bridge is deployed separately to Vercel and is intentionally absent here.
+# The bridge is deployed separately to Vercel and is intentionally absent here.
 name: access-guild-factory
 
-x-hardening: &hardening
+x-agent: &agent
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   logging:
     options: { max-size: "5m", max-file: "2" }
+  restart: unless-stopped
+  user: node
+  read_only: true
+  # A model API on the same machine is reached at http://host.docker.internal:<port>.
+  # Docker Desktop defines this name; the entry also defines it on Linux.
+  extra_hosts: ["host.docker.internal:host-gateway"]
+
+# The operator's uid/gid on Linux hosts (set by bootstrap), so mounted secrets are readable.
+x-agent-build-args: &agent-build-args
+  AGENT_UID: ${FACTORY_UID:-1000}
+  AGENT_GID: ${FACTORY_GID:-1000}
+
+x-agent-environment: &agent-environment # OpenAI-compatible model API and this machine's client key (set by `pnpm factory model-api`).
+  MODEL_API_URL: ${MODEL_API_URL:-}
+  MODEL_KEY_FILE: /run/secrets/model_key
+  # Repository access, the Board gateway and agent pairing, all from this one bridge URL (set
+  # by `pnpm factory setup`). Agents hold no Board credential: they reach Board through the
+  # bridge's Board gateway with session tokens this machine's paired agent key signs for.
+  BRIDGE_URL: ${BRIDGE_URL:-}
+  AGENT_KEY_FILE: /run/secrets/agent_key
 
 services:
   reviewer:
-    <<: *hardening
+    <<: *agent
     build:
       context: .
       dockerfile: agents/reviewer/Dockerfile
       args:
-        REVIEWER_MODEL: ${REVIEWER_MODEL:-gpt-6.2-sol}
-        # Operator's uid/gid on Linux hosts (set by bootstrap) so mounted secrets are readable.
-        REVIEWER_UID: ${REVIEWER_UID:-1000}
-        REVIEWER_GID: ${REVIEWER_GID:-1000}
+        <<: *agent-build-args
+        AGENT_MODEL: ${REVIEWER_MODEL:?run pnpm factory bootstrap}
     image: access-guild/reviewer:local
-    restart: unless-stopped
-    user: node
-    read_only: true
-    tmpfs: [/tmp]
+    # Eve's session store lives in memory: every container start begins with an empty store,
+    # and retention deletes each session's content when it ends.
+    tmpfs:
+      - /tmp
+      - /app/agents/reviewer/.eve/.workflow-data:uid=${FACTORY_UID:-1000},gid=${FACTORY_GID:-1000},mode=0700
     # Loopback only: the operator API is never exposed beyond this host.
     ports:
       - "127.0.0.1:${REVIEWER_PORT:-3002}:3000"
     environment:
-      # OpenAI-compatible model endpoint and its client key (set by `pnpm factory model-endpoint`).
-      MODEL_ENDPOINT_URL: ${MODEL_ENDPOINT_URL:-}
-      MODEL_KEY_FILE: /run/secrets/reviewer_model_key
+      <<: *agent-environment
       EVE_KEY_FILE: /run/secrets/reviewer_eve_key
-      EVIDENCE_DIR: /var/lib/reviewer/evidence
-      # Local diagnostic evidence retention; Board and provider retention are separate.
-      DIAGNOSTIC_RETENTION_DAYS: ${DIAGNOSTIC_RETENTION_DAYS:-30}
       # Board review work (set by `pnpm factory board-setup`); no channel leaves the worker off.
-      # The reviewer holds no Board credential: it reaches Board through the bridge's Board
-      # gateway (<GITHUB_BRIDGE_URL origin>/api/board) with its reviewer access key.
-      BOARD_REVIEW_CHANNEL: ${BOARD_REVIEW_CHANNEL:-}
+      BOARD_CHANNEL: ${BOARD_CHANNEL:-}
       BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
       # Review deadline: execution budget per review task, across its attempts and retries.
       REVIEW_DEADLINE_MINUTES: ${REVIEW_DEADLINE_MINUTES:-20}
-      # Repository access and the Board gateway, both from this one bridge URL (set by
-      # `pnpm factory bridge-access`): the bridge mints a short-lived read-only token per held
-      # review task; the App key and Board credential never leave the bridge.
-      GITHUB_BRIDGE_URL: ${GITHUB_BRIDGE_URL:-}
-      BRIDGE_KEY_FILE: /run/secrets/reviewer_bridge_key
-      # Repository caches and per-attempt snapshot bindings (never checked out or executed).
-      REVIEW_WORKSPACE_DIR: /var/lib/reviewer/repos
-    secrets: [reviewer_model_key, reviewer_eve_key, reviewer_bridge_key]
-    # A model endpoint on the same machine is reached at http://host.docker.internal:<port>.
-    # Docker Desktop defines this name; the entry also defines it on Linux.
-    extra_hosts: ["host.docker.internal:host-gateway"]
+    secrets: [model_key, agent_key, reviewer_eve_key]
     volumes:
-      - reviewer-data:/app/agents/reviewer/.eve/.workflow-data
-      - reviewer-evidence:/var/lib/reviewer/evidence
       - reviewer-repos:/var/lib/reviewer/repos
+      # The operator's pause or resume (`pnpm factory pause` / `resume`), kept across restarts.
+      - ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/control:/run/control:ro
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 512
+
+  explainer:
+    <<: *agent
+    build:
+      context: .
+      dockerfile: agents/explainer/Dockerfile
+      args:
+        <<: *agent-build-args
+        AGENT_MODEL: ${EXPLAINER_MODEL:?run pnpm factory bootstrap}
+    image: access-guild/explainer:local
+    tmpfs:
+      - /tmp
+      - /app/agents/explainer/.eve/.workflow-data:uid=${FACTORY_UID:-1000},gid=${FACTORY_GID:-1000},mode=0700
+    ports:
+      - "127.0.0.1:${EXPLAINER_PORT:-3003}:3000"
+    environment:
+      <<: *agent-environment
+      EVE_KEY_FILE: /run/secrets/explainer_eve_key
+      # Explain tasks share the review channel and its trusted producer with review tasks.
+      BOARD_CHANNEL: ${BOARD_CHANNEL:-}
+      BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
+      # Explain deadline: execution budget per explain task, across its attempts and retries.
+      EXPLAIN_DEADLINE_MINUTES: ${EXPLAIN_DEADLINE_MINUTES:-10}
+    secrets: [model_key, agent_key, explainer_eve_key]
+    volumes:
+      - explainer-repos:/var/lib/explainer/repos
+      - ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/explainer/control:/run/control:ro
     mem_limit: 2g
     cpus: 2
     pids_limit: 512
 
 secrets:
-  # Client key the model endpoint issued for the reviewer (empty until `pnpm factory model-endpoint`).
-  reviewer_model_key:
-    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/model-key
+  # Client key the model API issued for this machine (empty until `pnpm factory model-api`).
+  model_key:
+    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/model-key
+  # This machine's agent key (Ed25519 private key), paired with the bridge: it signs for
+  # session tokens and never leaves the machine (empty until `pnpm factory setup` pairs it).
+  agent_key:
+    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/agent-key
   reviewer_eve_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/eve-key
-  # Reviewer access key the GitHub bridge accepts for repository access and its Board gateway
-  # (empty until `pnpm factory bridge-access`).
-  reviewer_bridge_key:
-    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/bridge-key
+  explainer_eve_key:
+    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/explainer/eve-key
 
 volumes:
-  # Eve session/workflow storage, kept across container replacement.
-  reviewer-data:
-  # Local diagnostic evidence (session references, tool/report events, failures).
-  # Pruned only by the reviewer's configured retention, never by Compose.
-  reviewer-evidence:
   # Disposable repository caches and attempt snapshot bindings: losing it only means cloning again.
   reviewer-repos:
+  explainer-repos:

@@ -1,12 +1,10 @@
+import { agentModelSettings } from "@access-guild/agent-runtime/model-api";
 import { defineAgent } from "eve";
-import { createEndpointModel, endpointModelConfig } from "../src/model-endpoint.ts";
+
+const SESSION_IDLE_MS = 10 * 60_000;
 
 export default defineAgent({
-  model: createEndpointModel(endpointModelConfig()),
-  // Conservative budget; the endpoint model is outside the AI Gateway catalog.
-  modelContextWindowTokens: 32_000,
-  // No framework tools: the model gets only capabilities this package authors.
-  defaultTools: false,
-  // Keep session history after a turn instead of the private-audience default deletion.
-  experimental: { workflow: { retention: "default" } },
+  ...agentModelSettings("reviewer"),
+  limits: { sessionTimeoutMs: SESSION_IDLE_MS },
+  experimental: { workflow: { retention: 0 } },
 });

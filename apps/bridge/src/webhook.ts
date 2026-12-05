@@ -1,0 +1,157 @@
+import { z } from "zod";
+import {
+  admitPullRequest,
+  type BridgeConfig,
+  BridgeConfigError,
+  type Outcome,
+  type ReviewTaskBoard,
+} from "./admission.ts";
+import { verifyWebhookSignature } from "./signature.ts";
+
+export { type BridgeConfig, BridgeConfigError, type ReviewTaskBoard } from "./admission.ts";
+
+export interface BridgeOptions {
+  config: () => BridgeConfig;
+  board: ReviewTaskBoard;
+  deadlineMs?: number;
+  githubFetch?: typeof fetch;
+  log?: (entry: Record<string, unknown>) => void;
+}
+
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const DEFAULT_DEADLINE_MS = 8_000;
+
+const pullRequestDelivery = z.object({
+  action: z.string(),
+  number: z.number().int().positive(),
+  repository: z.object({
+    id: z.number().int().positive(),
+    full_name: z.string(),
+    html_url: z.string(),
+  }),
+  installation: z.object({ id: z.number().int().positive() }),
+});
+
+const ADMITTING_ACTIONS = new Set(["opened", "reopened", "ready_for_review", "synchronize"]);
+
+function answer(status: number, outcome: Outcome, details: Record<string, unknown>): Response {
+  return Response.json({ outcome, ...details }, { status });
+}
+
+interface Intake {
+  event: "pull_request";
+  action: string;
+  number: number;
+  repository: { id: number; full_name: string; html_url: string };
+  installationId: number;
+}
+
+interface Decision {
+  status: number;
+  outcome: Outcome;
+  reason: string;
+}
+
+function pullRequestIntake(json: unknown): Intake | Decision {
+  const parsed = pullRequestDelivery.safeParse(json);
+  if (!parsed.success) {
+    return { status: 400, outcome: "rejected", reason: "malformed pull_request payload" };
+  }
+  const payload = parsed.data;
+  if (!ADMITTING_ACTIONS.has(payload.action)) {
+    return { status: 200, outcome: "ignored", reason: `action ${payload.action} not handled` };
+  }
+  return {
+    event: "pull_request",
+    action: payload.action,
+    number: payload.number,
+    repository: payload.repository,
+    installationId: payload.installation.id,
+  };
+}
+
+export function createWebhookHandler(
+  options: BridgeOptions,
+): (request: Request) => Promise<Response> {
+  const log = options.log ?? ((entry) => console.info(JSON.stringify(entry)));
+
+  return async (request) => {
+    const receivedAt = new Date();
+    const deadline = AbortSignal.timeout(options.deadlineMs ?? DEFAULT_DEADLINE_MS);
+    const deliveryId = request.headers.get("x-github-delivery") ?? "";
+    const event = request.headers.get("x-github-event") ?? "";
+    const finish = (status: number, outcome: Outcome, details: Record<string, unknown>) => {
+      log({ deliveryId, event, status, outcome, ...details });
+      return answer(status, outcome, details);
+    };
+
+    if (request.method !== "POST") return finish(405, "rejected", { reason: "method not allowed" });
+
+    let config: BridgeConfig;
+    try {
+      config = options.config();
+    } catch (error) {
+      if (error instanceof BridgeConfigError) {
+        return finish(500, "failed", { reason: `bridge misconfigured: ${error.message}` });
+      }
+      throw error;
+    }
+
+    const length = Number(request.headers.get("content-length") ?? 0);
+    if (length > MAX_BODY_BYTES) return finish(413, "rejected", { reason: "payload too large" });
+    const body = new Uint8Array(await request.arrayBuffer());
+    if (body.byteLength > MAX_BODY_BYTES) {
+      return finish(413, "rejected", { reason: "payload too large" });
+    }
+    if (
+      !verifyWebhookSignature(
+        body,
+        request.headers.get("x-hub-signature-256"),
+        config.webhookSecret,
+      )
+    ) {
+      return finish(401, "rejected", { reason: "invalid signature" });
+    }
+
+    if (event === "ping") return finish(200, "ignored", { reason: "ping" });
+    if (event !== "pull_request") {
+      return finish(200, "ignored", { reason: "event not handled" });
+    }
+    if (!/^[A-Za-z0-9-]{1,100}$/.test(deliveryId)) {
+      return finish(400, "rejected", { reason: "missing delivery id" });
+    }
+
+    let json: unknown;
+    try {
+      json = JSON.parse(new TextDecoder().decode(body));
+    } catch {
+      return finish(400, "rejected", { reason: `malformed ${event} payload` });
+    }
+    const intake = pullRequestIntake(json);
+    if ("status" in intake) return finish(intake.status, intake.outcome, { reason: intake.reason });
+
+    const admission = await admitPullRequest(
+      {
+        number: intake.number,
+        repository: intake.repository,
+        installationId: intake.installationId,
+        source: {
+          kind: "github-webhook",
+          event: intake.event,
+          action: intake.action,
+          deliveryId,
+          installationId: intake.installationId,
+          receivedAt: receivedAt.toISOString(),
+        },
+      },
+      {
+        config,
+        board: options.board,
+        deadline,
+        retry: "retry the delivery",
+        ...(options.githubFetch ? { githubFetch: options.githubFetch } : {}),
+      },
+    );
+    return finish(admission.status, admission.outcome, admission.details);
+  };
+}

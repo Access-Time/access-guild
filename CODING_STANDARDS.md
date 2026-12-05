@@ -1,40 +1,55 @@
 # Coding standards
 
-Project-specific judgment rules. Formatting, lint and type rules are enforced by Biome, TypeScript and CI; do not restate them here.
+Rules a reviewer checks and tools cannot. Biome, TypeScript and CI enforce format, lint and types. "Must" rules block a merge. "Should" rules need a stated reason to break.
 
-## Ownership and boundaries
+## Code
 
-- Each agent is an independent package with its own dependencies, Dockerfile and runtime. Agents never import from each other.
-- Platform-specific code (GitHub, later Notion) lives in its integration package, not in agents or contracts.
-- Shared contracts hold serializable request/result schemas for an exchange that actually exists, validated where data crosses the boundary. No vendor SDK types, credentials or general helpers.
-- Board is the coordination authority. Do not add local queues, coordinators or application databases.
+- Keep modules focused and interfaces small. Add an abstraction only for a current need.
+- Use the [glossary](GLOSSARY.md)'s terms in names, logs and docs.
+- Validate data where it enters, with zod at every boundary. Do not bypass types with casts or `any`.
+- Do not write comments. Make the code explain itself with names, small functions, types and tests. A comment is allowed only for a fact the code cannot show, such as a quirk of an outside system, and is one short line. A comment that records a design decision or its reason belongs in an ADR in `docs/adr/` instead.
+- Pin external dependencies to exact versions. Internal ones are `workspace:*`. Commit the lockfile with every dependency change.
+
+## Code structure
+
+- Name a file after the one concept it owns, in kebab-case, with a glossary term where one exists (`admission.ts`, `publication-record.ts`).
+- Group `src/` into folders by responsibility. A small package can stay flat. When `src/` has more than about 12 modules (tests not counted), split it. Name each folder after what its code does (`commands/`, `machine/`, `verify/`), never after a kind of file (`utils/`, `helpers/`, `types/`). Keep folders one level deep, and keep the entry point at the top of `src/` (`apps/factory-cli/src/cli.ts`).
+- Keep a module's tests beside it as `<module>.test.ts`. Put test doubles and fixtures that several tests share in `testing/`, beside `src/`, never inside it. `src/` holds only shipped code and its tests.
+- Keep platform entry points thin. A `vercel-*.ts` file or a CLI command reads its settings and calls a `create…Handler` or plain function that takes its dependencies (`fetch`, `now`, `log`, Board) as options. Tests call that function directly.
+- Packages export TypeScript source through named subpaths in `package.json` `exports`, with no build step and no barrel `index.ts`. Export a test double only through a `./testing/…` subpath (`./testing/board-gateway` in the bridge).
+- An agent's Eve configuration lives in its `agent/` folder. Its own code lives in `src/`.
+- Code moves to `packages/` only when a second package uses it.
+
+## Boundaries
+
+- Each agent is its own package, with its own Dockerfile and runtime. Agents never import each other.
+- Source-specific code (GitHub today) lives in the bridge, not in agents or contracts.
+- Contracts hold serializable schemas for an exchange that exists. They hold no SDK types, credentials or helpers.
+- Board is the only coordinator. Do not add queues, schedulers or application databases.
 
 ## Credentials
 
-- Each credential has one owner: provider logins with the model endpoint (outside this project), the client key it issued with agents, GitHub App secrets with the hosted bridge. Never pass credentials through Board payloads, model context, build contexts, images, logs or evidence.
-- Read secret files at use time from mounted paths; do not copy them into environment variables, config objects or error messages. The Vercel-hosted bridge is the exception: its secrets are sensitive project environment variables, read per request and never logged or echoed. The second, narrow exception is the reviewer's Board handle: `@vercel/board` reaches a board at a URL only through `BOARD_URL` and `BOARD_TOKEN`, so `reviewerBoard()` (`agents/reviewer/src/board-access.ts`) sets them to the Board gateway URL and the reviewer access key in the reviewer's own process, for that handle only. Child processes must not inherit `BOARD_*` (git children strip it, see `git.ts`), and a rotated key applies at restart. Remove this exception when `@vercel/board` lets a handle take a URL and token directly.
-- A repository access grant reaches git only as an `http.extraHeader` in the `GIT_CONFIG_*` environment of that one git child process: never in its arguments (visible to other processes), a remote URL, a config file or the reviewer's own environment, and redacted from git's output.
-- Fail closed on missing or malformed credentials, with an error that says which credential is unusable without echoing it.
+- Each credential has one owner, and only its owner holds it. It must never reach Board payloads, model context, images, logs or evidence.
+  - Provider logins: the model API, outside this project. Agents get only the client key it issued.
+  - GitHub App credentials, Board credentials and `AGENT_ADMIN_SECRET`: the bridge's Vercel project. The operator's trusted machine also keeps the admin secret.
+  - An agent key: its own machine. The agent gets short-lived session tokens for it from the bridge.
+- Read secret files when they are used. Do not copy them into environment variables, config objects or errors. There are two exceptions: the bridge's sensitive Vercel variables, and the reviewer's Board handle (see `packages/agent-worker/src/board/board-gateway.ts`).
+- A repository access grant reaches git only in one child process's `GIT_CONFIG_*` environment. It never goes into arguments, remote URLs or files, and git's output is redacted.
+- Fail closed. Name the unusable credential, never its value.
 
-## Model access
+## Models and runtime
 
-- Route models through an explicit provider instance (the model endpoint's compatible provider). A bare model string routes through Vercel AI Gateway.
-- Never add silent fallbacks to another provider or model. Failures must reach the operator with a distinguishable cause (auth, config, provider, inference).
-
-## Runtime
-
-- Authored containers run as a non-root user with a read-only root filesystem, dropped capabilities, resource limits and only the mounts they need. No Docker socket and no host home directories.
-- Only operator APIs are published, on loopback. Debug and management interfaces stay private. The model endpoint is reached over HTTPS. Plain HTTP is accepted only for an endpoint on the same machine (`host.docker.internal`).
-- Product repositories are cloned at runtime into disposable workspaces, never vendored into this repository.
-
-## Diagnostics
-
-- Local evidence goes through the reviewer's evidence store, which redacts runtime secrets and bounds size. Do not write evidence files directly or log raw error objects: they can carry request bodies and headers.
-- Classify failures so operators can tell auth/config (needs login or bootstrap) from inference, tool and persistence failures.
-- Local retention only removes session evidence. It never touches Eve history, provider credentials, Board data or unrelated files.
+- Route models through an explicit model API provider. A bare model string goes through Vercel AI Gateway. Never fall back silently to another provider or model.
+- Classify failures (auth, config, provider, inference, tool) so the operator can tell them apart.
+- Do not log raw error objects: they can carry request bodies and headers.
+- Containers run as non-root, with a read-only root filesystem, dropped capabilities, resource limits and only the mounts they need. No Docker socket and no host home directories.
+- Publish only operator APIs, on loopback. Reach the model API over HTTPS. Plain HTTP is allowed only for a model API on the same machine (`host.docker.internal`).
 
 ## Tests
 
-- Test behavior at agreed public seams: HTTP/channel boundaries, operator commands, provider transport. Do not test private helpers or assert prompt snapshots.
-- Deterministic failure tests may replace external services at their transport boundary (for example, a stub OpenAI-compatible server). Acceptance always uses the real model endpoint and Eve, and proves both successful inference and rejected unauthorized access.
-- Critical paths need explicit tests: webhook signature verification, task claim/recovery, publication reconciliation (as those slices land).
+- Test behavior at public seams: HTTP routes, Board channels, operator commands, provider transport. Do not test private helpers or snapshot prompts.
+- A bug fix adds a test that fails without the fix.
+- Expected values come from the rule, never from the same algorithm as the code.
+- Fakes replace a service only at its transport boundary. Acceptance always uses the real services.
+- Critical paths need explicit tests: webhook signatures, task claims and recovery, publication retries.
+- Missing coverage for changed behavior is a required review fix.

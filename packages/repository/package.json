@@ -1,0 +1,36 @@
+{
+  "name": "@access-guild/repository",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/repository-snapshot.ts",
+    "./project-rules": "./src/snapshot/project-rules.ts",
+    "./repository-workspace": "./src/snapshot/repository-workspace.ts",
+    "./repository-access": "./src/snapshot/repository-access.ts",
+    "./attempt-workspace": "./src/snapshot/attempt-workspace.ts",
+    "./bridge-source": "./src/snapshot/bridge-source.ts",
+    "./requirement-sources": "./src/requirements/requirement-sources.ts",
+    "./public-page": "./src/requirements/public-page.ts",
+    "./snapshot-tools": "./src/tools/snapshot-tools.ts",
+    "./snapshot-toolset": "./src/tools/snapshot-toolset.ts",
+    "./pull-request-task": "./src/pull-request/pull-request-task.ts",
+    "./pull-request-workspace": "./src/pull-request/pull-request-workspace.ts",
+    "./pull-request-brief": "./src/pull-request/pull-request-brief.ts",
+    "./testing/fixture-repository": "./testing/fixture-repository.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@access-guild/agent-runtime": "workspace:*",
+    "@access-guild/agent-worker": "workspace:*",
+    "@access-guild/contracts": "workspace:*",
+    "eve": "1.3.0",
+    "zod": "4.6.7"
+  }
+}

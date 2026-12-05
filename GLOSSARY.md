@@ -1,136 +1,165 @@
-# PR review
+# Glossary
 
-## Language
+Terms the code and docs use. Each entry is here because the word is easy to read the wrong way.
 
-**Project knowledge**:
-Durable, project-specific rules and context kept in the project repository, such as AGENTS.md and coding standards, and shared by all agents working on that project.
-_Avoid_: Chat history
-
-**Specification**:
-Requirements identified in GitHub or referenced by a link in a PR, against which its changes are reviewed when accessible. A specification is optional; without accessible requirements, review coverage is general rather than spec-based.
-_Avoid_: Inferred intent
-
-**Review snapshot**:
-The exact base and head commits one review attempt reads, verified and pinned in the reviewer's repository cache and bound to that attempt. Review tools read only it; a later fetch or another attempt cannot change it, and an unobtainable head is never replaced by another commit.
-_Avoid_: Checkout, working copy
-
-**Repository access grant**:
-A short-lived, read-only installation token the GitHub bridge mints for the repository of a review task the reviewer currently holds. It stays in reviewer memory and is used only by the reviewer's own code, for that one repository: git fetches of the review snapshot and read-only GitHub REST reads (the PR's description, linked issues and files, existing check runs and commit statuses). It never enters Board, model context, reports, logs or files.
-_Avoid_: GitHub credential, App key
-
-**Governing project rules**:
-A repository's agent guides, coding standards, glossary and accepted ADRs on the PR's target branch, the baseline a review applies. A PR's edits to them are assessed explicitly, never adopted as the baseline.
-
-**General review**:
-A review of PR changes against repository standards and engineering correctness, without claiming compliance with an unavailable specification.
-
-**Spec review**:
-A review of PR changes against accessible, linked requirements, reported separately from standards findings. It runs as its own fresh pass over the same review snapshot as the Standards pass and is skipped when no requirement source can be read.
-
-**Requirement source**:
-An issue or link the review request identifies as a specification (closing issues, links labelled as specs), retrieved by the reviewer's own code before review: GitHub content of the reviewed repository through its repository access grant, public pages through a bounded fetch, nothing else (a `board-verify` acceptance task's fixture repository stands in for the GitHub content, from what the operator staged). The report records each source's retrieved version or why it could not be read, and how the Spec pass judged it (`applied`, `context-only`, `not-requirements`, `ambiguous`, `conflicting`). An unreadable source is disclosed, never guessed at.
-_Avoid_: Spec URL, ticket
-
-**Spec scope**:
-The requirements a PR affects and claims to finish, which bound its Spec review. A broader specification is context: requirements outside the scope are not reported as missing.
-
-**Review synthesis**:
-The final pass of a review attempt with an applied specification: it explains the whole change, gives one confidence, merges findings that are the same problem while keeping each one's axis and citation, and records contradictions. It cannot drop a finding or change its severity; code decides the verdict.
-
-**Explainer pass**:
-The pass of a review attempt that explains the change to the people who review it, in its own session beside the review passes. It sees the snapshot and the diff but not the review's findings, and judges nothing. Its result is the walkthrough.
-
-**Walkthrough**:
-The explainer's account of a change for people: what changed and why, how it works with diagrams where flow matters, and risks. The bridge publishes it as the PR's one walkthrough comment, before the review and apart from it, with CI evidence added by the bridge. It describes the agent's reading of the diff; nothing was run.
-
-**Review confidence**:
-A score from 1 to 5 expressing confidence that the reviewed changes are correct, accompanied by evidence and coverage limits. It is separate from the review verdict.
-
-**Review task**:
-A request on the task board to review a fixed PR snapshot. Completion means the review was performed and its validated report accepted on Board, including when its code verdict is FAIL. GitHub delivery is tracked separately.
-_Avoid_: Review job
-
-**Review report**:
-The validated, platform-neutral result of a review attempt, bound to its task, attempt and PR snapshot: verdict, confidence, explanation, Standards/Spec coverage, findings and limitations. It is accepted only when the reviewer completes the task under a valid claim with a result naming it; a stored report without that completion is not publication authority. A later valid owner may accept a report an interrupted owner stored, recording that provenance, only when it was stored before that owner's lease ended, that owner's claim confirmed it still held the task after storing it, and it is bound to the task's own snapshot.
-_Avoid_: Review comment
-
-**Review attempt**:
-One execution of a review task under a valid claim, linked to its review sessions and evidence. An attempt interrupted by a crash, restart or lost lease is resumed, not repeated, when a new valid claim of the same task finds its recorded Eve session for the same snapshot still available; otherwise recovery, or an authorized manual re-review, starts a fresh attempt with fresh context even when the PR head has not changed.
-
-**Execution budget**:
-The bounds on performing one review task: the review deadline (20 minutes by default) and two transient retries, each in a fresh attempt. It runs from the first attempt that reached the model (an attempt released because the model endpoint could not serve the model spends nothing of it) and spans every attempt and reviewer process since the task was last settled unfinished, as recorded on the task, so recovery continues it rather than resetting it. A spent budget fails the task as an incomplete review; a person reopening or unblocking the task starts a new one.
-_Avoid_: Job timeout
-
-**Incomplete review**:
-A review whose code or required context could not be sufficiently inspected to reach a verdict. An unavailable optional specification alone does not make a general review incomplete.
-INCOMPLETE appears in two places with different task outcomes. As a review report's verdict, the review was performed and its report states what could not be inspected: the task completes with that report accepted, like PASS or FAIL. As the marker of the evidence a spent execution budget leaves (`review-incomplete`), execution never produced an accepted report: the task fails and no report is accepted.
+## Tasks
 
 **Task board**:
-Vercel Board, the factory's shared authority for tasks, claims, dependencies, and work discussions. Agents claim their own work from it.
-_Avoid_: Coordinator, Markdown queue
+Vercel Board. It holds the tasks, claims, results and publication records. Agents claim their own work from it. Short form: Board.
+_Avoid_: Coordinator, queue
 
-**Review channel**:
-The task-board channel from which reviewer agents claim work admitted by the bridge producer.
+**Event source**:
+A place where work starts and where its result goes back, such as GitHub. The bridge turns its events into tasks.
+_Avoid_: Integration (for a source)
 
-**GitHub bridge**:
-The supporting application that translates GitHub events into review tasks, consumes accepted Board results and publishes them through scoped GitHub access. It also serves the reviewer's Board gateway.
+**Task type**:
+What a Board worker needs from its agent: the task kind (the `kind` label and the prefix of its records, such as `review-attempt`), the request, the result contract and the words its replies use. Recovery reads records already on Board, so a task type's kind and words never change once its tasks exist.
 
-**Board gateway**:
-The GitHub bridge route through which the reviewer reaches the task board. It holds the Board credential, fixes the reviewer's identity, and forwards only the reviewer's own work in the review channel; the reviewer holds no Board credential of its own.
-_Avoid_: Board proxy, reviewer credential
+**Agent worker definition**:
+One agent's work in one object, made with `defineAgentWorker`: its role, task, optional workspace, brief, output schema, checks, result and contract. The shared Board worker code runs every definition the same way: claim, prepare the workspace, one Eve session, corrections, bind and complete.
 
-**Reviewer access key**:
-The one secret the reviewer holds. It authenticates the reviewer to the GitHub bridge's repository-access route and Board gateway. The bridge's Vercel project owns it as `REVIEWER_ACCESS_KEY`, and the reviewer's state holds the same key.
-_Avoid_: Bridge key, Board token
+**Attempt**:
+One run of a task under a valid claim, in a fresh Eve session. An attempt is never continued. After a crash, restart or lost lease, the next claim starts a new attempt. A review attempt is the reviewer's kind of attempt.
+_Avoid_: Resume (that word names the end of a pause), rerun
 
-**Admission**:
-The GitHub bridge turning an authenticated, eligible PR event into a review task. It succeeds only when Board confirms the task; a delivery that could not be admitted is reported as failed and retried, never queued locally.
-_Avoid_: Enqueue
+**Execution budget**:
+The limits on one task: a deadline (20 minutes by default) and two transient retries, across all its attempts. Time while the model API cannot serve the model does not count. A spent budget fails the task.
+_Avoid_: Job timeout
+
+## Review
+
+**Review task**:
+A Board task to review one fixed PR head. It completes when the reviewer's report is accepted, also when the verdict is FAIL. Publication to GitHub is tracked apart from completion.
+_Avoid_: Review job
 
 **Review request**:
-The validated, versioned record a review task carries: repository, PR, pinned head and base, trigger, source event and requirement references. Its request id is the task's idempotency key, so the same automatic request always maps to the same task: one review per PR head.
+The versioned record a review task carries: repository, PR, pinned head and base, trigger and requirement references. Its request id is the task's idempotency key: one review per PR head. An explain task carries the same record, with its own request id.
 
-**Review retry**:
-A new review task for a PR head whose last review task failed, requested by closing and reopening the PR. It is the only way the same head gets another review; its request id adds the retry number (`…:automatic:retry-1`). Nothing retries a failed review on its own.
-_Avoid_: Rerun, retrigger, manual re-review (not available yet)
+**Explain task**:
+A Board task (`kind=explain`) to write the walkthrough of one fixed PR head. The bridge admits it next to the review task, in the same channel. The explainer agent works it and returns a walkthrough report (`walkthrough-report/v1`). It never blocks or waits for the review.
 
-**Reconciliation**:
-The GitHub bridge comparing enabled repositories' open PRs with Board, on a five-minute schedule or on demand, and admitting through the same admission as webhook deliveries wherever a PR's current head lacks its automatic review task. It recovers missed deliveries without duplicating work, reviving obsolete heads or retrying failed reviews; Board tasks are its only progress record.
-_Avoid_: Backfill, sync, polling
+**Repository snapshot**:
+The exact base and head commits one attempt reads, pinned by SHA. Reads go through git's object store. Nothing is checked out or run, and a missing head is never replaced by another commit. The agent removes its pins and attempt records after 7 days.
+_Avoid_: Checkout, working copy
+
+**Governing project rules**:
+The agent guides, coding standards, glossary and accepted ADRs on the PR's target branch. A review applies them. A PR's edits to them are reviewed, never used as the baseline.
+
+**Requirement source**:
+An issue or link the PR names as its specification, such as a closing issue. The reviewer's code reads it before the review. A source it cannot read is reported, never guessed at. A PR with no readable source gets a general review only.
+_Avoid_: Spec URL, ticket
+
+**Review report**:
+The validated result of one review attempt: verdict, confidence, findings and limits, bound to the task, attempt and snapshot. It is accepted only when the reviewer completes the task under a valid claim. A stored report without that completion gives no right to publish.
+_Avoid_: Review comment
+
+**INCOMPLETE**:
+Has two meanings. As a report's verdict, the review ran but could not read what it needed: the task completes with that report. As the `review-incomplete` marker, the execution budget ran out before any report: the task fails.
+
+**Review depth**:
+How far the reviewer agent takes one review. `trivial` is a small documentation-only change that the agent reads itself. `full` sends the change to the explorer, standards and spec subagents. Code refuses a trivial depth that the change does not allow.
+
+**Report correction**:
+A message the reviewer's code sends back to the review session when the agent's report fails a check. The agent fixes its own report. Code never rewrites it. A contract failure in the fields code made gets no correction: the attempt fails at once.
+_Avoid_: Retry (that word names a new attempt)
+
+**Walkthrough**:
+The explainer agent's account of a change for people, from the explain task. It sees the diff but not the findings, and judges nothing. The bridge posts it as one PR comment and updates that comment for each new head.
 
 **Superseded review task**:
-A review task, first attempt or retry, whose pinned head is no longer the PR's head. The bridge labels it with the head that replaced it and cancels it unless it already completed; its history and any report stay. Its result is never published as the current review.
-_Avoid_: Stale task, deleted task
+A review or explain task whose head is no longer the PR's head. The bridge labels and cancels it unless it already completed. Its result is never published as the current review.
+_Avoid_: Stale task
+
+**Review retry**:
+A new task for a head whose last task of the same kind failed. Closing and reopening the PR is the only way to ask for one. It retries only the kind that failed. Nothing retries a failed task on its own.
+_Avoid_: Rerun
+
+## Bridge
+
+**Bridge**:
+The Vercel project in `apps/bridge`. It admits events from event sources as tasks, serves the Board gateway, pairs agents, gives agents access to a task's source and publishes results back to the source.
+
+**Admission**:
+The bridge turning a genuine, eligible event into a task, such as a pull request event into a review task. It succeeds only when Board confirms the task. A failed admission is reported to the sender, which can redeliver the event. Nothing is queued locally.
+_Avoid_: Enqueue
+
+**Board gateway**:
+The bridge route through which agents reach Board. It holds the Board credential, fixes the agent's identity and allows only the agent's own task work.
+_Avoid_: Board proxy
 
 **Bridge producer**:
-The `github-bridge` actor (`<principal>+github-bridge`) of the GitHub bridge's production deployment, the only producer reviewers accept review tasks from. Only bridge code writes as that principal, and the Board gateway pins the reviewer's writes to its own profile, so within the bridge's principal the profile identifies the writer.
-_Avoid_: GitHub user, bot label
+The actor the bridge writes tasks as (`<principal>+bridge`). Agents accept tasks only from it.
+
+**Repository access grant**:
+A short-lived, read-only token for the repository of the task an agent holds, such as a GitHub App installation token. It stays in the agent's memory and never goes into Board, the model's context, reports, logs or files.
+_Avoid_: Source credential
 
 **Publication status**:
-The downstream delivery state of an accepted review result: `pending` (a delivery attempt started, or failed transiently and waits for publication recovery, with its cause and retry context), `published` (GitHub confirmed the review's id and URL), `withheld` (the result is no authority to publish, or no longer the PR's current review) or `failed` (delivery could not proceed and needs the operator, with its cause). The bridge's publisher records it on the review task as a publication record and a `publication` label. It is separate from review-task completion and the report's code verdict.
-_Avoid_: Receipt (for the publication record)
+The delivery state of an accepted result: `pending`, `published`, `withheld` (the result gives no right to publish, cannot be read, or no longer matches the source, for example because the PR head moved) or `failed` (needs the operator). The bridge records it on the task. It is separate from task completion and from the verdict.
 
 **Delivery attempt**:
-One numbered try at publishing one completion's accepted result to GitHub, started by the watcher, a scheduled publication recovery run or the operator. Its first publication record is its lock, so concurrent runs never deliver the same attempt twice. It is not a review attempt: it never reruns review or touches the completed task.
-_Avoid_: Retry job, republish
+One try to publish one accepted result back to the task's event source, such as a review on the GitHub PR. Its first publication record is its lock, so two runs never deliver the same attempt. It is not an Attempt: it publishes a result and never runs the task again.
+_Avoid_: Republish
 
-**Publication recovery**:
-The GitHub bridge delivering, every five minutes and on the operator's demand, the completed review tasks whose wake-up was missed or whose delivery is still `pending`, from their saved reports on Board. It reconciles GitHub by the publication marker before any write, and Board and GitHub are its only record. Board completion, the GitHub review and Board's publication record stay separate transactions with no exactly-once guarantee across them.
-_Avoid_: Republish, backfill
+**Publication watcher**:
+The bridge's handler that Board wakes when a task completes. It starts a delivery attempt for the accepted result. It writes publication records as the publisher actor (`<principal>+publisher`), and the bridge trusts only that actor's records. When the event source does not answer, the watcher throws and Board runs it again after a wait. A publication gets at most five delivery attempts in all, then it is `failed`. Nothing else retries a publication: the bridge has no schedule. Register the watcher again with `POST /api/board/watchers` after the watcher set changes.
 
 **Publication marker**:
-The identity of one accepted result's GitHub review (task, attempt and report digest), hidden in the review body, by which the bridge finds a review it already published instead of posting another. A new review task has a new marker, so a fresh attempt at the same head is a new review, not a duplicate.
+A hidden identity in what the bridge publishes to the event source (task, attempt and report digest), such as the body of a GitHub review. The bridge uses it to find a result it already published instead of publishing it again.
 
-**Journey acceptance**:
-The operator's proof of the whole review path on real services: a controlled repository's seeded PRs go from GitHub's signed delivery through the deployed GitHub bridge and the hosted task board to the Docker reviewer's real analysis, and come back as GitHub reviews (an approval for a PASS, a comment otherwise) with publication records (`pnpm factory journey-verify`). It composes the narrower acceptance commands and lists every prerequisite it could not prove as a blocker, never as a pass.
-_Avoid_: End-to-end test, smoke test
+## Pairing
+
+**Trusted machine**:
+A machine that holds the agent admin secret (`AGENT_ADMIN_SECRET`). Only a trusted machine makes pairing codes and revokes machines.
+
+**Pairing code**:
+A one-use code, valid for 10 minutes, that lets one named machine register its agent key.
+_Avoid_: Invite token
+
+**Agent key**:
+A machine's own Ed25519 private key. It never leaves the machine. The agent registry holds only its public half.
+_Avoid_: Reviewer key, machine secret
+
+**Agent registry**:
+The private Board channel (default `agents`) where the bridge records each paired machine. The bridge trusts only records its own `registry` actor wrote.
+
+**Session token**:
+A 15-minute token the bridge gives a paired machine for one role after the machine signs a challenge with its agent key.
+_Avoid_: Board token
+
+## Runtime and proof
+
+**Model API**:
+The OpenAI-compatible API the agents call, run outside this project. Agents get only its URL and a client key. Its URL setting is `MODEL_API_URL`.
+_Avoid_: Proxy, provider, AI Gateway
+
+**Agent lifecycle**:
+The states an agent's work goes through in its container: `starting`, `blocked`, `running`, `off`, `draining`, `paused` and `stopped`. The agent writes its state to a state file in the container. The operator CLI reads it.
+
+**Startup check**:
+A check an agent runs before it takes work, such as "its workspace is writable". A failed check makes the agent `blocked` and names the fix. The checks run at start and again at each resume.
+
+**Intent**:
+What the operator wants an agent to do: run or pause. The operator CLI writes it to the agent's control folder, which the agent reads but cannot change. No intent file means run. An intent file the agent cannot read or parse means pause.
+
+**Pause**:
+An intent that stops an agent from claiming new work. It lasts across restarts until a resume. By default the agent drains first. With `--now`, it releases the held task at once.
+_Avoid_: Stop (that ends the container)
+
+**Resume**:
+An intent that lets a paused agent claim work again. The agent runs its startup checks again first.
+
+**Held task**:
+The task an agent has claimed and is working on now.
+
+**Drain**:
+To finish the held task and then claim nothing more. While it drains, the agent is `draining`.
+
+**Release**:
+To give up the held task at once, so that another machine can claim it.
+
+**Halt**:
+The agent's work stops by itself on a failure it cannot fix, such as a refused agent key. The agent becomes `blocked` with the reason, and a resume starts it again.
 
 **Rehearsal**:
-A run of an acceptance command against local doubles (built bridge functions, the GitHub double, Board's local backend, a stand-in review analysis), so the operator's hosted run is not its first run. A rehearsal proves the pieces agree; it is not acceptance, which always uses the real services.
-
-**Model endpoint**:
-The OpenAI-compatible model API the reviewer calls, run outside this project. The factory knows only its base URL (`MODEL_ENDPOINT_URL`) and the client key it issued. It holds the provider logins. Eve reports the reviewer's model as `model-endpoint/<model>`.
-_Avoid_: proxy, provider, AI Gateway
-
-**Integration**:
-Platform-specific capabilities that connect an external service to factory inputs and outputs. GitHub is the initial integration; others can be added independently.
+A test that runs built parts against local doubles, such as the bridge's built Vercel functions with a local Board and a GitHub double. It proves the parts agree. It does not prove hosted behavior.

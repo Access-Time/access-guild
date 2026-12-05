@@ -1,9 +1,8 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    branches: [master]
 
 permissions:
   contents: read
@@ -28,15 +27,26 @@ jobs:
       - name: Validate Compose configuration
         env:
           FACTORY_STATE_DIR: /tmp/factory-state
-          MODEL_ENDPOINT_URL: https://models.example.test/v1
+          MODEL_API_URL: https://models.example.test/v1
+          REVIEWER_MODEL: ci-model
+          EXPLAINER_MODEL: ci-model
         run: docker compose config --quiet
+      - name: Agent services are hardened
+        env:
+          FACTORY_STATE_DIR: /tmp/factory-state
+          MODEL_API_URL: https://models.example.test/v1
+          REVIEWER_MODEL: ci-model
+          EXPLAINER_MODEL: ci-model
+        run: docker compose config --format json | jq -r -f .github/checks/compose-hardening.jq
       - name: Build reviewer image
-        run: docker build -f agents/reviewer/Dockerfile -t access-guild/reviewer:ci .
+        run: docker build -f agents/reviewer/Dockerfile --build-arg AGENT_MODEL=ci-model -t access-guild/reviewer:ci .
+      - name: Build explainer image
+        run: docker build -f agents/explainer/Dockerfile --build-arg AGENT_MODEL=ci-model -t access-guild/explainer:ci .
       - name: Reviewer image refuses root uid/gid
         run: |
           for ids in "0 1000" "1000 0" "00 1000"; do
             set -- $ids
-            if docker build -f agents/reviewer/Dockerfile --build-arg REVIEWER_UID=$1 --build-arg REVIEWER_GID=$2 . 2>build.log; then
+            if docker build -f agents/reviewer/Dockerfile --build-arg AGENT_MODEL=ci-model --build-arg AGENT_UID=$1 --build-arg AGENT_GID=$2 . 2>build.log; then
               echo "build with uid $1 gid $2 succeeded"; exit 1
             fi
             grep -q "never runs as root" build.log

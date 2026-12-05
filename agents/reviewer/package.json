@@ -3,12 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": {
-    "./rehearsal-reviewer": "./src/test-support/rehearsal-reviewer.ts",
-    "./scripted-eve": "./src/test-support/scripted-eve.ts",
-    "./acceptance-fixtures": "./src/acceptance-fixtures.ts",
-    "./review-worker": "./src/review-worker.ts"
-  },
   "engines": {
     "node": ">=24"
   },
@@ -19,7 +13,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@access-guild/agent-runtime": "workspace:*",
+    "@access-guild/agent-worker": "workspace:*",
     "@access-guild/contracts": "workspace:*",
+    "@access-guild/repository": "workspace:*",
     "@ai-sdk/openai-compatible": "3.0.94",
     "@vercel/board": "0.54.0",
     "ai": "7.0.172",
@@ -27,6 +24,6 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@access-guild/github": "workspace:*"
+    "@access-guild/bridge": "workspace:*"
   }
 }
