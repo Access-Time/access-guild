@@ -7,7 +7,12 @@
     "node": ">=24"
   },
   "exports": {
-    "./api": "./convex/_generated/api.js"
+    "./api": "./convex/_generated/api.js",
+    "./testing/hub": "./testing/hub.ts",
+    "./testing/github-double": "./testing/github-double.ts",
+    "./testing/github-environment": "./testing/github-environment.ts",
+    "./testing/deliveries": "./testing/deliveries.ts",
+    "./testing/board": "./testing/board.ts"
   },
   "scripts": {
     "codegen": "convex codegen --system-udfs --typecheck disable",
