@@ -13,8 +13,11 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type * as admission from "../admission.js";
 import type * as agents from "../agents.js";
 import type * as board from "../board.js";
+import type * as github from "../github.js";
+import type * as http from "../http.js";
 
 /**
  * A utility for referencing Convex functions in your app's API.
@@ -25,8 +28,11 @@ import type * as board from "../board.js";
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  admission: typeof admission;
   agents: typeof agents;
   board: typeof board;
+  github: typeof github;
+  http: typeof http;
 }>;
 export declare const api: FilterApi<
   typeof fullApi,
