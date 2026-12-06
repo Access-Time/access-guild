@@ -52,7 +52,7 @@ export async function claimTask(
   if (task.state !== "ready") return { status: "not-claimable", state: task.state };
   const spent = spentBudget(task.budget, now);
   if (spent !== undefined) {
-    await failTask(db, task, budgetFailure(task.kind, spent), now);
+    await failTask(board, task, budgetFailure(task.kind, spent));
     return { status: "not-claimable", state: "failed" };
   }
   const epoch = task.epoch + 1;
@@ -73,6 +73,9 @@ export async function claimTask(
     data: { until },
   });
   await board.scheduleLeaseExpiry(task._id, epoch, until);
+  if (task.kind === "review" && epoch === 1) {
+    await board.scheduleReviewReaction(task._id, "claimed");
+  }
   return {
     status: "claimed",
     epoch,

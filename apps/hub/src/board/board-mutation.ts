@@ -8,4 +8,5 @@ export type BoardMutation = {
   now: number;
   scheduleLeaseExpiry: (task: Id<"tasks">, epoch: number, until: number) => Promise<void>;
   schedulePublication: (task: Id<"tasks">) => Promise<void>;
+  scheduleReviewReaction: (task: Id<"tasks">, trigger: "claimed" | "failed") => Promise<void>;
 };

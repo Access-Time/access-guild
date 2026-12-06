@@ -1,15 +1,15 @@
 import type { Id } from "../../convex/_generated/dataModel.js";
-import type { DatabaseWriter } from "../../convex/_generated/server.js";
 import { endAttemptRecord, openAttempt } from "./attempt-history.ts";
+import type { BoardMutation } from "./board-mutation.ts";
 import { budgetFailure, spentBudget } from "./budget.ts";
 import { failTask } from "./task-failure.ts";
 
 export async function expireLease(
-  db: DatabaseWriter,
+  board: BoardMutation,
   taskId: Id<"tasks">,
   epoch: number,
-  now: number,
 ): Promise<void> {
+  const { db, now } = board;
   const task = await db.get(taskId);
   const claim = task?.claim;
   if (task === null || task.state !== "claimed" || claim === undefined) return;
@@ -28,7 +28,7 @@ export async function expireLease(
   }
   const spent = spentBudget(task.budget, now);
   if (spent !== undefined) {
-    await failTask(db, task, budgetFailure(task.kind, spent), now);
+    await failTask(board, task, budgetFailure(task.kind, spent));
     return;
   }
   await db.patch(taskId, {

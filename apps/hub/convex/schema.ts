@@ -69,7 +69,7 @@ export const reviewSummary = v.object({
   findings: v.array(v.object({ severity: v.string(), count: v.number() })),
 });
 
-const publicationCause = v.union(
+export const publicationCause = v.union(
   v.literal("authority"),
   v.literal("report"),
   v.literal("stale"),
@@ -79,7 +79,7 @@ const publicationCause = v.union(
   v.literal("unavailable"),
 );
 
-const delivered = v.union(
+export const delivered = v.union(
   v.object({
     review: v.object({
       id: v.number(),

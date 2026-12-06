@@ -3,10 +3,12 @@ import { z } from "zod";
 const API_VERSION = "2026-03-10";
 const PER_PAGE = 100;
 const MAX_REVIEW_PAGES = 10;
+const MAX_FILE_PAGES = 30;
 
 export class GitHubAccessDenied extends Error {}
 export class GitHubAppRejected extends Error {}
 export class GitHubUnavailable extends Error {}
+export class GitHubReviewRefused extends Error {}
 
 export type AppJwtSigner = () => string;
 
@@ -34,9 +36,33 @@ export interface PullRequestState {
 
 export interface PullRequestReview {
   id: number;
+  url: string;
   commitId: string;
   state: string;
+  body: string;
   author: { login: string; type: string } | null;
+}
+
+export interface PullRequestFile {
+  filename: string;
+  status: string;
+  patch?: string;
+}
+
+export interface ReviewComment {
+  path: string;
+  line: number;
+  startLine?: number;
+  body: string;
+}
+
+export type ReviewEvent = "APPROVE" | "COMMENT";
+
+export type ReactionContent = "eyes" | "+1" | "-1" | "confused";
+
+export interface IssueComment {
+  id: number;
+  url: string;
 }
 
 const pullRequestResponse = z.object({
@@ -53,11 +79,31 @@ const pullRequestResponse = z.object({
   base: z.object({ sha: z.string(), ref: z.string(), repo: z.object({ id: z.number().int() }) }),
 });
 
+const user = z.object({ login: z.string(), type: z.string() }).nullable().optional();
+
 const reviewResponse = z.object({
   id: z.number().int().positive(),
+  html_url: z.string(),
   commit_id: z.string().nullable().optional(),
   state: z.string(),
-  user: z.object({ login: z.string(), type: z.string() }).nullable().optional(),
+  body: z.string().nullable().optional(),
+  user,
+});
+
+const toReview = (review: z.infer<typeof reviewResponse>): PullRequestReview => ({
+  id: review.id,
+  url: review.html_url,
+  commitId: review.commit_id ?? "",
+  state: review.state,
+  body: review.body ?? "",
+  author: review.user ?? null,
+});
+
+const issueCommentResponse = z.object({
+  id: z.number().int().positive(),
+  html_url: z.string(),
+  body: z.string().nullable().optional(),
+  user,
 });
 
 export class GitHubApp {
@@ -71,7 +117,7 @@ export class GitHubApp {
     schema: z.ZodType<T>,
     path: string,
     token: string,
-    init: { method?: string; body?: unknown } = {},
+    init: { method?: string; body?: unknown; unprocessable?: () => Error } = {},
   ): Promise<T> {
     const method = init.method ?? "GET";
     let response: Response;
@@ -101,6 +147,7 @@ export class GitHubApp {
       (response.headers.get("x-ratelimit-remaining") === "0" ||
         response.headers.has("retry-after"));
     if (limited) throw new GitHubUnavailable(`GitHub rate-limited the App (${response.status})`);
+    if (response.status === 422 && init.unprocessable) throw init.unprocessable();
     if ([403, 404, 422].includes(response.status)) {
       throw new GitHubAccessDenied(`GitHub answered ${response.status}`);
     }
@@ -199,14 +246,7 @@ export class GitHubApp {
         `/repos/${repositoryFullName}/pulls/${number}/reviews?per_page=${PER_PAGE}&page=${page}`,
         token,
       );
-      reviews.push(
-        ...listed.map((review) => ({
-          id: review.id,
-          commitId: review.commit_id ?? "",
-          state: review.state,
-          author: review.user ?? null,
-        })),
-      );
+      reviews.push(...listed.map(toReview));
       if (listed.length < PER_PAGE) break;
     }
     return reviews;
@@ -225,5 +265,183 @@ export class GitHubApp {
       token,
       { method: "PUT", body: { message, event: "DISMISS" } },
     );
+  }
+
+  async pullRequestFiles(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+  ): Promise<{ files: PullRequestFile[]; truncated: boolean }> {
+    const files: PullRequestFile[] = [];
+    const page = z.array(
+      z.object({ filename: z.string(), status: z.string(), patch: z.string().optional() }),
+    );
+    for (let n = 1; n <= MAX_FILE_PAGES; n++) {
+      const listed = await this.#request(
+        page,
+        `/repos/${repositoryFullName}/pulls/${number}/files?per_page=${PER_PAGE}&page=${n}`,
+        token,
+      );
+      files.push(
+        ...listed.map((file) => ({
+          filename: file.filename,
+          status: file.status,
+          ...(file.patch === undefined ? {} : { patch: file.patch }),
+        })),
+      );
+      if (listed.length < PER_PAGE) return { files, truncated: false };
+    }
+    return { files, truncated: true };
+  }
+
+  async pullRequestReview(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    id: number,
+  ): Promise<PullRequestReview> {
+    return toReview(
+      await this.#request(
+        reviewResponse,
+        `/repos/${repositoryFullName}/pulls/${number}/reviews/${id}`,
+        token,
+      ),
+    );
+  }
+
+  async createReview(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    review: {
+      event: ReviewEvent;
+      commitId: string;
+      body: string;
+      comments: readonly ReviewComment[];
+    },
+  ): Promise<PullRequestReview> {
+    return toReview(
+      await this.#request(
+        reviewResponse,
+        `/repos/${repositoryFullName}/pulls/${number}/reviews`,
+        token,
+        {
+          method: "POST",
+          body: {
+            commit_id: review.commitId,
+            event: review.event,
+            body: review.body,
+            comments: review.comments.map((comment) => ({
+              path: comment.path,
+              line: comment.line,
+              side: "RIGHT",
+              ...(comment.startLine === undefined
+                ? {}
+                : { start_line: comment.startLine, start_side: "RIGHT" }),
+              body: comment.body,
+            })),
+          },
+          unprocessable: () => new GitHubReviewRefused("GitHub answered 422"),
+        },
+      ),
+    );
+  }
+
+  async ownPullRequestReactions(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    content: ReactionContent,
+    login: string,
+  ): Promise<number[]> {
+    const listed = await this.#request(
+      z.array(z.object({ id: z.number().int().positive(), user })),
+      `/repos/${repositoryFullName}/issues/${number}/reactions?content=${encodeURIComponent(content)}&per_page=${PER_PAGE}`,
+      token,
+    );
+    return listed.filter((reaction) => reaction.user?.login === login).map(({ id }) => id);
+  }
+
+  async addPullRequestReaction(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    content: ReactionContent,
+  ): Promise<void> {
+    await this.#request(
+      z.unknown(),
+      `/repos/${repositoryFullName}/issues/${number}/reactions`,
+      token,
+      {
+        method: "POST",
+        body: { content },
+      },
+    );
+  }
+
+  async deletePullRequestReaction(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    id: number,
+  ): Promise<void> {
+    await this.#request(
+      z.unknown(),
+      `/repos/${repositoryFullName}/issues/${number}/reactions/${id}`,
+      token,
+      { method: "DELETE" },
+    );
+  }
+
+  async findOwnIssueComment(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    login: string,
+    marker: string,
+  ): Promise<IssueComment | undefined> {
+    for (let n = 1; n <= MAX_REVIEW_PAGES; n++) {
+      const listed = await this.#request(
+        z.array(issueCommentResponse),
+        `/repos/${repositoryFullName}/issues/${number}/comments?per_page=${PER_PAGE}&page=${n}`,
+        token,
+      );
+      const own = listed.find(
+        (comment) => comment.user?.login === login && (comment.body ?? "").includes(marker),
+      );
+      if (own) return { id: own.id, url: own.html_url };
+      if (listed.length < PER_PAGE) return undefined;
+    }
+    return undefined;
+  }
+
+  async createIssueComment(
+    token: string,
+    repositoryFullName: string,
+    number: number,
+    body: string,
+  ): Promise<IssueComment> {
+    const made = await this.#request(
+      issueCommentResponse,
+      `/repos/${repositoryFullName}/issues/${number}/comments`,
+      token,
+      { method: "POST", body: { body } },
+    );
+    return { id: made.id, url: made.html_url };
+  }
+
+  async updateIssueComment(
+    token: string,
+    repositoryFullName: string,
+    id: number,
+    body: string,
+  ): Promise<IssueComment> {
+    const updated = await this.#request(
+      issueCommentResponse,
+      `/repos/${repositoryFullName}/issues/comments/${id}`,
+      token,
+      { method: "PATCH", body: { body } },
+    );
+    return { id: updated.id, url: updated.html_url };
   }
 }
