@@ -1,20 +1,15 @@
-import type { Board, ClaimedTask } from "@vercel/board";
 import type { RunAttempt } from "./attempt.ts";
+import type { BoardClient, BoardRefusal } from "./board-client.ts";
 import type { ModelReadiness } from "./model-check.ts";
-import type { TaskRecords } from "./task-records.ts";
-import type { Subject, TaskType } from "./task-type.ts";
+import type { StoredResultRef, Subject, TaskType } from "./task-type.ts";
 
 export type Consideration =
-  | { outcome: "completed"; attemptId: string; reconciled?: boolean }
+  | { outcome: "completed"; attemptId: string; stored: StoredResultRef }
   | { outcome: "failed"; reason: string }
-  | { outcome: "blocked"; question: string }
-  | { outcome: "denied"; reason: string }
   | { outcome: "skipped"; reason: string }
-  | { outcome: "claim-lost"; attemptId: string; reason: string }
-  | { outcome: "released"; reason: string };
-
-export type AsOwner = <T>(write: () => Promise<T>) => Promise<T | null>;
-export const REASON_MAX = 1_000;
+  | { outcome: "claim-lost"; attemptId: string | null; reason: string }
+  | { outcome: "released"; reason: string }
+  | { outcome: "halted"; reason: string };
 
 export const errorText = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).slice(0, 300);
@@ -51,21 +46,24 @@ export const pause = (ms: number, signal: AbortSignal) =>
     signal.addEventListener("abort", done, { once: true });
   });
 
+export interface ClaimedTask {
+  taskId: string;
+  epoch: number;
+  until: number;
+  deadlineAt: number;
+}
+
 export interface WorkerContext<Request, S extends Subject, Output, Result> {
-  board: Board;
-  channel: string;
+  board: BoardClient;
   type: TaskType<Request, S, Output, Result>;
-  records: TaskRecords<S>;
   run: RunAttempt<Request, Output>;
-  leaseSeconds: number;
-  deadlineMs: number;
-  maxAttempts: number;
+  leaseMs: number;
   retryDelayMs: number;
-  releasedBackoffMs: number;
   renewIntervalMs: number | undefined;
-  unreadable: Map<string, number>;
+  completeRetryMs: number;
   log: (line: string) => void;
   modelReady(signal: AbortSignal): Promise<ModelReadiness>;
   halt(failure: string, cause: string, instruction: string): void;
-  hold(active: { abort: AbortController; claim: ClaimedTask } | null): void;
+  haltOnRefusal(refusal: BoardRefusal): void;
+  hold(active: AbortController | null): void;
 }

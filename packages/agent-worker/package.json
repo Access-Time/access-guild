@@ -11,14 +11,15 @@
     "./attempt": "./src/board/attempt.ts",
     "./board-worker": "./src/board/board-worker.ts",
     "./task-type": "./src/board/task-type.ts",
-    "./task-records": "./src/board/task-records.ts",
     "./board-access": "./src/board/board-access.ts",
     "./board-runtime": "./src/agent/board-runtime.ts",
     "./checked-session": "./src/agent/checked-session.ts",
-    "./testing/agent-board": "./testing/agent-board.ts",
-    "./testing/build-task": "./testing/build-task.ts",
     "./testing/review-request": "./testing/review-request.ts",
-    "./testing/worker-harness": "./testing/worker-harness.ts"
+    "./testing/worker-harness": "./testing/worker-harness.ts",
+    "./board-client": "./src/board/board-client.ts",
+    "./testing/board-fake": "./testing/board-fake.ts",
+    "./testing/explain-task": "./testing/explain-task.ts",
+    "./testing/fake-worker": "./testing/fake-worker.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -27,10 +28,8 @@
   "dependencies": {
     "@access-guild/agent-runtime": "workspace:*",
     "@access-guild/contracts": "workspace:*",
-    "@vercel/board": "0.54.0",
+    "@access-guild/hub": "workspace:*",
+    "convex": "1.51.1",
     "zod": "4.6.7"
-  },
-  "devDependencies": {
-    "@access-guild/bridge": "workspace:*"
   }
 }

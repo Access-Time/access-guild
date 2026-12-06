@@ -1,4 +1,3 @@
-import { AgentSessionRefused } from "@access-guild/agent-runtime/agent-session";
 import { agentSecretFiles } from "@access-guild/agent-runtime/credentials";
 import { type EveSessions, eveSessions } from "@access-guild/agent-runtime/eve-session";
 import {
@@ -6,20 +5,22 @@ import {
   checkModel,
   ModelCheckRefused,
 } from "@access-guild/agent-runtime/model-api";
-import { BoardError } from "@vercel/board";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import { z } from "zod";
-import { fixThenResume, PAIR_AGAIN_INSTRUCTION, type RunAttempt } from "../board/attempt.ts";
+import { fixThenResume, type RunAttempt } from "../board/attempt.ts";
 import {
   type AgentBoardOptions,
-  type AgentCredential,
-  agentBoardAccess,
+  type BoardSettings,
   boardSettings,
+  readMachineKey,
 } from "../board/board-access.ts";
+import { type BoardClient, refusalOf } from "../board/board-client.ts";
 import {
   type BoardWorker,
   type BoardWorkerOptions,
   startBoardWorker,
 } from "../board/board-worker.ts";
+import { convexBoardClient } from "../board/convex-board-client.ts";
 import type { Subject } from "../board/task-type.ts";
 
 const READY_POLL_MS = 1_000;
@@ -31,7 +32,7 @@ const log = (line: string) => console.log(`[board-worker] ${line}`);
 
 export type AgentWorkerOptions<Request, S extends Subject, Output, Result> = Omit<
   BoardWorkerOptions<Request, S, Output, Result>,
-  "checkRefusal" | "boardRefused"
+  "checkRefusal"
 >;
 
 export function startAgentWorker<Request, S extends Subject, Output, Result>(
@@ -40,17 +41,24 @@ export function startAgentWorker<Request, S extends Subject, Output, Result>(
   return startBoardWorker({
     ...options,
     checkRefusal: (error) => (error instanceof ModelCheckRefused ? error : null),
-    boardRefused: {
-      cause: "Board gateway rejected this machine's session token (401)",
-      instruction: PAIR_AGAIN_INSTRUCTION,
-    },
   });
 }
+
+export interface AgentAccess {
+  role: AgentRole;
+  board: BoardClient;
+}
+
+export type ConnectBoard = (settings: BoardSettings, role: AgentRole) => BoardClient;
+
+export const connectHub: ConnectBoard = ({ hubUrl, machineKeyFile }, role) =>
+  convexBoardClient({ hubUrl, machineKeyFile, role });
 
 export interface BoardRuntimeOptions<Request, S extends Subject, Output, Result>
   extends AgentBoardOptions {
   type: BoardWorkerOptions<Request, S, Output, Result>["type"];
-  analysis(sessions: EveSessions, credential: AgentCredential): RunAttempt<Request, Output>;
+  analysis(sessions: EveSessions, access: AgentAccess): RunAttempt<Request, Output>;
+  connect?: ConnectBoard;
 }
 
 export interface BoardRuntime {
@@ -71,6 +79,9 @@ async function eveReady(baseUrl: string, signal: AbortSignal): Promise<void> {
   }
 }
 
+const keyInstruction = (role: AgentRole) =>
+  `Store a new machine key with \`pnpm factory machine-key ${role}\`, then run \`pnpm factory resume\`.`;
+
 export function startBoardRuntime<Request, S extends Subject, Output, Result>(
   env: NodeJS.ProcessEnv,
   options: BoardRuntimeOptions<Request, S, Output, Result>,
@@ -79,26 +90,13 @@ export function startBoardRuntime<Request, S extends Subject, Output, Result>(
   const { role } = options;
   const settings = boardSettings(env, options);
   if (!settings) {
-    log("off: no Board channel configured (run `pnpm factory board-setup`)");
+    log("off: no hub configured (HUB_URL is not set; run `pnpm factory setup`)");
     return null;
   }
+  readMachineKey(settings.machineKeyFile, role);
+  const board = (options.connect ?? connectHub)(settings, role);
   const stopping = new AbortController();
   let worker: BoardWorker | undefined;
-  const access = agentBoardAccess(settings, role, (error) => {
-    if (error instanceof AgentSessionRefused) {
-      log(
-        `halted: config failure: ${error.message}. ${PAIR_AGAIN_INSTRUCTION} No more work is claimed.`,
-      );
-      stopping.abort();
-      void worker?.stop();
-      onHalt(`config failure: ${error.message}. ${PAIR_AGAIN_INSTRUCTION}`);
-      return;
-    }
-    log(
-      `Board session renewal failed (${error instanceof Error ? error.message : "unknown"}); the current token works until it expires, retrying in a minute.`,
-    );
-  });
-  const { board, credential } = access;
   const baseUrl = `http://127.0.0.1:${env.PORT ?? "3000"}`;
   const analysis = options.analysis(
     eveSessions({
@@ -106,7 +104,7 @@ export function startBoardRuntime<Request, S extends Subject, Output, Result>(
       keyFile: env.EVE_KEY_FILE ?? agentSecretFiles(role).operatorKey,
       agent: role,
     }),
-    credential,
+    { role, board },
   );
 
   let becomeReady = () => {};
@@ -114,38 +112,39 @@ export function startBoardRuntime<Request, S extends Subject, Output, Result>(
     becomeReady = resolve;
   });
 
+  const halt = (cause: string, instruction: string) => {
+    const failure = `config failure: ${cause}. ${instruction}`;
+    log(`halted: ${failure} No work is claimed.`);
+    onHalt(failure);
+  };
+
   const run = async () => {
     await eveReady(baseUrl, stopping.signal);
     while (!stopping.signal.aborted) {
       try {
-        await access.ready();
-        const me = await board.me();
+        const me = await board.whoami();
+        if (me.role !== role) {
+          halt(
+            `the machine key in ${settings.machineKeyFile} is the ${me.role} key of machine ${me.machine}, not a key for the ${role} role`,
+            keyInstruction(role),
+          );
+          return;
+        }
         log(
-          `Board identity ${me.actor} through the Board gateway; working channel ${settings.channel} for ${settings.trustedProducer} (paired machine ${credential.session.name()})`,
+          `hub identity: machine ${me.machine}, role ${me.role}; working ${options.type.kind} tasks`,
         );
         break;
       } catch (error) {
-        if (error instanceof AgentSessionRefused) {
-          log(
-            `halted: config failure: ${error.message}. ${PAIR_AGAIN_INSTRUCTION} No work is claimed.`,
+        const refusal = refusalOf(error, "key-refused", "role-refused", "hub-misconfigured");
+        if (refusal) {
+          halt(
+            `the hub refused this machine's ${role} machine key (${refusal.code}: ${refusal.reason})`,
+            keyInstruction(role),
           );
-          onHalt(`config failure: ${error.message}. ${PAIR_AGAIN_INSTRUCTION}`);
           return;
         }
-        if (error instanceof BoardError && error.status === 401) {
-          const refused = `config failure: Board gateway rejected this machine's session token (401 ${error.code}). ${PAIR_AGAIN_INSTRUCTION}`;
-          log(`halted: ${refused} No work is claimed.`);
-          onHalt(refused);
-          return;
-        }
-        const cause =
-          error instanceof BoardError
-            ? `${error.status} ${error.code}`
-            : error instanceof Error && error.message.startsWith("the bridge")
-              ? error.message
-              : "unreachable";
         log(
-          `Board gateway did not answer who the ${role} is (${cause}); no work is claimed yet, retrying in ${IDENTITY_RETRY_MS / 1000}s.`,
+          `the hub did not answer who the ${role} is (${error instanceof Error ? error.message.slice(0, 200) : "unreachable"}); no work is claimed yet, retrying in ${IDENTITY_RETRY_MS / 1000}s.`,
         );
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, IDENTITY_RETRY_MS);
@@ -164,8 +163,6 @@ export function startBoardRuntime<Request, S extends Subject, Output, Result>(
     const model = agentModelConfig(role, env);
     worker = startAgentWorker({
       board,
-      channel: settings.channel,
-      trustedProducer: settings.trustedProducer,
       deadlineMs: settings.deadlineMs,
       type: options.type,
       run: analysis,
@@ -191,13 +188,13 @@ export function startBoardRuntime<Request, S extends Subject, Output, Result>(
       stopping.abort();
       await running;
       await worker?.drain();
-      access.stop();
+      await board.close();
     },
     async stop() {
       stopping.abort();
-      access.stop();
       await running;
       await worker?.stop();
+      await board.close();
     },
   };
 }

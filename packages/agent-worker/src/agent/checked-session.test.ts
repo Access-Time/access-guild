@@ -31,6 +31,7 @@ const attemptInput = (
 ): AttemptInput<ReviewRequest> => ({
   request: reviewRequest(),
   taskId: "812",
+  epoch: 1,
   attemptId: "review-812-e1-a1",
   signal: AbortSignal.timeout(30_000),
   recordSession: () => {},

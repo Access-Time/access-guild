@@ -1,13 +1,24 @@
 import { DEFAULT_MODEL } from "@access-guild/agent-runtime/model-api";
 import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-roles";
 
+export interface WorkspacePackage {
+  dir: string;
+  sources: string;
+}
+
 interface AgentSpec {
   defaultModel: string;
   defaultPort: string;
-  workspacePackages: readonly string[];
+  workspacePackages: readonly WorkspacePackage[];
 }
 
-const WORKSPACE_PACKAGES = ["contracts", "agent-runtime", "agent-worker", "repository"];
+const WORKSPACE_PACKAGES: readonly WorkspacePackage[] = [
+  ...["contracts", "agent-runtime", "agent-worker", "repository"].map((name) => ({
+    dir: `packages/${name}`,
+    sources: "src",
+  })),
+  { dir: "apps/hub", sources: "convex/_generated" },
+];
 
 const SPECS: Record<AgentRole, AgentSpec> = {
   reviewer: {

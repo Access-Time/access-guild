@@ -5,7 +5,7 @@ import {
   WorkspaceUnavailable,
 } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
-import type { AgentCredential } from "@access-guild/agent-worker/board-access";
+import type { AgentAccess } from "@access-guild/agent-worker/board-runtime";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
 import type { ReviewRequest } from "@access-guild/contracts";
 import { type ChangedFile, changedFiles, type RepositorySnapshot } from "../repository-snapshot.ts";
@@ -15,7 +15,11 @@ import {
   retrieveRequirements,
 } from "../requirements/requirement-sources.ts";
 import { attemptWorkspace, requirementStore } from "../snapshot/attempt-workspace.ts";
-import { bridgeRepositorySource } from "../snapshot/bridge-source.ts";
+import {
+  type BridgeCredential,
+  bridgeCredential,
+  bridgeRepositorySource,
+} from "../snapshot/bridge-source.ts";
 import { RepositoryAccessUnconfigured } from "../snapshot/repository-access.ts";
 import {
   RepositoryAccessRefused,
@@ -76,7 +80,8 @@ export function pullRequestWorkspace<Facts>(
   return {
     dir,
     at,
-    open: (env, credential) => at({ root: dir(env), sourceFor: bridgeSourceFor(env, credential) }),
+    open: (env: NodeJS.ProcessEnv, { role }: AgentAccess) =>
+      at({ root: dir(env), sourceFor: bridgeSourceFor(env, bridgeCredential(env, role)) }),
     sweep: async (env, signal) => sweepSummary(await attemptWorkspace(dir(env)).sweep({ signal })),
   };
 }
@@ -88,7 +93,7 @@ function sweepSummary({ attemptFiles, pins, caches, failures }: SweepResult): st
 
 export function bridgeSourceFor(
   env: NodeJS.ProcessEnv,
-  credential: AgentCredential,
+  credential: BridgeCredential,
 ): RepositorySourceFor {
   return ({ request, taskId, signal }) =>
     bridgeRepositorySource({

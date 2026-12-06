@@ -1,21 +1,5 @@
-import type { Board, MessageView } from "@vercel/board";
-import type { AttemptInput, RunAttempt } from "../src/board/attempt.ts";
-
-export function recordingAnalysis<Request, Output>(
-  board: Board,
-  answer: (input: AttemptInput<Request>) => Promise<Output>,
-) {
-  const calls: { input: AttemptInput<Request>; taskAtStart: MessageView }[] = [];
-  const analysis: RunAttempt<Request, Output> = async (input) => {
-    const { message } = await board.thread(input.taskId);
-    calls.push({ input, taskAtStart: message });
-    return answer(input);
-  };
-  return { analysis, calls };
-}
-
 export async function until<T>(
-  read: () => Promise<T>,
+  read: () => Promise<T> | T,
   done: (value: T) => boolean,
   ms = 10_000,
 ): Promise<T> {

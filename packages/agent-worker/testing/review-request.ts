@@ -1,9 +1,4 @@
-import {
-  formatReviewTaskText,
-  REVIEW_REQUEST_SCHEMA,
-  type ReviewRequest,
-} from "@access-guild/contracts";
-import type { Board } from "@vercel/board";
+import { REVIEW_REQUEST_SCHEMA, type ReviewRequest } from "@access-guild/contracts";
 
 let sequence = 0;
 
@@ -36,25 +31,4 @@ export function reviewRequest(
     },
     requirements: [],
   };
-}
-
-export async function admitPullRequestTask(
-  producer: Board,
-  kind: string,
-  request: ReviewRequest = reviewRequest({ kind }),
-  channel = "review",
-): Promise<{ id: string; request: ReviewRequest }> {
-  const { task } = await producer.tasks.create(channel, {
-    text: formatReviewTaskText(request),
-    labels: {
-      kind,
-      repository: request.repository.fullName,
-      pr: String(request.pullRequest.number),
-      head: request.pullRequest.head.sha,
-      trigger: request.trigger.kind,
-    },
-    id: request.requestId,
-    noSync: true,
-  });
-  return { id: task.id, request };
 }

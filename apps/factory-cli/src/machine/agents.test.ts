@@ -18,7 +18,9 @@ describe.each(AGENTS.map((agent) => [agent.role, agent] as const))(
     const rules = dockerignoreRules(agent.dockerfile);
     const sourceDirs = [
       `agents/${agent.role}/src`,
-      ...agent.workspacePackages.map((name) => `packages/${name}/src`),
+      ...agent.workspacePackages
+        .filter(({ sources }) => sources === "src")
+        .map(({ dir, sources }) => `${dir}/${sources}`),
     ];
 
     it("excludes everything first, so state, env and other files never enter it", () => {
@@ -34,9 +36,9 @@ describe.each(AGENTS.map((agent) => [agent.role, agent] as const))(
           `!agents/${agent.role}/package.json`,
           `!agents/${agent.role}/agent/**`,
           `!agents/${agent.role}/src/**`,
-          ...agent.workspacePackages.flatMap((name) => [
-            `!packages/${name}/package.json`,
-            `!packages/${name}/src/**`,
+          ...agent.workspacePackages.flatMap(({ dir, sources }) => [
+            `!${dir}/package.json`,
+            `!${dir}/${sources}/**`,
           ]),
         ].sort(),
       );

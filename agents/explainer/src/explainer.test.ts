@@ -95,6 +95,7 @@ async function explain(
   const input: AttemptInput<ReviewRequest> = {
     request: options.request ?? requestFor(repo),
     taskId: "812",
+    epoch: 1,
     attemptId: "explain-812-e1-a1",
     signal: AbortSignal.timeout(30_000),
     recordSession: (sessionId) => recorded.push(sessionId),

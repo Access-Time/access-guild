@@ -202,6 +202,7 @@ async function analyze(
   const input: AttemptInput<ReviewRequest> = {
     request: options.request ?? requestFor(fixture),
     taskId: "812",
+    epoch: 1,
     attemptId: options.attemptId ?? "review-812-e1-a1",
     signal: AbortSignal.timeout(30_000),
     recordSession: (sessionId) => recorded.push(sessionId),
@@ -685,8 +686,8 @@ const binding = {
   pullRequest: { number: 12, headSha: HEAD, baseSha: "b".repeat(40) },
 };
 
-describe("the review task type's summary", () => {
-  it("states the verdict, coverage, findings, limitations and sessions of the report", () => {
+describe("the review task type's completion summary", () => {
+  it("gives the hub the verdict, the confidence score and the count of findings of each severity", () => {
     const report = reviewTaskType.bind(
       {
         ...failingReview,
@@ -698,43 +699,45 @@ describe("the review task type's summary", () => {
             title: "Refund log is noisy",
             detail: "Every refund logs twice.",
           },
+          {
+            axis: "standards",
+            severity: "note",
+            title: "Refund name is vague",
+            detail: "refund2 says nothing.",
+          },
         ],
       },
       binding,
     );
 
-    expect(reviewTaskType.summary(report)).toBe(
-      [
-        `Review report for acme/web#12 at ${HEAD} (review-812-e1-a1).`,
-        "",
-        "Verdict: FAIL. Confidence 4/5: The defect is visible in the diff.",
-        "Coverage: standards performed, spec unavailable. Findings: 2 (1 blocking).",
-        "",
-        "Adds a refund path without validating the amount.",
-        "",
-        "Limitations:",
-        "- Static inspection only.",
-        "",
-        "Eve sessions: ses_review_1",
-        "",
-        "The full structured report is attached as review-report.json.",
-      ].join("\n"),
-    );
+    expect(reviewTaskType.completion(report)).toEqual({
+      kind: "review",
+      verdict: "FAIL",
+      confidence: 4,
+      findings: [
+        { severity: "blocking", count: 1 },
+        { severity: "note", count: 2 },
+      ],
+    });
   });
 
-  it("cuts a summary longer than 9,000 characters and points to the attached report", () => {
+  it("gives no finding counts for a PASS without findings", () => {
     const report = reviewTaskType.bind(
       {
         ...failingReview,
-        limitations: Array.from({ length: 12 }, () => "x".repeat(1000)),
+        verdict: "PASS",
+        findings: [],
+        confidence: { score: 5, rationale: "Clean." },
       },
       binding,
     );
 
-    const summary = reviewTaskType.summary(report);
-    expect(summary).toHaveLength(8_900 + "\n…(see the attached report)".length);
-    expect(summary.endsWith("\n…(see the attached report)")).toBe(true);
-    expect(summary.startsWith(`Review report for acme/web#12 at ${HEAD}`)).toBe(true);
+    expect(reviewTaskType.completion(report)).toEqual({
+      kind: "review",
+      verdict: "PASS",
+      confidence: 5,
+      findings: [],
+    });
   });
 });
 

@@ -8,17 +8,22 @@ import type { ReadEntry } from "@access-guild/agent-runtime/read-log";
 import { writableDirProblem } from "@access-guild/agent-runtime/writable-dir";
 import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import type { z } from "zod";
-import { type BoardRuntimeOptions, startBoardRuntime } from "./agent/board-runtime.ts";
+import {
+  type AgentAccess,
+  type BoardRuntimeOptions,
+  type ConnectBoard,
+  startBoardRuntime,
+} from "./agent/board-runtime.ts";
 import { AnalysisError, checkedSession } from "./agent/checked-session.ts";
 import { startWorkspaceSweeps } from "./agent/workspace-sweep.ts";
 import type { AttemptInput, RunAttempt } from "./board/attempt.ts";
-import type { AgentCredential } from "./board/board-access.ts";
-import type { Binding, StoredResultRef, Subject, TaskType } from "./board/task-type.ts";
+import type { CompletionSummary } from "./board/board-client.ts";
+import type { Binding, Subject, TaskType } from "./board/task-type.ts";
 
 export interface AgentTask<Request, S extends Subject>
   extends Pick<
     TaskType<Request, S, unknown, unknown>,
-    "kind" | "names" | "parseRequest" | "subject" | "describe" | "snapshot"
+    "kind" | "names" | "parseRequest" | "subject" | "describe"
   > {
   deadline: { setting: string; minutes: number };
 }
@@ -30,7 +35,7 @@ export interface OpenWorkspace<Request, Facts> {
 
 export interface AgentWorkspace<Request, Facts> {
   dir(env: NodeJS.ProcessEnv): string | null;
-  open(env: NodeJS.ProcessEnv, credential: AgentCredential): OpenWorkspace<Request, Facts>;
+  open(env: NodeJS.ProcessEnv, access: AgentAccess): OpenWorkspace<Request, Facts>;
   sweep?(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string>;
 }
 
@@ -56,10 +61,8 @@ export interface ResultContext<Request, Facts> extends AttemptContext<Request, F
 
 export interface AgentContract<S extends Subject, Fields, Result extends { binding: Binding<S> }> {
   bind(fields: Fields, binding: Binding<S>): Result;
-  parse(value: unknown): Result;
-  summary(result: Result): string;
   outcome?(result: Result): string;
-  completion(result: Result, stored: StoredResultRef): string;
+  completion(result: Result): CompletionSummary;
 }
 
 export interface AgentWorkerParts<
@@ -152,11 +155,7 @@ export function agentTaskType<
     parseRequest: task.parseRequest,
     subject: task.subject,
     describe: task.describe,
-    snapshot: task.snapshot,
     bind: contract.bind,
-    parseResult: contract.parse,
-    bindingOf: (result) => result.binding,
-    summary: contract.summary,
     outcome: contract.outcome ?? (() => task.names.worked),
     completion: contract.completion,
   };
@@ -238,8 +237,8 @@ export function agentRuntime<
     role: worker.role,
     deadline: { setting, defaultMinutes: minutes },
     type: agentTaskType(worker),
-    analysis: (sessions, credential) =>
-      agentAttempt(worker, { sessions, workspace: worker.workspace.open(env, credential) }),
+    analysis: (sessions, access) =>
+      agentAttempt(worker, { sessions, workspace: worker.workspace.open(env, access) }),
   };
 }
 
@@ -253,18 +252,20 @@ export function startAgentWorkerLifecycle<
 >(
   worker: AgentWorker<Request, S, Facts, Output, Fields, Result>,
   env: NodeJS.ProcessEnv = process.env,
-  options: Omit<AgentLifecycleOptions, "checks" | "start"> = {},
+  options: Omit<AgentLifecycleOptions, "checks" | "start"> & { connect?: ConnectBoard } = {},
 ): AgentLifecycle {
+  const { connect, ...lifecycleOptions } = options;
   const { workspace } = worker;
   const dir = workspace.dir(env);
   const sweep = workspace.sweep?.bind(workspace);
   const sweeps = sweep
     ? startWorkspaceSweeps((signal) => sweep(env, signal), options.log ? { log: options.log } : {})
     : null;
+  const runtime = agentRuntime(worker, env);
   const lifecycle = startAgentLifecycle({
-    ...options,
+    ...lifecycleOptions,
     checks: dir === null ? [] : [() => writableDirProblem(dir)],
-    start: (onHalt) => startBoardRuntime(env, agentRuntime(worker, env), onHalt),
+    start: (onHalt) => startBoardRuntime(env, connect ? { ...runtime, connect } : runtime, onHalt),
   });
   return {
     ...lifecycle,
