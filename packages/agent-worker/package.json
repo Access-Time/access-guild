@@ -17,6 +17,7 @@
     "./testing/review-request": "./testing/review-request.ts",
     "./testing/worker-harness": "./testing/worker-harness.ts",
     "./board-client": "./src/board/board-client.ts",
+    "./convex-board-client": "./src/board/convex-board-client.ts",
     "./testing/board-fake": "./testing/board-fake.ts",
     "./testing/explain-task": "./testing/explain-task.ts",
     "./testing/fake-worker": "./testing/fake-worker.ts"

@@ -177,6 +177,39 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/rehearsal:
+    devDependencies:
+      '@access-guild/agent-runtime':
+        specifier: workspace:*
+        version: link:../agent-runtime
+      '@access-guild/agent-worker':
+        specifier: workspace:*
+        version: link:../agent-worker
+      '@access-guild/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@access-guild/explainer':
+        specifier: workspace:*
+        version: link:../../agents/explainer
+      '@access-guild/hub':
+        specifier: workspace:*
+        version: link:../../apps/hub
+      '@access-guild/repository':
+        specifier: workspace:*
+        version: link:../repository
+      '@access-guild/reviewer':
+        specifier: workspace:*
+        version: link:../../agents/reviewer
+      convex:
+        specifier: 1.51.1
+        version: 1.51.1
+      convex-test:
+        specifier: 0.0.76
+        version: 0.0.76(convex@1.51.1)
+      vite:
+        specifier: 8.3.8
+        version: 8.3.8(@types/node@24.19.2)(esbuild@0.28.2)
+
   packages/repository:
     dependencies:
       '@access-guild/agent-runtime':

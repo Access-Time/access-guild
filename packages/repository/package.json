@@ -19,7 +19,8 @@
     "./pull-request-task": "./src/pull-request/pull-request-task.ts",
     "./pull-request-workspace": "./src/pull-request/pull-request-workspace.ts",
     "./pull-request-brief": "./src/pull-request/pull-request-brief.ts",
-    "./testing/fixture-repository": "./testing/fixture-repository.ts"
+    "./testing/fixture-repository": "./testing/fixture-repository.ts",
+    "./testing/git-http-server": "./testing/git-http-server.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
