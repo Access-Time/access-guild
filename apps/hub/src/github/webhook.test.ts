@@ -1,7 +1,9 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../../convex/_generated/api.js";
 import type { Doc, Id } from "../../convex/_generated/dataModel.js";
 import type { TaskKind } from "../../convex/schema.ts";
+import { claimAs, MINUTE } from "../../testing/board.ts";
 import { deliver, deliveryInit, pullRequestEvent, sign } from "../../testing/deliveries.ts";
 import {
   APP_SLUG,
@@ -14,7 +16,7 @@ import {
   disconnectGitHubDouble,
   WEBHOOK_SECRET,
 } from "../../testing/github-environment.ts";
-import { type HubTest, hubTest } from "../../testing/hub.ts";
+import { type HubTest, hubTest, machineKeyFor, refusalOf } from "../../testing/hub.ts";
 import { gitHubConfig } from "./github-config.ts";
 import { createWebhookHandler } from "./webhook.ts";
 
@@ -328,23 +330,12 @@ describe("following the latest PR snapshot", () => {
 
   it("cancels a claimed task of an older head and ends the holder's claim", async () => {
     await deliver(t, pullRequestEvent(OPENED));
-    const held = await taskFor("review", HEAD);
-    const agent = await t.run((ctx) =>
-      ctx.db.insert("agents", {
-        machine: "laptop",
-        role: "reviewer",
-        keyHash: "hash",
-        status: "active",
-        createdAt: 0,
-      }),
-    );
-    await t.run((ctx) =>
-      ctx.db.patch(held?._id as Id<"tasks">, {
-        state: "claimed",
-        epoch: 1,
-        claim: { agent, until: Date.now() + 300_000, epoch: 1 },
-      }),
-    );
+    const { agent, key } = await machineKeyFor(t, "laptop", "reviewer");
+    const held = await claimAs(t, {
+      taskId: (await taskFor("review", HEAD))?._id as Id<"tasks">,
+      machineKey: key,
+      agent,
+    });
     pushHead(NEXT);
 
     await deliver(t, pullRequestEvent(OPENED, { action: "synchronize" }));
@@ -355,8 +346,18 @@ describe("following the latest PR snapshot", () => {
     expect((await eventsOf(obsolete?._id)).at(-1)).toMatchObject({
       type: "canceled",
       agent,
-      epoch: 1,
+      epoch: held.epoch,
     });
+    expect(
+      await refusalOf(
+        t.mutation(api.board.renew, {
+          machineKey: key,
+          taskId: held.taskId,
+          epoch: held.epoch,
+          leaseMs: 5 * MINUTE,
+        }),
+      ),
+    ).toEqual({ code: "claim-lost", reason: "the task was canceled" });
   });
 
   it.each(["review", "explain"] as const)(
