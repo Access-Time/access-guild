@@ -20,6 +20,7 @@ import type * as crons from "../crons.js";
 import type * as github from "../github.js";
 import type * as http from "../http.js";
 import type * as publisher from "../publisher.js";
+import type * as repositories from "../repositories.js";
 
 /**
  * A utility for referencing Convex functions in your app's API.
@@ -37,6 +38,7 @@ declare const fullApi: ApiFromModules<{
   github: typeof github;
   http: typeof http;
   publisher: typeof publisher;
+  repositories: typeof repositories;
 }>;
 export declare const api: FilterApi<
   typeof fullApi,

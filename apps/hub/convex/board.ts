@@ -216,6 +216,20 @@ export const recordCompletion = internalMutation({
   },
 });
 
+export const heldRepository = internalQuery({
+  args: heldTask,
+  returns: v.object({
+    machine: v.string(),
+    role: agentRole,
+    repository: reviewRequest.fields.repository,
+  }),
+  handler: async (ctx, { machineKey, ...input }) => {
+    const agent = await checkAgentAccess(ctx.db, machineKey);
+    const task = await holdTask({ db: ctx.db, now: Date.now() }, agent, input);
+    return { machine: agent.machine, role: agent.role, repository: task.request.repository };
+  },
+});
+
 export const expireLease = internalMutation({
   args: { taskId: v.id("tasks"), epoch: v.number() },
   returns: v.null(),

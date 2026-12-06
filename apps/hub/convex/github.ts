@@ -2,8 +2,7 @@
 
 import { v } from "convex/values";
 import { type Admission, admitPullRequest as admit } from "../src/github/admission.ts";
-import { appJwtSigner } from "../src/github/app-jwt.ts";
-import { GitHubApp } from "../src/github/github-app.ts";
+import { gitHubApp } from "../src/github/github-client.ts";
 import { type GitHubConfig, gitHubConfig, HubConfigError } from "../src/github/github-config.ts";
 import { dismissObsoleteApprovals as dismiss } from "../src/github/obsolete-approvals.ts";
 import { internal } from "./_generated/api.js";
@@ -21,15 +20,6 @@ const admission = v.object({
   ),
   details: v.record(v.string(), v.any()),
 });
-
-function gitHubApp(config: GitHubConfig, signal: AbortSignal): GitHubApp {
-  return new GitHubApp({
-    apiUrl: config.apiUrl,
-    appJwt: appJwtSigner(config.appId, config.privateKey),
-    signal,
-    fetch: (input, init) => fetch(input, init),
-  });
-}
 
 export const admitPullRequest = internalAction({
   args: {

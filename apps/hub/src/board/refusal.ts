@@ -5,7 +5,10 @@ export type RefusalCode =
   | "role-refused"
   | "claim-lost"
   | "budget-spent"
-  | "report-refused";
+  | "report-refused"
+  | "repository-refused"
+  | "hub-misconfigured"
+  | "github-unavailable";
 
 export type Refusal = { code: RefusalCode; reason: string };
 

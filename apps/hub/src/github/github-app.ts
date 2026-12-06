@@ -124,6 +124,34 @@ export class GitHubApp {
     return token;
   }
 
+  async repositoryInstallationGrant(
+    repositoryFullName: string,
+  ): Promise<{ id: number; permissions: Record<string, string> }> {
+    const { id, permissions } = await this.#request(
+      z.object({
+        id: z.number().int().positive(),
+        permissions: z.record(z.string(), z.string()).optional(),
+      }),
+      `/repos/${repositoryFullName}/installation`,
+      this.#options.appJwt(),
+    );
+    return { id, permissions: permissions ?? {} };
+  }
+
+  async readToken(
+    installationId: number,
+    repositoryId: number,
+    permissions: Record<string, "read">,
+  ): Promise<{ token: string; expiresAt: string }> {
+    const { token, expires_at } = await this.#request(
+      z.object({ token: z.string().min(1), expires_at: z.string() }),
+      `/app/installations/${installationId}/access_tokens`,
+      this.#options.appJwt(),
+      { method: "POST", body: { repository_ids: [repositoryId], permissions } },
+    );
+    return { token, expiresAt: expires_at };
+  }
+
   async pullRequest(
     token: string,
     repositoryFullName: string,
