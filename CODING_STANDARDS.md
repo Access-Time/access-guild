@@ -52,6 +52,7 @@ Rules a reviewer checks and tools cannot. Biome, TypeScript and CI enforce forma
 - Test behavior at public seams: hub functions (in `convex-test`), the `BoardClient` interface (on its in-memory fake), HTTP routes, operator commands, provider transport. Do not test private helpers or snapshot prompts.
 - A bug fix adds a test that fails without the fix.
 - Expected values come from the rule, never from the same algorithm as the code.
-- Fakes replace a service only at its transport boundary. Acceptance always uses the real services.
+- Fakes replace a service only at its transport boundary.
+- The hosted acceptance (a real review and walkthrough on a hub dev deployment) uses the real services. The local acceptance (`pnpm local-acceptance`) and a rehearsal use local doubles. They prove the parts agree, not hosted behavior.
 - Critical paths need explicit tests: webhook signatures, task claims and recovery, publication retries.
 - Missing coverage for changed behavior is a required review fix.

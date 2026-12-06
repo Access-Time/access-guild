@@ -8,6 +8,7 @@
   },
   "exports": {
     "./api": "./convex/_generated/api.js",
+    "./repository-policy": "./src/github/repository-policy.ts",
     "./testing/hub": "./testing/hub.ts",
     "./testing/github-double": "./testing/github-double.ts",
     "./testing/github-environment": "./testing/github-environment.ts",

@@ -3,6 +3,10 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import {
+  parseAllowedRepositories,
+  RepositoryPolicyError,
+} from "@access-guild/hub/repository-policy";
 
 export const DEFAULT_DEPLOY_KEY_FILE = join(homedir(), ".access-guild", "convex-deploy-key");
 
@@ -26,7 +30,6 @@ export interface HubEnvironmentOptions {
   deployKeyFile: string;
 }
 
-const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REDACTED = "[redacted]";
 
 export async function deployHub(
@@ -76,16 +79,7 @@ function hubVariables(options: HubEnvironmentOptions): HubVariable[] {
   if (!/^[1-9]\d*$/.test(options.appId)) {
     throw new Error(`--app-id must be the GitHub App's numeric id (got "${options.appId}").`);
   }
-  const repositories = options.allowedRepositories.split(",").map((entry) => entry.trim());
-  if (options.allowedRepositories.trim() === "") {
-    throw new Error("--allowed-repositories needs at least one owner/name.");
-  }
-  const malformed = repositories.find((entry) => !REPOSITORY.test(entry));
-  if (malformed !== undefined) {
-    throw new Error(
-      `--allowed-repositories takes owner/name entries, comma-separated (got "${malformed}").`,
-    );
-  }
+  const repositories = allowedRepositoriesOf(options.allowedRepositories);
   if (options.githubApiUrl !== undefined && !options.githubApiUrl.startsWith("https://")) {
     throw new Error("--github-api-url must be an https:// URL.");
   }
@@ -112,6 +106,17 @@ function hubVariables(options: HubEnvironmentOptions): HubVariable[] {
       ? []
       : [{ name: "GITHUB_API_URL", value: options.githubApiUrl, secret: false }]),
   ];
+}
+
+function allowedRepositoriesOf(value: string): string[] {
+  try {
+    return parseAllowedRepositories(value);
+  } catch (error) {
+    if (!(error instanceof RepositoryPolicyError)) throw error;
+    throw new Error(
+      `--allowed-repositories takes owner/name or owner/* entries, comma-separated (got "${value}").`,
+    );
+  }
 }
 
 function readSecretFile(file: string, label: string): string {

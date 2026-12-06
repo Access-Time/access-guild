@@ -145,6 +145,22 @@ describe("pnpm factory hub-env", () => {
     }
   });
 
+  it("accepts owner/* entries the hub accepts", async () => {
+    const run = deps();
+
+    expect(
+      await setHubEnvironment(
+        options({ allowedRepositories: "access-time/*, partner/one-repo" }),
+        run.deps,
+      ),
+    ).toBe(true);
+
+    expect(run.children().at(-1)).toMatchObject({
+      args: ["env", "set", "GITHUB_ALLOWED_REPOSITORIES"],
+      stdin: "access-time/*,partner/one-repo",
+    });
+  });
+
   it("sets GITHUB_API_URL only when it is given", async () => {
     const run = deps();
 
