@@ -16,7 +16,8 @@
   },
   "dependencies": {
     "@access-guild/contracts": "workspace:*",
-    "convex": "1.51.1"
+    "convex": "1.51.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "convex-test": "0.0.76",

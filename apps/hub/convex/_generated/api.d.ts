@@ -13,9 +13,12 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type * as admission from "../admission.js";
 import type * as agents from "../agents.js";
 import type * as board from "../board.js";
 import type * as crons from "../crons.js";
+import type * as github from "../github.js";
+import type * as http from "../http.js";
 import type * as publisher from "../publisher.js";
 
 /**
@@ -27,9 +30,12 @@ import type * as publisher from "../publisher.js";
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  admission: typeof admission;
   agents: typeof agents;
   board: typeof board;
   crons: typeof crons;
+  github: typeof github;
+  http: typeof http;
   publisher: typeof publisher;
 }>;
 export declare const api: FilterApi<
