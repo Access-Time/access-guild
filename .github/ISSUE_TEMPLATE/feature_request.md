@@ -16,7 +16,7 @@ assignees: ""
 
 ## Parts affected
 
-<!-- Agents, bridge, Board, event sources, operator CLI. Say if it changes what one part hands another (contracts, task labels, actors, publication records) or where a credential lives. -->
+<!-- Agents, hub, Board, event sources, operator CLI. Say if it changes what one part hands another (contracts, Board functions, task events, publication status) or where a credential lives. -->
 
 ## Current workaround and alternatives
 

@@ -1,6 +1,6 @@
 # Contributing to Access Guild
 
-Contributions can include bug fixes, tests, documentation, new agents and improvements to the bridge, the runtime or the operator CLI.
+Contributions can include bug fixes, tests, documentation, new agents and improvements to the hub, the runtime or the operator CLI.
 
 Read the [README](README.md) for what the factory does and how its parts fit together. Follow the [coding standards](CODING_STANDARDS.md) and use the terms in the [glossary](GLOSSARY.md). The code is the source of truth.
 
@@ -30,19 +30,19 @@ For a straightforward correction covered by the exception above, start with the 
 
 For a bug report, include:
 
-- The part that fails: an agent (such as the reviewer), the bridge, Board publication or the operator CLI.
+- The part that fails: an agent (such as the reviewer), the hub (admission, Board or publication) or the operator CLI.
 - The commit you run, your Node.js and Docker versions and your operating system.
 - Numbered steps that reproduce the problem.
 - The expected behavior and the actual behavior.
 - The relevant error output, such as `pnpm factory status` or `docker compose logs reviewer`.
 
-Remove credentials, agent keys, session tokens, pairing codes, `.env` values and `.state/` contents from all examples and logs. Remove private repository content and personal data too.
+Remove credentials, machine keys, the Convex deploy key, `.env` values and `.state/` contents from all examples and logs. Remove private repository content and personal data too.
 
 For a feature request, describe the task you cannot complete, your current workaround and the behavior you want.
 
 ## Set up development
 
-Use Node.js 24 (not 24.5) and the exact pnpm version in `package.json` under `packageManager`. Use Docker with Compose v2 for runtime changes.
+Use Node.js 24 and the exact pnpm version in `package.json` under `packageManager`. Use Docker with Compose v2 for runtime changes.
 
 1. Fork the repository on GitHub.
 2. Clone your fork and open its root folder in a terminal.
@@ -59,13 +59,13 @@ Use Node.js 24 (not 24.5) and the exact pnpm version in `package.json` under `pa
    git switch -c fix/short-description
    ```
 
-Unit tests and `pnpm validate` need no credentials. To run the factory itself, follow the [setup guide](docs/setup.md). It needs a model API, a deployed bridge and a machine paired with it.
+Unit tests, `pnpm validate` and `pnpm local-acceptance` need no credentials. To run the factory itself, follow the [setup guide](docs/setup.md). It needs a model API, a deployed hub and a machine key for each role the machine runs.
 
 ## Make a change
 
 - Follow the issue approval rule above. Keep the change within the approved scope.
 - Keep each pull request focused on one problem. Avoid unrelated cleanup and dependency updates.
-- Put each change where the [repository layout](README.md#repository-layout) says that part lives. Put code in `packages/` only when an agent, the bridge or the CLI really shares it.
+- Put each change where the [repository layout](README.md#repository-layout) says that part lives. Put code in `packages/` only when an agent, the hub or the CLI really shares it.
 - Do not add placeholder services or packages for future roles or integrations.
 - Follow the [code structure](CODING_STANDARDS.md#code-structure): file names, tests beside their module and thin platform entry points.
 - Update the documentation when behavior changes. Record a significant design decision as an ADR in `docs/adr/`.
@@ -78,18 +78,19 @@ Never commit secrets. The [coding standards](CODING_STANDARDS.md#credentials) sa
 
 An agent is one Eve agent in its own container. The operator CLI handles every agent the same way. To add one:
 
-1. Add its role to `AGENT_ROLES` in `packages/contracts/src/agent-pairing.ts`.
-2. Add its definition to `apps/factory-cli/src/machine/agents.ts`: the default model and port, and the workspace packages it uses.
-3. Put its package in `agents/<role>/`, with a `Dockerfile` that takes the `AGENT_MODEL`, `AGENT_UID` and `AGENT_GID` build arguments and sets the `io.access-guild.model` label. Give it a `Dockerfile.dockerignore` that excludes everything, then lets in only its manifests, its sources and the workspace packages from step 2, without tests. A unit test checks that.
-4. Make its Eve agent answer a hello-world request with exactly `Hello world`. `verify` uses that turn.
-5. Write its agent worker definition in `src/<role>.ts` with `defineAgentWorker` (`@access-guild/agent-worker`). Give it the role, the task (kind, reply words and deadline setting), the brief, the output schema (zod), the result and the contract. Add a workspace only when the task needs one, such as `pullRequestWorkspace` (`@access-guild/repository/pull-request-workspace`) for a PR snapshot.
-6. Put the agent's own checks in their own module. A check returns only problems that the model can fix. The pipeline sends them back to the same session as a correction.
-7. Start the agent from `agent/instrumentation/board-worker.ts` with `defineInstrumentation(agentWorkerInstrumentation(<definition>))`. The pipeline gives it the lifecycle: pause, resume, the startup gate and a check that its workspace is writable.
-8. Add tests: its checks, its attempt through a scripted Eve, one integration test on a local Board and a golden test of its Board records.
-9. Add its service to `compose.yaml`. Merge the `x-agent`, `x-agent-build-args` and `x-agent-environment` templates. Give it its own `<role>_eve_key` secret, port and volumes, and mount `<state dir>/<role>/control` read-only at `/run/control`.
-10. Add a build of its image to the `runtime-image` job in `.github/workflows/ci.yml`, with the root uid and gid refusal check.
+1. Add its role to `AGENT_ROLES` in `packages/contracts/src/agent-roles.ts`.
+2. Give it a task kind in the hub. Add the kind to `PULL_REQUEST_TASK_KINDS` (`packages/contracts/src/pull-request-task.ts`) and to `taskKind` in `apps/hub/convex/schema.ts`. Map the role to the kind in `apps/hub/src/agents/agent-access.ts`. Then add its admission (`apps/hub/src/github/`) and its publication kind (`apps/hub/src/publisher/publication.ts`), each on its own, so it never waits for or blocks another kind. Run `pnpm --filter @access-guild/hub codegen` when you add a `convex/` export.
+3. Add its definition to `apps/factory-cli/src/machine/agents.ts`: the default model and port, and the workspace packages it uses. Every agent needs `apps/hub` (`package.json` and `convex/_generated/`) for the hub's typed function references.
+4. Put its package in `agents/<role>/`, with a `Dockerfile` that takes the `AGENT_MODEL`, `AGENT_UID` and `AGENT_GID` build arguments and sets the `io.access-guild.model` label. Give it a `Dockerfile.dockerignore` that excludes everything, then lets in only its manifests, its sources and the workspace packages from step 3, without tests. A unit test checks that.
+5. Make its Eve agent answer a hello-world request with exactly `Hello world`. `verify` uses that turn.
+6. Write its agent worker definition in `src/<role>.ts` with `defineAgentWorker` (`@access-guild/agent-worker`). Give it the role, the task (kind, log words, deadline setting and completion summary), the brief, the output schema (zod), the result and the contract. Add a workspace only when the task needs one, such as `pullRequestWorkspace` (`@access-guild/repository/pull-request-workspace`) for a PR snapshot.
+7. Put the agent's own checks in their own module. A check returns only problems that the model can fix. The pipeline sends them back to the same session as a correction.
+8. Start the agent from `agent/instrumentation/board-worker.ts` with `defineInstrumentation(agentWorkerInstrumentation(<definition>))`. The pipeline gives it Board access through the hub, the lifecycle (pause, resume, the startup gate and a check that its workspace is writable) and its start-up `whoami` check.
+9. Add tests: its checks, its attempt through a scripted Eve, and one integration test on the in-memory `BoardClient` fake (`@access-guild/agent-worker/testing/board-fake`). Add hub tests for its admission and publication in `convex-test`, and add the agent to the composed rehearsal in `packages/rehearsal`.
+10. Add its service to `compose.yaml`. Merge the `x-agent`, `x-agent-build-args` and `x-agent-environment` templates. Give it its own `<role>_machine_key` secret (from `<state dir>/<role>/machine-key`), its own `<role>_eve_key` secret, port and volumes, and mount `<state dir>/<role>/control` read-only at `/run/control`.
+11. Add a build of its image to the `runtime-image` job in `.github/workflows/ci.yml`, with the root uid and gid refusal check.
 
-`bootstrap` then makes its operator key and control folder, `up` starts it, `pause` and `resume` control it, `verify` checks it, and CI checks its hardening, with no other CLI changes. Two parts are still reviewer-specific: the Board settings (`board-setup`, `BOARD_CHANNEL`) and some setup wording. An agent that needs its own Board channel needs CLI changes there. Every paired machine runs every agent role. This machine's model API key and agent key are shared by all agents.
+`bootstrap` then makes its operator key, its empty machine key file and its control folder. `machine-key <role>` stores its machine key, `up` starts it when it has one, `pause` and `resume` control it, `verify` checks it, and CI checks its hardening, with no other CLI changes. A hub operator makes a machine key for the new role on each machine that runs it. This machine's model API key is shared by all agents.
 
 ## Coding agents
 
@@ -116,25 +117,30 @@ This marker is a reminder and a signal of pending review. Its presence or absenc
 
 Run the commands from the repository root.
 
-| Command                        | Purpose                                                                                                                                                                                   |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm validate`                | Run every check: format and lint (Biome), types, Vitest and builds. CI runs it on every pull request to `master`, checks `compose.yaml` and its hardening, and builds the reviewer image. |
-| `pnpm format`                  | Fix formatting.                                                                                                                                                                           |
-| `pnpm typecheck`               | Check types in all packages.                                                                                                                                                              |
-| `pnpm test`                    | Run the Vitest tests in all packages.                                                                                                                                                     |
-| `pnpm --filter <package> test` | Run one package's tests, for a shorter feedback cycle.                                                                                                                                    |
+| Command                        | Purpose                                                                                                                                                                                                                                                   |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm validate`                | Run every check: format and lint (Biome), types, Vitest and builds. CI runs it on every pull request to `master`, checks that the hub's generated code is current, checks `compose.yaml` and its hardening, and builds the reviewer and explainer images. |
+| `pnpm format`                  | Fix formatting.                                                                                                                                                                                                                                           |
+| `pnpm typecheck`               | Check types in all packages.                                                                                                                                                                                                                              |
+| `pnpm test`                    | Run the Vitest tests in all packages.                                                                                                                                                                                                                     |
+| `pnpm --filter <package> test` | Run one package's tests, for a shorter feedback cycle.                                                                                                                                                                                                    |
 
 Add direct tests for new or changed logic. Add a regression test for a bug fix. Cover the observable behavior, the relevant boundary cases and the errors.
 
-Some changes also need a real acceptance run. Unit tests and container health alone do not prove them:
+The Vitest tests cover three seams. The hub's functions run in `convex-test`, an in-memory Convex runtime, with a GitHub double. The agent worker pipeline and both agents run on an in-memory `BoardClient` fake. The composed rehearsal (`packages/rehearsal`) runs the real hub functions behind the `BoardClient` interface with the real reviewer and explainer, scripted Eve sessions and a GitHub double. A rehearsal proves the parts agree. It does not prove hosted behavior.
 
-| Change                                             | Run                                                                                                |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Agent runtime or lifecycle                         | `pnpm factory up && pnpm factory verify`, then `pause`, `up` and `resume`                          |
-| Agent pairing, the agent registry or sessions      | The manual pairing proof in [setup Step 6](docs/setup.md#step-6-prove-pairing)                     |
-| Bridge, publication or what one part hands another | A real review on the deployed bridge, as in [setup Step 7](docs/setup.md#step-7-first-real-review) |
+Some changes also need an acceptance run. Unit tests and container health alone do not prove them:
 
-The hosted checks need a maintainer's bridge, so say in the pull request which ones you could not run. Automated integration and end-to-end tests are planned (issue #29). Documentation-only changes need a check of links, commands and accuracy. They do not need the test suites.
+| Change                                                                    | Run                                                                                                                                    |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent runtime or lifecycle                                                | `pnpm factory up && pnpm factory verify`, then `pause`, `up` and `resume`                                                              |
+| The hub, Board, machine keys, publication, or what one part hands another | `pnpm local-acceptance`                                                                                                                |
+| The same, before a release or when hosted behavior matters                | A real review and walkthrough on your own hub dev deployment, as in [Use your own hub](docs/setup.md#use-your-own-hub-for-development) |
+| An agent's image or its `Dockerfile.dockerignore`                         | Build both agent images, as CI does                                                                                                    |
+
+`pnpm local-acceptance` needs Docker, but no Convex account, no hosted deployment and no model API cost. It starts a local Convex backend from the pinned `convex` package and pushes the hub's functions to it. It points the hub at local doubles: a GitHub double, a git server over HTTPS with a throwaway CA, and a model API double with fixed answers. It runs the real reviewer and explainer containers in their own Compose project, each with a machine key made by the hub's internal function. It sends a signed webhook, then checks that both tasks are claimed, completed and published (one review with its publication marker and one walkthrough comment), and that the task events show each path. Then it revokes the reviewer's machine key and checks that the reviewer halts as `blocked` with the reason, while the explainer keeps working.
+
+Say in the pull request which acceptance runs you did and which you could not do. A hosted run needs your own Convex dev deployment and test GitHub App. Documentation-only changes need a check of links, commands and accuracy. They do not need the test suites.
 
 ## Submit a pull request
 
@@ -147,4 +153,4 @@ The hosted checks need a maintainer's bridge, so say in the pull request which o
 
 Small pull requests are easier to review. Use a draft pull request when you want feedback before the work is complete.
 
-Deployments of the bridge, GitHub App changes and writes to the hosted Board are maintainer tasks.
+Deployments of the hub, changes to its environment variables or machine keys, GitHub App changes and writes to the hosted Board are maintainer tasks.

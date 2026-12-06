@@ -1,6 +1,6 @@
 # Reviewer
 
-The reviewer reviews pull requests. When someone opens a PR in an enabled repository, the reviewer reads the change against the repository's own rules and against the requirements the PR links. Then the bridge posts one review on GitHub.
+The reviewer reviews pull requests. When someone opens a PR in an enabled repository, the reviewer reads the change against the repository's own rules and against the requirements the PR links. Then the hub posts one review on GitHub.
 
 The reviewer only reads. It never runs, builds or installs the code it reviews.
 
@@ -10,34 +10,32 @@ The reviewer only reads. It never runs, builds or installs the code it reviews.
 sequenceDiagram
     autonumber
     participant GH as GitHub
-    participant B as Bridge
-    participant BD as Board
+    participant H as Hub (Board)
     participant R as Reviewer
     participant M as Model API
 
-    GH->>B: PR opened (signed webhook)
-    B->>BD: Create review task for the PR head
-    R->>B: Claim the next task (Board gateway)
-    B->>BD: Claim as the reviewer
-    R->>B: Ask for repository access
-    B-->>R: Read-only token for this repository
+    GH->>H: PR opened (signed webhook)
+    H->>H: Create the review task for the PR head
+    H-->>R: A review task is ready (subscription)
+    R->>H: Claim it, start an attempt (machine key)
+    H->>GH: 👀 on the PR
+    R->>H: Ask for repository access
+    H-->>R: Read-only token for this repository
     R->>GH: Fetch the PR head and target branch
     R->>M: One review session (agent and subagents)
-    R->>B: Store report, complete task
-    B->>BD: Complete task
-    BD-->>B: Watcher wake-up
-    B->>GH: One review
-    B->>BD: Record the publication on the task
+    R->>H: Upload the report file, complete the task
+    H->>GH: One review, then the verdict reaction
+    H->>H: Record the publication on the task
 ```
 
-For the same PR head, the bridge also creates an explain task. The [explainer](../explainer/README.md) does that task and writes the walkthrough. The reviewer does not write it.
+For the same PR head, the hub also creates an explain task. The [explainer](../explainer/README.md) does that task and writes the walkthrough. The reviewer does not write it.
 
-The bridge reviews each PR head once. A new commit gets a new review and supersedes the old task. To retry a failed review, close and reopen the PR.
+The hub reviews each PR head once. A new commit gets a new review and supersedes the old task. To retry a failed review, close and reopen the PR.
 
-The bridge acts only on events. There is no scheduled job that looks for missed work:
+The hub does not look for missed work:
 
 - If GitHub did not deliver the webhook, redeliver it from the GitHub App's advanced settings, or push a new commit.
-- If GitHub is not available when the bridge publishes, Board runs the publication watcher again. A publication gets at most five delivery attempts in all, then it is `failed`.
+- If GitHub is not available when the hub publishes, the hub tries again after 30 seconds, 2, 10 and 30 minutes. A publication gets at most five delivery attempts in all, then it is `failed`.
 
 ## What the review does
 
@@ -82,13 +80,22 @@ The code then checks the report. It never rewrites it. When the code finds an is
 
 The code adds what only it knows: the binding to the task and snapshot, the sessions, the files read and the gaps, the CI evidence, each source's version and read status, and the standard limits (static inspection, CI unavailable, sources that could not be read). Then it binds the report to its contract. If the contract refuses it there, the attempt fails at once and the code sends no correction. The agent cannot fix what code made.
 
-The bridge posts the findings as one GitHub review. A finding goes inline when its lines are in the PR's diff. Other findings go in the review body, with the reason they are not inline. The body also lists what the reviewer could not establish, for example files it did not read in full or CI results it could not get. When a new commit gets its review, the bridge dismisses its own earlier approvals, so the PR shows only the latest verdict as an approval.
+The hub posts the findings as one GitHub review. A finding goes inline when its lines are in the PR's diff. Other findings go in the review body, with the reason they are not inline. The body also lists what the reviewer could not establish, for example files it did not read in full or CI results it could not get. When a new commit gets its review, the hub dismisses its own earlier approvals, so the PR shows only the latest verdict as an approval.
 
 The agent and its subagents get read-only tools over the pinned snapshot. They cannot run a shell, write files or fetch pages. They never run, build or test the code, so the review is static.
 
+## Settings
+
+| Setting                   | Use                                                                                             |
+| ------------------------- | ----------------------------------------------------------------------------------------------- |
+| `HUB_URL`                 | The hub's deployment URL. Without it, the reviewer is `off`.                                    |
+| `MACHINE_KEY_FILE`        | The reviewer's machine key file. The default is the secret `/run/secrets/reviewer_machine_key`. |
+| `REVIEW_DEADLINE_MINUTES` | The deadline of one review task's execution budget, 1 to 120. The default is 20.                |
+| `REVIEWER_MODEL`          | The model. It is set at build time.                                                             |
+
 ## Access
 
-The reviewer holds one secret for the bridge: its machine's agent key, made when the machine paired (see [pairing](../../README.md#pairing-a-machine)). With it, the reviewer gets short-lived session tokens. With those, the reviewer reaches Board through the bridge's Board gateway and gets a short-lived read-only token for the repository of the task it holds. It has no Board, Vercel or GitHub App credential.
+The reviewer holds one secret for the hub: the reviewer machine key of its machine (see [machine keys](../../README.md#machine-keys)). It sends the key with each call to the hub. With it, the reviewer claims and works only `review` tasks, and gets a short-lived read-only token for the repository of the task it holds. At start, it asks the hub `whoami` and halts when the hub refuses the key or the key is for another role. It has no Convex deploy key and no GitHub App credential.
 
 ## Where the code is
 
@@ -98,11 +105,11 @@ The reviewer holds one secret for the bridge: its machine's agent key, made when
 | `src/reviewer.ts`      | The agent worker definition: task words, workspace, brief, report schema and contract   |
 | `src/report-checks.ts` | The report checks that send corrections, and the fields that only code adds to a report |
 | `src/review-tools.ts`  | The read-only snapshot tools of the agent and its subagents                             |
-| `testing/`             | Review test data: a failing review, review task admission, the records golden file      |
+| `testing/`             | The worker harness of the reviewer's tests on the `BoardClient` fake                    |
 | `Dockerfile`           | The reviewer image                                                                      |
 
 The reviewer and the explainer share code in `packages/`:
 
 - `packages/agent-runtime`: the model settings, the Eve channel, Eve sessions, the agent lifecycle, and the attempt records with the read log of each attempt.
-- `packages/agent-worker`: the agent worker pipeline (`defineAgentWorker`), Board access, the start-up runtime, the Board task lifecycle and the checked Eve session with its corrections. It knows nothing about pull requests or repositories.
-- `packages/repository`: snapshots, retrieved requirements, the read-only snapshot tools with their Eve definitions, and the pull request parts: the task subject, the workspace (snapshot and requirements, and the sweep that removes them after 7 days) and the brief lines.
+- `packages/agent-worker`: the agent worker pipeline (`defineAgentWorker`), the `BoardClient` interface and its Convex client for the hub, the start-up runtime, the Board task lifecycle and the checked Eve session with its corrections. It knows nothing about pull requests or repositories.
+- `packages/repository`: snapshots, retrieved requirements, the read-only snapshot tools with their Eve definitions, and the pull request parts: the task subject, the workspace (snapshot and requirements, and the sweep that removes them after 7 days), the brief lines and repository access through the hub.

@@ -8,11 +8,11 @@ assignees: ""
 
 ## Summary
 
-<!-- Describe the problem from the operator's or the user's point of view. Remove credentials, agent keys, session tokens, pairing codes, `.env` values, `.state/` contents, private repository content and personal data from all examples and logs. -->
+<!-- Describe the problem from the operator's or the user's point of view. Remove credentials, machine keys, the Convex deploy key, `.env` values, `.state/` contents, private repository content and personal data from all examples and logs. -->
 
 ## Part
 
-<!-- Agent (which one), bridge, Board publication, operator CLI, or unknown. -->
+<!-- Agent (which one), hub (admission, Board or publication), operator CLI, or unknown. -->
 
 ## Expected
 
