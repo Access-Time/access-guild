@@ -13,7 +13,8 @@
     "./walkthrough-report": "./src/walkthrough-report.ts",
     "./agent-roles": "./src/agent-roles.ts",
     "./agent-control": "./src/agent-control.ts",
-    "./report-binding": "./src/report-binding.ts"
+    "./report-binding": "./src/report-binding.ts",
+    "./refusal": "./src/refusal.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

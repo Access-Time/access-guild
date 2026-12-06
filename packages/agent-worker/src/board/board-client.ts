@@ -1,17 +1,5 @@
 import type { AgentRole } from "@access-guild/contracts/agent-roles";
-
-export const REFUSAL_CODES = [
-  "key-refused",
-  "role-refused",
-  "claim-lost",
-  "budget-spent",
-  "report-refused",
-  "repository-refused",
-  "hub-misconfigured",
-  "github-unavailable",
-] as const;
-
-export type RefusalCode = (typeof REFUSAL_CODES)[number];
+import type { RefusalCode } from "@access-guild/contracts/refusal";
 
 export class BoardRefusal extends Error {
   readonly code: RefusalCode;

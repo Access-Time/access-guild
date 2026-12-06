@@ -1,4 +1,5 @@
 import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-roles";
+import { type RefusalCode, refusal } from "@access-guild/contracts/refusal";
 import { api } from "@access-guild/hub/api";
 import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
@@ -10,16 +11,15 @@ export interface HubIdentity {
 }
 
 export class HubRefusal extends Error {
-  readonly code: string;
+  readonly code: RefusalCode;
   readonly reason: string;
-  constructor(code: string, reason: string) {
+  constructor(code: RefusalCode, reason: string) {
     super(`${reason} (${code})`);
     this.code = code;
     this.reason = reason;
   }
 }
 
-const refusal = z.object({ code: z.string(), reason: z.string() });
 const identity = z.object({ machine: z.string(), role: z.enum(AGENT_ROLES) });
 
 export async function whoami(hubUrl: string, machineKey: string): Promise<HubIdentity> {

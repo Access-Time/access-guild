@@ -1,10 +1,8 @@
 import { join } from "node:path";
-import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import { type AgentRole, MACHINE_KEY_FORMAT } from "@access-guild/contracts/agent-roles";
 import { type HubIdentity, HubRefusal } from "../hub/hub-client.ts";
 import { agentOf } from "./agents.ts";
 import { ensurePrivateDir, replaceSecret } from "./state.ts";
-
-const MACHINE_KEY = /^agm_[A-Za-z0-9_-]{43}$/;
 
 export type Whoami = (hubUrl: string, machineKey: string) => Promise<HubIdentity>;
 
@@ -20,7 +18,7 @@ export async function storeMachineKey(
 ): Promise<{ path: string; machine?: string }> {
   const { stateDir, role, hub } = store;
   const key = store.key.trim();
-  if (!MACHINE_KEY.test(key)) {
+  if (!MACHINE_KEY_FORMAT.test(key)) {
     throw new Error(
       `The ${role} machine key you gave has the wrong form: a machine key is agm_ and 43 more characters, made in the hub's Convex dashboard.`,
     );

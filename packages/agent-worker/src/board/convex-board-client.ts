@@ -1,19 +1,18 @@
 import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import { refusal } from "@access-guild/contracts/refusal";
 import { api } from "@access-guild/hub/api";
 import { ConvexClient } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
 import { ConvexError, type GenericId } from "convex/values";
 import { z } from "zod";
 import { readMachineKey } from "./board-access.ts";
-import { type BoardClient, BoardRefusal, type HeldTask, REFUSAL_CODES } from "./board-client.ts";
+import { type BoardClient, BoardRefusal, type HeldTask } from "./board-client.ts";
 
 export interface ConvexBoardOptions {
   hubUrl: string;
   machineKeyFile: string;
   role: AgentRole;
 }
-
-const refusal = z.object({ code: z.enum(REFUSAL_CODES), reason: z.string() });
 
 export interface HubConnection {
   query<Query extends FunctionReference<"query">>(

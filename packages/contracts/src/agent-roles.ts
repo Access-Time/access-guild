@@ -5,6 +5,8 @@ export type AgentRole = (typeof AGENT_ROLES)[number];
 
 export const agentRole = z.enum(AGENT_ROLES);
 
+export const MACHINE_KEY_FORMAT = /^agm_[A-Za-z0-9_-]{43}$/;
+
 export const machineName = z
   .string()
   .regex(

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { agentSecretFiles } from "@access-guild/agent-runtime/credentials";
-import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import { type AgentRole, MACHINE_KEY_FORMAT } from "@access-guild/contracts/agent-roles";
 import { DEADLINE_BOUNDS } from "./board-worker.ts";
 
 export interface BoardSettings {
@@ -72,7 +72,7 @@ export function readMachineKey(file: string, role: AgentRole): string {
     throw new Error(`The ${role} machine key file ${file} is unreadable (${code}); ${fix}.`);
   }
   if (key === "") throw new Error(`The ${role} machine key file ${file} is empty; ${fix}.`);
-  if (!/^agm_[A-Za-z0-9_-]{43}$/.test(key)) {
+  if (!MACHINE_KEY_FORMAT.test(key)) {
     throw new Error(
       `The ${role} machine key file ${file} does not hold a machine key (agm_…); ${fix}.`,
     );

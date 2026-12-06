@@ -1,9 +1,9 @@
 import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import type { Refusal } from "@access-guild/contracts/refusal";
 import { ConvexError } from "convex/values";
 import { convexTest } from "convex-test";
 import { internal } from "../convex/_generated/api.js";
 import schema from "../convex/schema.ts";
-import type { Refusal } from "../src/board/refusal.ts";
 
 export const hubModules = import.meta.glob([
   "../convex/**/*.ts",
