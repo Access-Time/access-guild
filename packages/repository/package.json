@@ -12,7 +12,6 @@
     "./repository-workspace": "./src/snapshot/repository-workspace.ts",
     "./repository-access": "./src/snapshot/repository-access.ts",
     "./attempt-workspace": "./src/snapshot/attempt-workspace.ts",
-    "./bridge-source": "./src/snapshot/bridge-source.ts",
     "./requirement-sources": "./src/requirements/requirement-sources.ts",
     "./public-page": "./src/requirements/public-page.ts",
     "./snapshot-tools": "./src/tools/snapshot-tools.ts",

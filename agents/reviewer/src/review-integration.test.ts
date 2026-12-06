@@ -7,6 +7,7 @@ import {
   startScriptedEve,
 } from "@access-guild/agent-runtime/testing/scripted-eve";
 import { agentAttempt, agentTaskType } from "@access-guild/agent-worker";
+import { BoardRefusal } from "@access-guild/agent-worker/board-client";
 import { startAgentWorker } from "@access-guild/agent-worker/board-runtime";
 import type { BoardWorker } from "@access-guild/agent-worker/board-worker";
 import { type BoardFake, startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
@@ -14,9 +15,8 @@ import { reviewRequest } from "@access-guild/agent-worker/testing/review-request
 import { until } from "@access-guild/agent-worker/testing/worker-harness";
 import type { ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport } from "@access-guild/contracts/review-report";
-import { bridgeCredential } from "@access-guild/repository/bridge-source";
 import {
-  bridgeSourceFor,
+  hubSourceFor,
   type RepositorySourceFor,
 } from "@access-guild/repository/pull-request-workspace";
 import { snapshotTools } from "@access-guild/repository/snapshot-tools";
@@ -126,7 +126,7 @@ async function startReviewer(sourceFor?: RepositorySourceFor) {
       sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "reviewer" }),
       workspace: reviewWorkspace.at({
         root,
-        sourceFor: sourceFor ?? bridgeSourceFor({}, bridgeCredential({}, "reviewer")),
+        sourceFor: sourceFor ?? hubSourceFor(fake.client(machineKey)),
       }),
     }),
     log: (line) => logs.push(line),
@@ -174,19 +174,35 @@ describe("a review task through the hub, the reviewer's analysis and its snapsho
     expect(report.ruleChanges?.[0]).toMatchObject({ path: "CODING_STANDARDS.md" });
   }, 30_000);
 
-  it("fails the task as a configuration problem when repository access has no BRIDGE_URL, before any model turn", async () => {
+  it("fails just the task when the hub refuses repository access, before any model turn", async () => {
     await startReviewer();
     const id = fake.admit("review", requestOf(automaticId()));
 
     const task = await settled(id, "failed");
-    expect(task.failure?.reason).toMatch(/^config: Repository access is not set up: BRIDGE_URL/);
+    expect(task.failure?.reason).toBe(
+      "access-refused: Repository access refused: the fake grants no repository access",
+    );
+    expect(fake.calls("repositoryAccess").map((call) => call.input)).toEqual([
+      { taskId: id, epoch: 1 },
+    ]);
     expect(eve?.sessions).toEqual([]);
+    expect(logs.join("\n")).not.toMatch(/halted: /);
+  }, 30_000);
+
+  it("halts with the hub's reason when the hub is misconfigured, before any model turn", async () => {
+    fake.grantRepositoryAccess(() => {
+      throw new BoardRefusal("hub-misconfigured", "GITHUB_APP_PRIVATE_KEY is not set");
+    });
+    await startReviewer();
+    fake.admit("review", requestOf(automaticId()));
+
     const log = await until(
       async () => logs.join("\n"),
       (text) => /halted: /.test(text),
-      5_000,
+      10_000,
     );
-    expect(log).toMatch(/halted: .*pnpm factory setup/);
+    expect(log).toMatch(/halted: .*GITHUB_APP_PRIVATE_KEY is not set/);
+    expect(eve?.sessions).toEqual([]);
   }, 30_000);
 });
 

@@ -5,6 +5,7 @@ import {
   WorkspaceUnavailable,
 } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
+import type { BoardClient } from "@access-guild/agent-worker/board-client";
 import type { AgentAccess } from "@access-guild/agent-worker/board-runtime";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
 import type { ReviewRequest } from "@access-guild/contracts";
@@ -15,12 +16,7 @@ import {
   retrieveRequirements,
 } from "../requirements/requirement-sources.ts";
 import { attemptWorkspace, requirementStore } from "../snapshot/attempt-workspace.ts";
-import {
-  type BridgeCredential,
-  bridgeCredential,
-  bridgeRepositorySource,
-} from "../snapshot/bridge-source.ts";
-import { RepositoryAccessUnconfigured } from "../snapshot/repository-access.ts";
+import { hubRepositorySource } from "../snapshot/repository-access.ts";
 import {
   RepositoryAccessRefused,
   type RepositorySource,
@@ -80,8 +76,8 @@ export function pullRequestWorkspace<Facts>(
   return {
     dir,
     at,
-    open: (env: NodeJS.ProcessEnv, { role }: AgentAccess) =>
-      at({ root: dir(env), sourceFor: bridgeSourceFor(env, bridgeCredential(env, role)) }),
+    open: (env: NodeJS.ProcessEnv, { board }: AgentAccess) =>
+      at({ root: dir(env), sourceFor: hubSourceFor(board) }),
     sweep: async (env, signal) => sweepSummary(await attemptWorkspace(dir(env)).sweep({ signal })),
   };
 }
@@ -91,15 +87,11 @@ function sweepSummary({ attemptFiles, pins, caches, failures }: SweepResult): st
   return failures.length === 0 ? done : `${done}; could not sweep ${failures.join("; ")}`;
 }
 
-export function bridgeSourceFor(
-  env: NodeJS.ProcessEnv,
-  credential: BridgeCredential,
-): RepositorySourceFor {
-  return ({ request, taskId, signal }) =>
-    bridgeRepositorySource({
-      bridgeUrl: env.BRIDGE_URL?.trim() ?? "",
-      credential,
-      taskId,
+export function hubSourceFor(board: Pick<BoardClient, "repositoryAccess">): RepositorySourceFor {
+  return ({ request, taskId, epoch, signal }) =>
+    hubRepositorySource({
+      board,
+      task: { taskId, epoch },
       repository: { id: request.repository.id, fullName: request.repository.fullName },
       headSha: request.pullRequest.head.sha,
       signal,
@@ -115,13 +107,6 @@ async function prepareSnapshot(
   try {
     return await workspace.prepare({ attemptId, request, source, signal });
   } catch (error) {
-    if (error instanceof RepositoryAccessUnconfigured) {
-      throw new AnalysisError(
-        "config",
-        `Repository access is not set up: ${error.message}`,
-        "`pnpm factory setup`",
-      );
-    }
     if (error instanceof RepositoryAccessRefused) {
       throw new AnalysisError("access-refused", `Repository access refused: ${error.message}`);
     }

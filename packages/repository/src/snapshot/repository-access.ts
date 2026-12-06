@@ -1,3 +1,9 @@
+import {
+  type BoardClient,
+  type HeldTask,
+  type RepositoryGrant,
+  refusalOf,
+} from "@access-guild/agent-worker/board-client";
 import { z } from "zod";
 import type { CiEvidence } from "../repository-snapshot.ts";
 import { SourceUnavailable } from "../requirements/public-page.ts";
@@ -6,21 +12,6 @@ import {
   RepositoryAccessRefused,
   type RepositorySource,
 } from "./repository-workspace.ts";
-
-export class RepositoryAccessUnconfigured extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RepositoryAccessUnconfigured";
-  }
-}
-
-const grantResponse = z.object({
-  token: z.string().min(1),
-  expiresAt: z.string(),
-  repository: z.object({ id: z.number().int(), fullName: z.string(), cloneUrl: z.string().url() }),
-  permissions: z.record(z.string(), z.string()),
-  apiUrl: z.string().url().optional(),
-});
 
 const checkRuns = z.object({
   total_count: z.number().int(),
@@ -37,10 +28,9 @@ const combinedStatus = z.object({
   statuses: z.array(z.object({ context: z.string(), state: z.string() })),
 });
 
-export interface BridgeSourceOptions {
-  bridgeUrl: string;
-  sessionToken: () => Promise<string>;
-  taskId: string;
+export interface HubSourceOptions {
+  board: Pick<BoardClient, "repositoryAccess">;
+  task: HeldTask;
   repository: { id: number; fullName: string };
   headSha: string;
   signal: AbortSignal;
@@ -79,8 +69,6 @@ const fileResponse = z.union([
   z.array(z.unknown()),
 ]);
 
-export class BridgeCredentialUnavailable extends Error {}
-
 class GitHubRefused extends Error {
   readonly status: number;
   constructor(status: number) {
@@ -89,63 +77,27 @@ class GitHubRefused extends Error {
   }
 }
 
-export function bridgeRepositorySource(options: BridgeSourceOptions): RepositorySource {
+export function hubRepositorySource(options: HubSourceOptions): RepositorySource {
   const send = options.fetch ?? fetch;
-  let latest: z.infer<typeof grantResponse> | null = null;
+  let latest: RepositoryGrant | null = null;
 
-  async function grant() {
-    if (!options.bridgeUrl) {
-      throw new RepositoryAccessUnconfigured("BRIDGE_URL is not set; run `pnpm factory setup`");
-    }
-    let key: string;
+  async function grant(): Promise<RepositoryGrant> {
+    options.signal.throwIfAborted();
+    let granted: RepositoryGrant;
     try {
-      key = await options.sessionToken();
+      granted = await options.board.repositoryAccess(options.task);
     } catch (error) {
-      if (error instanceof BridgeCredentialUnavailable) {
-        throw new Error(`bridge credential unavailable: ${error.message}`);
-      }
-      throw new RepositoryAccessUnconfigured((error as Error).message);
+      const refused = refusalOf(error, "repository-refused");
+      if (refused) throw new RepositoryAccessRefused(refused.reason);
+      throw error;
     }
-    let response: Response;
-    try {
-      response = await send(options.bridgeUrl, {
-        method: "POST",
-        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-        body: JSON.stringify({ taskId: options.taskId }),
-        signal: options.signal,
-      });
-    } catch (error) {
-      throw new Error(`bridge unreachable: ${(error as Error).name}`);
-    }
-    const body = (await response.json().catch(() => ({}))) as { reason?: unknown };
-    const reason = typeof body.reason === "string" ? body.reason.slice(0, 300) : "";
-    if (response.status === 401) {
-      throw new RepositoryAccessUnconfigured(
-        `bridge rejected this agent's session (401${reason ? `: ${reason}` : ""}); pair this machine again (\`pnpm factory setup\` with a new pairing code)`,
-      );
-    }
-    if (response.status === 403 || response.status === 404) {
+    if (granted.repository.id !== options.repository.id) {
       throw new RepositoryAccessRefused(
-        `bridge refused repository access (${response.status}${reason ? `: ${reason}` : ""})`,
+        "the hub granted access to another repository than the task's",
       );
     }
-    if (response.status === 500 && reason.startsWith("bridge misconfigured")) {
-      throw new RepositoryAccessUnconfigured(
-        `bridge answered 500: ${reason}; fix the bridge's Vercel settings`,
-      );
-    }
-    if (!response.ok) {
-      throw new Error(`bridge answered ${response.status}${reason ? `: ${reason}` : ""}`);
-    }
-    const parsed = grantResponse.safeParse(body);
-    if (!parsed.success) throw new Error("bridge sent an unexpected repository grant");
-    if (parsed.data.repository.id !== options.repository.id) {
-      throw new RepositoryAccessRefused(
-        "bridge granted access to another repository than the task's",
-      );
-    }
-    latest = parsed.data;
-    return parsed.data;
+    latest = granted;
+    return granted;
   }
 
   async function getJson<T>(schema: z.ZodType<T>, path: string, token: string, apiUrl: string) {
@@ -177,7 +129,7 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
       );
     }
     try {
-      return await getJson(schema, path, current.token, current.apiUrl ?? "https://api.github.com");
+      return await getJson(schema, path, current.token, current.apiUrl);
     } catch (error) {
       if (error instanceof GitHubRefused) {
         throw new SourceUnavailable(
@@ -251,9 +203,7 @@ export function bridgeRepositorySource(options: BridgeSourceOptions): Repository
       return { url: current.repository.cloneUrl, token: current.token };
     },
     async ci() {
-      const current = latest ?? (await grant());
-      const { permissions, token } = current;
-      const apiUrl = current.apiUrl ?? "https://api.github.com";
+      const { permissions, token, apiUrl } = latest ?? (await grant());
       if (!permissions.checks && !permissions.statuses) {
         return {
           ci: null,

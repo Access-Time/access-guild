@@ -15,9 +15,8 @@ import { until } from "@access-guild/agent-worker/testing/worker-harness";
 import type { ReviewRequest } from "@access-guild/contracts";
 import { EXPLAIN_TASK_KIND, REVIEW_TASK_KIND } from "@access-guild/contracts/pull-request-task";
 import { parseWalkthroughReport } from "@access-guild/contracts/walkthrough-report";
-import { bridgeCredential } from "@access-guild/repository/bridge-source";
 import {
-  bridgeSourceFor,
+  hubSourceFor,
   type RepositorySourceFor,
 } from "@access-guild/repository/pull-request-workspace";
 import { snapshotTools } from "@access-guild/repository/snapshot-tools";
@@ -96,7 +95,7 @@ async function startExplainer(sourceFor?: RepositorySourceFor) {
       sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "explainer" }),
       workspace: explainWorkspace.at({
         root,
-        sourceFor: sourceFor ?? bridgeSourceFor({}, bridgeCredential({}, "explainer")),
+        sourceFor: sourceFor ?? hubSourceFor(fake.client(machineKey)),
       }),
     }),
     log: (line) => logs.push(line),
@@ -144,18 +143,15 @@ describe("an explain task through the hub, the explainer's analysis and its snap
     expect(fake.task(review)).toMatchObject({ state: "ready", epoch: 0 });
   }, 30_000);
 
-  it("fails as configuration when repository access is not set up, before any model turn", async () => {
+  it("fails just the task when the hub refuses repository access, before any model turn", async () => {
     await startExplainer();
     const id = fake.admit("explain", requestOf(EXPLAIN_TASK_KIND));
 
     const task = await settled(id, "failed");
-    expect(task.failure?.reason).toMatch(/^config: Repository access is not set up: BRIDGE_URL/);
-    expect(eve?.sessions).toEqual([]);
-    const log = await until(
-      async () => logs.join("\n"),
-      (text) => /halted: /.test(text),
-      5_000,
+    expect(task.failure?.reason).toBe(
+      "access-refused: Repository access refused: the fake grants no repository access",
     );
-    expect(log).toMatch(/halted: .*pnpm factory setup/);
+    expect(eve?.sessions).toEqual([]);
+    expect(logs.join("\n")).not.toMatch(/halted: /);
   }, 30_000);
 });
