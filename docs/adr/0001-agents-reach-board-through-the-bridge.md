@@ -1,6 +1,6 @@
 # Agents reach Board only through the bridge, with their own paired keys
 
-Status: accepted
+Status: accepted. Superseded by [0002](0002-agents-reach-board-with-hub-issued-machine-keys.md) when 0002 is accepted.
 
 A Vercel token cannot be limited to Board: it acts on the whole team. So no agent machine holds a Vercel or Board credential. Agents call the bridge's Board gateway, which forwards only their own task work with the bridge deployment's credential, narrowed to their channel and a profile chosen from their role.
 

@@ -66,20 +66,3 @@ export const reviewRequest = z
 export type ReviewRequest = z.infer<typeof reviewRequest>;
 export type RequirementReference = z.infer<typeof requirementReference>;
 export type ReviewTrigger = z.infer<typeof reviewTrigger>;
-
-const FENCE = "```review-request";
-
-export function formatReviewTaskText(request: ReviewRequest): string {
-  const valid = reviewRequest.parse(request);
-  const { pullRequest: pr } = valid;
-  const { source } = valid;
-  const origin = `${source.event}.${source.action}`;
-  const summary = `Review ${valid.repository.fullName}#${pr.number} at ${pr.head.sha.slice(0, 12)} (${valid.trigger.kind}, ${origin})`;
-  return `${summary}\n\n${pr.url}\n\n${FENCE}\n${JSON.stringify(valid, null, 2)}\n\`\`\``;
-}
-
-export function parseReviewTaskText(text: string): ReviewRequest {
-  const match = text.match(/^```review-request\n([\s\S]*?)\n```$/m);
-  if (!match?.[1]) throw new Error("Task text carries no review request block.");
-  return reviewRequest.parse(JSON.parse(match[1]));
-}

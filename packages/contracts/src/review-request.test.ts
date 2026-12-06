@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  formatReviewTaskText,
-  parseReviewTaskText,
-  REVIEW_REQUEST_SCHEMA,
-  type ReviewRequest,
-} from "./review-request.ts";
+import { REVIEW_REQUEST_SCHEMA, type ReviewRequest, reviewRequest } from "./review-request.ts";
 
 const HEAD = "1".repeat(40);
 const webhookSource = {
@@ -32,14 +27,9 @@ const request: ReviewRequest = {
   requirements: [{ kind: "link", url: "https://docs.acme.dev/spec.md" }],
 };
 
-describe("review request exchanged through a review task", () => {
-  it("reads back exactly what the bridge wrote", () => {
-    const text = formatReviewTaskText(request);
-
-    expect(text.split("\n")[0]).toBe(
-      "Review acme/web#2 at 111111111111 (automatic, pull_request.opened)",
-    );
-    expect(parseReviewTaskText(text)).toEqual(request);
+describe("review request carried by a pull request task", () => {
+  it("reads back exactly what the hub stored", () => {
+    expect(reviewRequest.parse(JSON.parse(JSON.stringify(request)))).toEqual(request);
   });
 
   it("refuses a trigger other than automatic", () => {
@@ -47,13 +37,8 @@ describe("review request exchanged through a review task", () => {
       ...request,
       trigger: { kind: "manual", commentId: 7001 },
     };
-    const text = `Review\n\n\`\`\`review-request\n${JSON.stringify(manual)}\n\`\`\``;
 
-    expect(() => parseReviewTaskText(text)).toThrow();
-  });
-
-  it("refuses a task whose text has no request", () => {
-    expect(() => parseReviewTaskText("Review acme/web#2 please")).toThrow(/no review request/);
+    expect(() => reviewRequest.parse(manual)).toThrow();
   });
 
   it.each([
@@ -74,8 +59,6 @@ describe("review request exchanged through a review task", () => {
     ],
     ["an unknown schema version", { ...request, schema: "access-guild.review-request/v0" }],
   ])("refuses a request with %s", (_label, invalid) => {
-    const text = `Review\n\n\`\`\`review-request\n${JSON.stringify(invalid)}\n\`\`\``;
-
-    expect(() => parseReviewTaskText(text)).toThrow();
+    expect(() => reviewRequest.parse(invalid)).toThrow();
   });
 });

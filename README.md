@@ -4,7 +4,7 @@ A self-hosted AI development factory. Its agents are built on Eve and run in Doc
 
 - **Clean runtime.** Each agent runs in its own container. Its work stays inside that container and never touches the rest of your machine. Every task starts in fresh Eve sessions, so no task leaves state behind for the next one.
 - **Least privilege.** Each agent gets only the tools, secrets and access its role needs, and nothing more. The model can use only the tools the agent defines, with no shell or general file access unless the role needs it. Access to a repository is granted per task, for that task's repository only, and expires.
-- **One-way flow.** Connections only go out. Agents pull tasks from Board and send their results back. Nothing connects in, so a laptop behind a home router can take task requests from outside without an open port or a tunnel.
+- **One-way flow.** Connections only go out. Agents pull tasks from Board in the hub and send their results back. Nothing connects in, so a laptop behind a home router can take task requests from outside without an open port or a tunnel.
 - **Many sources.** Agents see only tasks on Board, not where they came from. GitHub pull requests are the first source. Others can follow without a change to the agents' runtime.
 
 ## Agents
@@ -22,83 +22,79 @@ flowchart LR
         GH[GitHub]
         MORE[More later<br/>Notion, ...]
     end
-    subgraph Vercel
-        B[Bridge]
-        BD[(Board<br/>tasks)]
+    subgraph Convex["Convex (the hub)"]
+        H[Hub functions]
+        BD[(Board<br/>tasks, events,<br/>agent registry)]
+        FS[(Report files)]
     end
     subgraph Host["Your machine (Docker)"]
         A[Agents]
     end
     ME[Model API]
 
-    GH -- signed events --> B
-    MORE -.-> B
-    B -- tasks --> BD
-    A -- claim tasks, send results --> B
-    B -- Board gateway --> BD
-    B -- results --> GH
+    GH -- signed events --> H
+    MORE -.-> H
+    H -- tasks --> BD
+    A -- claim tasks, send results<br/>(machine key) --> H
+    A -- report file --> FS
+    H -- results --> GH
     A -- scoped, short-lived access --> GH
     A -- prompts --> ME
 ```
 
-**Event sources** are the places where work starts: a pull request opened on GitHub today, a page changed in Notion later. They send events to the bridge and receive results from it. They never connect to the agents: an agent reaches a source only outbound, with the scoped access the bridge gives it.
+**Event sources** are the places where work starts: a pull request opened on GitHub today, a page changed in Notion later. They send events to the hub and receive results from it. They never connect to the agents: an agent reaches a source only outbound, with the scoped access the hub gives it.
 
-**The bridge** is a Vercel project and the only public part of the factory. It has three jobs:
+**The hub** is one Convex deployment (`apps/hub`) and the only public part of the factory. It has four jobs:
 
-1. **Intake.** It checks that each event is genuine, for example its signature, and turns it into tasks on Board. Each new PR head gets two tasks: a review task for the reviewer and an explain task for the explainer.
-2. **Access.** Agents reach Board only through the bridge's Board gateway. Each machine pairs its own key with the bridge once and then uses short-lived session tokens. When an agent works on a task, the bridge gives it access to that task's source and nothing else, such as a read-only token for one repository that expires.
-3. **Publication.** When an agent completes a task, the bridge posts the result back to the source, such as a review on the pull request or the walkthrough comment.
+1. **Intake.** It checks that each event is genuine, for example its signature, and turns it into tasks on Board. Each new PR head gets two tasks: a review task for the reviewer and an explain task for the explainer. Each kind is admitted on its own. A newer head supersedes the tasks of older heads.
+2. **Board.** It keeps the tasks, the claims, the results, the publication status and an append-only log of task events. Agents wait for work through a subscription and claim it with a transaction that only one agent can win. Convex scheduled functions run Board's own rules, such as lease expiry ([ADR 0003](docs/adr/0003-board-runs-on-convex.md)).
+3. **Access.** Each call from an agent carries its machine key. The hub checks the key and that its role fits the task's kind. When an agent holds a task, the hub gives it access to that task's source and nothing else, such as a read-only token for one repository that expires.
+4. **Publication.** When an agent completes a task, the hub's publisher posts the result back to the source: a review on the pull request, or the walkthrough comment. It retries when GitHub does not answer.
 
-The bridge holds every source credential (the GitHub App key, for example) and the Board access. Today it serves GitHub (`apps/bridge`).
+The hub holds every source credential (the GitHub App key, for example) as its environment variables. Today it serves GitHub.
 
-**Board** holds the tasks, the claims, the results and the publication records. It is the one place where work waits and where its state is kept.
+**Agents** run in Docker on your machine. They connect out to the hub over WebSocket to claim tasks and send results, out to a task's source with the access the hub gave, and out to the model API for the model. Each agent holds only its own machine key and the model API's client key.
 
-**Agents** run in Docker on your machine. They connect out to the bridge to claim tasks and send results, out to a task's source with the access the bridge gave, and out to the model API for the model. Each agent holds only its machine's own key for the bridge and the model API's client key.
+## Machine keys
 
-## Pairing a machine
-
-Every machine that runs agents pairs with the bridge once. After that, it proves who it is with its own key. No shared secret goes from machine to machine, and adding a machine needs no change to the Vercel project.
+Every agent on a machine that runs agents has its own machine key: one for each role on each machine. A hub operator makes it in the hub's Convex dashboard. No admin secret goes from machine to machine, and adding a machine needs no change to the hub ([ADR 0002](docs/adr/0002-agents-reach-board-with-hub-issued-machine-keys.md)).
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant T as Trusted machine
-    participant N as New machine
-    participant B as Bridge
-    participant BD as Board (agents channel)
+    participant O as Hub operator
+    participant H as Hub (Convex dashboard)
+    participant M as Machine
+    participant A as Agent (one role)
 
-    T->>B: pair create (admin secret)
-    B-->>T: One-use pairing code, valid 10 minutes
-    Note over T,N: You type the code on the new machine
-    N->>N: Make a key pair, keep the private key
-    N->>B: Pair (code, public key)
-    B->>BD: Write the machine's record (name, roles, public key)
-    B-->>N: Paired
-    loop Every 15 minutes
-        N->>B: Signed request for a session
-        B->>BD: Check the record is active
-        B-->>N: Session token (name, role, 15 minutes)
-    end
-    N->>B: Claim tasks, ask for access (session token)
+    O->>H: Run agents:makeMachineKey (machine, role)
+    H-->>O: Machine key agm_…, shown once (the hub keeps its hash)
+    Note over O,M: You give the key to the machine's operator
+    M->>M: pnpm factory machine-key <role> (reads it without echo)
+    M->>A: pnpm factory up (mounts only that role's key)
+    A->>H: whoami (machine key)
+    H-->>A: machine name and role
+    A->>H: Claim tasks of its kind, ask for access (machine key)
 ```
 
-1. **The admin secret** lives in two places only: the bridge's Vercel project and your trusted machine. You set it once.
-2. **A pairing code** comes from the trusted machine with `pnpm factory pair create --name <machine> --agents reviewer,explainer`. It works once, for 10 minutes, for that name and those agents.
-3. **The new machine** enters the code in `pnpm factory setup`. It makes its own key pair. The private key never leaves the machine. The bridge keeps only the public key.
-4. **The agent registry** is a private Board channel. The bridge writes one record for each machine and trusts only records it wrote itself.
-5. **Session tokens** last 15 minutes. The machine signs a request with its key to get one. The token's role decides what the agent may do on Board.
+1. **A machine key** is for one role on one named machine. A machine that runs the reviewer and the explainer has two. It is `agm_` and 32 random bytes.
+2. **The hub** shows the key once and keeps only its SHA-256 hash, in the agent registry.
+3. **The machine** stores it in `<state dir>/<role>/machine-key` (mode 0400). Only that role's container mounts it. `pnpm factory up` starts only the agents that have a machine key.
+4. **Each call** to the hub carries the key. The hub refuses a missing, unknown or revoked key, and a key whose role does not fit the task's kind.
 
-To manage machines:
+To manage machine keys, a hub operator runs these internal functions in the Convex dashboard (**Functions**) or with the Convex CLI:
 
-| Command                             | Does                                                                                                            |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `pnpm factory agents`               | Lists the paired machines, their agents, keys and when they were seen                                           |
-| `pnpm factory agents revoke <name>` | Revokes a machine, from the trusted machine. It gets no new session, and its current one ends within 15 minutes |
-| `pnpm factory pair rotate`          | Replaces the machine's key. The old key signs the new one                                                       |
+| Function                  | Does                                                                                                            |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `agents:makeMachineKey`   | Makes a key for `{ machine, role }` and shows it once                                                           |
+| `agents:listMachineKeys`  | Lists each key's machine, role, status, when it was made and last seen, and its `agent` id. Never a key or hash |
+| `agents:revokeMachineKey` | Revokes the key of `{ agent }`. Only that agent stops, at its next call. A task it holds goes back to `ready`   |
+
+To rotate a key, make a new one for the same machine and role, store it with `pnpm factory machine-key <role>`, restart the agent, then revoke the old key.
 
 ## Get started
 
-Setup has two parts. You set up the bridge and the event sources once. Then you run the wizard on each machine that runs agents. Every machine uses the same bridge.
+Setup has two parts. You deploy the hub and set up the event sources once. Then you run the wizard on each machine that runs agents. Every machine uses the same hub.
 
 ### Prerequisites
 
@@ -107,20 +103,21 @@ On each machine that runs agents:
 | You need                                        | Why                                                                 |
 | ----------------------------------------------- | ------------------------------------------------------------------- |
 | Docker with Compose v2                          | Agents run in containers                                            |
-| Node 24 (not 24.5) and pnpm 10                  | The `pnpm factory` command and the wizard run on Node               |
+| Node 24 and pnpm 10                             | The `pnpm factory` command and the wizard run on Node               |
 | An OpenAI-compatible model API and a client key | Agents call the model through it. They get only its URL and the key |
 
-Once, for the bridge and the sources:
+Once, for the hub and the sources:
 
-| You need                                                                            | Why                                                                           |
-| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| A Vercel team with Board (Pro or Enterprise for an organization)                    | It hosts the bridge and Board. Hobby is for personal, non-commercial use only |
-| Owner or admin rights on the GitHub user or organization that owns the repositories | You create the GitHub App there and install it on the repositories to review  |
+| You need                                                                            | Why                                                                          |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| A Convex account with a project for the hub                                         | It hosts the hub and Board. The hub uses no Convex Cloud-only feature        |
+| Owner or admin rights on the GitHub user or organization that owns the repositories | You create the GitHub App there and install it on the repositories to review |
 
-### Set up the bridge and sources (once)
+### Deploy the hub and set up sources (once)
 
-1. [Make the GitHub App](docs/setup.md#step-3-make-the-github-app): the event source. It sends signed pull request events and lets the bridge post results.
-2. [Make the bridge's Vercel project](docs/setup.md#step-4-make-the-bridges-vercel-project): set its variables (with the agent admin secret), narrow Board access (with the private agent registry channel) and register the publication watcher.
+1. [Make the GitHub App](docs/setup.md#step-3-make-the-github-app): the event source. It sends signed pull request events and lets the hub post results.
+2. [Deploy the hub](docs/setup.md#step-4-deploy-the-hub): deploy its functions, set its environment variables and point the App's webhook to it.
+3. [Make machine keys](docs/setup.md#step-5-make-machine-keys): one for each role on each machine.
 
 ### Run the wizard (on each machine)
 
@@ -129,25 +126,26 @@ pnpm install
 pnpm factory setup
 ```
 
-The wizard checks your tools, makes the local credentials, connects the model API, connects the bridge, pairs the machine with a one-use pairing code (`pnpm factory pair create` on a trusted machine), starts the agents and proves they work. It asks only for what it cannot find, so you can run it again at any time. The [setup guide](docs/setup.md#step-5-run-the-setup-wizard) shows each step.
+The wizard checks your tools, makes the local credentials, connects the model API, connects the hub, asks for each role whether this machine runs it and, if so, its machine key, starts those agents and proves they work. It asks only for what it cannot find, so you can run it again at any time. The [setup guide](docs/setup.md#step-6-run-the-setup-wizard) shows each step.
 
 `pnpm factory --help` lists every command and its options.
 
 ## Repository layout
 
-| Path                | Holds                                                                                                                                                                                                                                                                                                                          |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `agents/reviewer/`  | The reviewer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its agent worker definition and report checks.                                                                                                                                                                                |
-| `agents/explainer/` | The explainer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its agent worker definition and walkthrough checks.                                                                                                                                                                          |
-| `apps/bridge/`      | The bridge, its own Vercel project: webhook intake, the Board gateway, agent pairing, repository access and publication.                                                                                                                                                                                                       |
-| `apps/factory-cli/` | The operator CLI (`pnpm factory …`): setup, credentials, model API setup, start, pause and resume of the agents, and the local `verify`.                                                                                                                                                                                       |
-| `packages/`         | Code that more than one package uses. Each package imports only the packages before it: `contracts/` (exchange schemas), `agent-runtime/` (one agent process), `agent-worker/` (the agent worker pipeline and Board task lifecycle) and `repository/` (snapshots, requirement sources, snapshot tools and pull request parts). |
-| `compose.yaml`      | The self-hosted runtime: the agents' containers. The model API runs outside it.                                                                                                                                                                                                                                                |
-| `docs/`             | The [setup guide](docs/setup.md) and decision records (`adr/`).                                                                                                                                                                                                                                                                |
+| Path                | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents/reviewer/`  | The reviewer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its agent worker definition and report checks.                                                                                                                                                                                                                                                                                                                |
+| `agents/explainer/` | The explainer: its own package, Dockerfile and runtime. `agent/` is its Eve configuration, `src/` its agent worker definition and walkthrough checks.                                                                                                                                                                                                                                                                                                          |
+| `apps/factory-cli/` | The operator CLI (`pnpm factory …`): setup, credentials, machine keys, model API setup, start, pause and resume of the agents, the local `verify`, and `hub-deploy` and `hub-env` for the hub operator.                                                                                                                                                                                                                                                        |
+| `apps/hub/`         | The hub, a Convex project: `convex/` holds its entry points (webhook, Board functions, operator functions, admission, publisher, repository access, crons), `src/` the plain code they call, `testing/` its doubles and harnesses. `convex/_generated/` is committed.                                                                                                                                                                                          |
+| `packages/`         | Code that more than one package uses. Each package imports only the packages before it: `contracts/` (exchange schemas and agent roles), `agent-runtime/` (one agent process), `agent-worker/` (the agent worker pipeline, the `BoardClient` interface and the Board task lifecycle) and `repository/` (snapshots, requirement sources, snapshot tools and pull request parts). `rehearsal/` is test-only: the composed rehearsal of the hub with both agents. |
+| `compose.yaml`      | The self-hosted runtime: the agents' containers. The model API and the hub run outside it.                                                                                                                                                                                                                                                                                                                                                                     |
+| `docs/`             | The [setup guide](docs/setup.md) and decision records (`adr/`).                                                                                                                                                                                                                                                                                                                                                                                                |
 
 ## Learn more
 
-- [Setup guide](docs/setup.md): the GitHub App, the Vercel bridge and the first checks.
+- [Setup guide](docs/setup.md): the GitHub App, the hub, machine keys, the first checks and the cutover from the Vercel bridge.
+- [Decision records](docs/adr/): why the factory is built this way.
 - [Glossary](GLOSSARY.md): the terms the code and docs use.
 
 ## Contributing
