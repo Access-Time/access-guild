@@ -15,7 +15,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "build": "pnpm -r build",
-    "validate": "pnpm check && pnpm typecheck && pnpm test && pnpm build"
+    "validate": "pnpm check && pnpm typecheck && pnpm test && pnpm build",
+    "local-acceptance": "pnpm --filter @access-guild/factory-cli exec vitest run --config testing/local-acceptance.config.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
