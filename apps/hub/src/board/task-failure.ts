@@ -1,5 +1,4 @@
 import type { Doc, Id } from "../../convex/_generated/dataModel.js";
-import type { DatabaseWriter } from "../../convex/_generated/server.js";
 import type { AgentIdentity } from "../agents/agent-access.ts";
 import { endAttemptRecord, openAttempt } from "./attempt-history.ts";
 import type { BoardMutation } from "./board-mutation.ts";
@@ -26,23 +25,23 @@ export async function failHeldTask(
     });
   }
   const { reason, marker } = input;
-  await failTask(board.db, task, marker === undefined ? { reason } : { reason, marker }, board.now);
+  await failTask(board, task, marker === undefined ? { reason } : { reason, marker });
 }
 
 export async function failTask(
-  db: DatabaseWriter,
+  board: BoardMutation,
   task: Doc<"tasks">,
   failure: TaskFailure,
-  now: number,
 ): Promise<void> {
-  await db.patch(task._id, { state: "failed", claim: undefined, failure });
-  await db.insert("taskEvents", {
+  await board.db.patch(task._id, { state: "failed", claim: undefined, failure });
+  await board.db.insert("taskEvents", {
     task: task._id,
     type: "failed",
     ...holderOf(task),
-    at: now,
+    at: board.now,
     data: failure,
   });
+  if (task.kind === "review") await board.scheduleReviewReaction(task._id, "failed");
 }
 
 function holderOf(task: Doc<"tasks">): { agent?: Id<"agents">; epoch?: number } {

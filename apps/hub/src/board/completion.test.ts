@@ -167,7 +167,7 @@ describe("complete", () => {
     });
   });
 
-  it("schedules the first delivery attempt of the publication", async () => {
+  it("schedules the first delivery attempt of the publication and its delivery guard", async () => {
     const t = hubTest();
     const started = await startedTask(t, "review");
     const stored = await storeReport(t, failingReviewReport(await boundTo(t, started)));
@@ -175,13 +175,16 @@ describe("complete", () => {
     await complete(t, started, stored);
 
     const scheduled = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
-    expect(
-      scheduled
-        .filter(({ name }) => name.startsWith("publisher"))
-        .map(({ name, args }) => ({ name, args })),
-    ).toEqual([
-      { name: "publisher:deliver", args: [{ taskId: started.taskId, deliveryAttempt: 1 }] },
+    const deliveries = scheduled.filter(({ name }) =>
+      ["publisher:deliver", "publications:guardDelivery"].includes(name),
+    );
+    const args = [{ taskId: started.taskId, deliveryAttempt: 1 }];
+    expect(deliveries.map(({ name, args }) => ({ name, args }))).toEqual([
+      { name: "publisher:deliver", args },
+      { name: "publications:guardDelivery", args },
     ]);
+    const [deliver, guard] = deliveries;
+    expect((guard?.scheduledTime ?? 0) - (deliver?.scheduledTime ?? 0)).toBe(2 * 60_000);
   });
 
   it("completes an explain task with no review summary", async () => {

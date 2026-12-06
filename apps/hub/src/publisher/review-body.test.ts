@@ -1,0 +1,299 @@
+import type { ReviewFinding, ReviewReport } from "@access-guild/contracts/review-report";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { storedTask } from "../../testing/board.ts";
+import { type GitHubDouble, gitHubDouble } from "../../testing/github-double.ts";
+import { connectGitHubDouble, disconnectGitHubDouble } from "../../testing/github-environment.ts";
+import { type HubTest, hubTest } from "../../testing/hub.ts";
+import {
+  addReviewedPullRequest,
+  captureLogs,
+  completedTask,
+  PR,
+  REPOSITORY,
+  runDue,
+} from "../../testing/publications.ts";
+import { failingReviewReport, type ReportBound } from "../../testing/reports.ts";
+
+const NOW = Date.UTC(2026, 11, 6, 12);
+
+let github: GitHubDouble;
+let t: HubTest;
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW });
+  captureLogs();
+  github = gitHubDouble();
+  connectGitHubDouble(github);
+  addReviewedPullRequest(github);
+  t = hubTest();
+});
+
+afterEach(() => {
+  disconnectGitHubDouble();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+type Change = (report: ReviewReport) => ReviewReport;
+
+async function publishedReview(change: Change = (report) => report) {
+  const completed = await completedTask(t, "review", {
+    report: (bound: ReportBound) => change(failingReviewReport(bound)),
+  });
+  await runDue(t);
+  const [review] = github.reviews(REPOSITORY, PR);
+  return {
+    ...completed,
+    body: review?.body ?? "",
+    comments: review?.comments ?? [],
+    task: await storedTask(t, completed.taskId),
+  };
+}
+
+const note = (finding: Partial<ReviewFinding> & { title: string }): ReviewFinding => ({
+  axis: "standards",
+  severity: "note",
+  detail: `${finding.title}.`,
+  ...finding,
+});
+
+describe("the review body", () => {
+  it("keeps findings without a valid changed-line placement in the summary with the reason", async () => {
+    const { body, comments, task } = await publishedReview((report) => ({
+      ...report,
+      inspection: {
+        files: ["src/payments.py", "assets/logo.png", "src/other.py", "AGENTS.md"],
+        gaps: [],
+      },
+      findings: [
+        ...report.findings,
+        note({
+          title: "Range inside one hunk",
+          location: { path: "src/payments.py", line: 42, endLine: 44 },
+        }),
+        note({
+          title: "Range across two hunks",
+          location: { path: "src/payments.py", line: 44, endLine: 94 },
+        }),
+        note({ title: "Binary asset changed", location: { path: "assets/logo.png", line: 1 } }),
+        note({ title: "Unchanged caller", location: { path: "src/other.py", line: 7 } }),
+        note({
+          title: "Whole-file concern",
+          detail: "The module mixes I/O and money rules.",
+          location: { path: "src/payments.py" },
+        }),
+      ],
+    }));
+
+    expect(comments.map(({ path, line, start_line }) => ({ path, line, start_line }))).toEqual([
+      { path: "src/payments.py", line: 42, start_line: undefined },
+      { path: "src/payments.py", line: 44, start_line: 42 },
+    ]);
+    expect(body).toContain("line 12 of src/payments.py is not in the PR's diff");
+    expect(body).toContain("lines 44-94 of src/payments.py are not one hunk of the PR's diff");
+    expect(body).toContain("GitHub shows no diff for assets/logo.png");
+    expect(body).toContain("src/other.py is not a changed file of the PR");
+    expect(body).toContain("The module mixes I/O and money rules.");
+    expect(task.publication?.delivered).toMatchObject({
+      review: { inlineComments: 2, summaryOnlyFindings: 6 },
+    });
+  });
+
+  it("keeps a finding in a file beyond the changed files GitHub lists in the summary", async () => {
+    const listed = Array.from({ length: 3000 }, (_, n) => ({
+      filename: `generated/file-${n}.ts`,
+      patch: "@@ -1 +1 @@\n-old\n+new",
+    }));
+    github.updatePullRequest(REPOSITORY, PR, {
+      files: [...listed, { filename: "src/payments.py", patch: "@@ -1 +1 @@\n-a\n+b" }],
+    });
+
+    const { body, comments } = await publishedReview();
+
+    expect(body).not.toContain("is not a changed file of the PR");
+    expect(body).toContain(
+      "src/payments.py is not among the 3000 changed files GitHub lists for the PR",
+    );
+    expect(comments).toEqual([]);
+  });
+
+  it("shortens an oversized review by its findings, keeping the headline, confidence, spec line and limitations", async () => {
+    const { body, marker, taskId, task } = await publishedReview((report) => ({
+      ...report,
+      findings: Array.from({ length: 200 }, (_, n) => ({
+        axis: "standards" as const,
+        severity: n === 0 ? ("blocking" as const) : ("note" as const),
+        title: `Long finding ${n}`,
+        detail: `Finding ${n}: ${"d".repeat(3900)}`,
+        location: { path: "src/payments.py", line: 12 },
+      })),
+      limitations: ["Static inspection only: no project checks were run.", "Generated files."],
+    }));
+
+    expect(body.length).toBeLessThanOrEqual(60_000);
+    expect(body).toContain(`<!-- ${marker} -->`);
+    expect(body).toContain("## ❌ Failed: Long finding 0");
+    expect(body).toContain("### Confidence 4/5");
+    expect(body).toContain("_No linked spec: general review._");
+    expect(body).toContain("- Generated files.");
+    expect(body).not.toContain("Long finding 199");
+    expect(body).toContain(`full report is attached to Board task ${taskId}`);
+    expect(task.publication?.delivered).toMatchObject({
+      review: { inlineComments: 0, summaryOnlyFindings: 200 },
+    });
+  });
+
+  it("shows an INCOMPLETE report as incomplete, never as a full PASS", async () => {
+    const { body } = await publishedReview((report) => ({
+      ...report,
+      verdict: "INCOMPLETE",
+      findings: [],
+      inspection: {
+        files: ["AGENTS.md"],
+        gaps: [{ path: "src/payments.py", reason: "unreadable" }],
+      },
+    }));
+
+    expect(body).toContain("## ⚠️ Incomplete: `src/payments.py` could not be fully read");
+    expect(body).toContain("Not fully inspected: `src/payments.py` (unreadable)");
+    expect(body).not.toContain("Approved");
+  });
+
+  it("lists Standards and Spec issues by axis, with the Spec result and each requirement citation", async () => {
+    const { body, comments } = await publishedReview((report) => ({
+      ...report,
+      coverage: { standards: "performed", spec: "performed" },
+      assessments: {
+        standards: { verdict: "FAIL", rationale: "One money rule is broken." },
+        spec: { verdict: "FAIL", rationale: "The refund window is missing." },
+      },
+      specification: {
+        scope: "Phase 1 refunds.",
+        sources: [
+          {
+            id: "R1",
+            kind: "issue",
+            url: "https://github.com/acme/web/issues/3",
+            status: "retrieved",
+            version: {
+              retrievedAt: "2026-11-24T10:00:00.000Z",
+              sha256: "d".repeat(64),
+              bytes: 120,
+              truncated: false,
+            },
+            read: "complete",
+            assessment: { use: "applied", detail: "States the phase 1 requirements." },
+          },
+        ],
+      },
+      findings: [
+        ...report.findings,
+        {
+          axis: "spec",
+          severity: "blocking",
+          title: "Refund window not enforced",
+          detail: "Refunds after 30 days are accepted.",
+          location: { path: "src/payments.py", line: 43 },
+          requirement: { source: "R1", quote: "Refunds are allowed within 30 days." },
+        },
+      ],
+    }));
+
+    expect(body).toContain("## ❌ Failed: 2 blocking issues");
+    expect(body).toContain("**[blocking · standards]** Zero refund accepted");
+    expect(body).toContain("**[blocking · spec]** Refund window not enforced");
+    expect(body).toContain("_Spec review: **FAIL**. The refund window is missing._");
+    expect(body).toContain("Requirement source R1");
+    expect(comments.find((comment) => comment.line === 43)?.body).toContain(
+      'Requirement R1: "Refunds are allowed within 30 days."',
+    );
+  });
+
+  it("shows the review's summary under the confidence", async () => {
+    const { body } = await publishedReview((report) => ({
+      ...report,
+      summary: "A zero refund reaches the payment provider.",
+    }));
+
+    expect(body).toContain(
+      "### Confidence 4/5\n<sub>A zero refund reaches the payment provider.</sub>",
+    );
+  });
+
+  it("names the one note of an approval in its headline", async () => {
+    const { body } = await publishedReview((report) => ({
+      ...report,
+      verdict: "PASS",
+      findings: [note({ title: "Name the limit", location: { path: "src/payments.py" } })],
+    }));
+
+    expect(body).toContain("## ✅ Approved, with notes: Name the limit");
+  });
+});
+
+describe("model-written text in the review", () => {
+  const withFinding = (finding: Partial<ReviewFinding>, extra: Partial<ReviewReport> = {}) =>
+    publishedReview((report) => ({
+      ...report,
+      findings: [{ ...(report.findings[0] as ReviewFinding), ...finding }],
+      ...extra,
+    }));
+
+  it("does not let an entity spell a mention or a tag", async () => {
+    const { comments } = await withFinding({
+      detail: "Ask &#64;octocat or &commat;octocat &lt;b>",
+    });
+
+    expect(comments[0]?.body).toContain("Ask &amp;#64;octocat or &amp;commat;octocat &amp;lt;b>");
+  });
+
+  it("keeps code spans as written and shows a lone backtick as text", async () => {
+    const { comments } = await withFinding({
+      detail: "Call `notify(@octocat)` here, not ` <img src=x> @a",
+    });
+
+    expect(comments[0]?.body).toContain(
+      "Call `notify(@octocat)` here, not &#96; &lt;img src=x> @​a",
+    );
+  });
+
+  it("does not let an unclosed fence swallow the rest of the review", async () => {
+    const { body } = await publishedReview((report) => {
+      const { location: _location, ...unplaced } = report.findings[0] as ReviewFinding;
+      return {
+        ...report,
+        findings: [{ ...unplaced, detail: "```\n@octocat" }],
+        limitations: ["After."],
+      };
+    });
+
+    expect(body).toContain("  &#96;&#96;&#96;\n  @​octocat");
+    expect(body).toContain("- After.");
+  });
+
+  it("keeps a closed fence as written", async () => {
+    const { comments } = await withFinding({
+      detail: "Like this:\n```ts\nnotify(@octocat) < 1\n```",
+    });
+
+    expect(comments[0]?.body).toContain("```ts\nnotify(@octocat) < 1\n```");
+  });
+
+  it("keeps a model-written title on its headline", async () => {
+    const { body } = await withFinding({ title: "Zero refund\n## Approved" });
+
+    expect(body).toContain("## ❌ Failed: Zero refund ## Approved\n");
+  });
+
+  it("cuts a long comment before escaping, so no code span is split open", async () => {
+    const { comments } = await withFinding({
+      detail: "`".repeat(3_100) + " `<b>`".repeat(150),
+    });
+
+    const body = comments[0]?.body ?? "";
+    expect(body.length).toBeLessThanOrEqual(16_000);
+    expect(body).toContain("…");
+    expect(body).toContain("`<b>`");
+    expect(body.replaceAll("`<b>`", "")).not.toContain("<");
+  });
+});

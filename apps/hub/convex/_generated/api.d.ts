@@ -19,6 +19,7 @@ import type * as board from "../board.js";
 import type * as crons from "../crons.js";
 import type * as github from "../github.js";
 import type * as http from "../http.js";
+import type * as publications from "../publications.js";
 import type * as publisher from "../publisher.js";
 import type * as repositories from "../repositories.js";
 
@@ -37,6 +38,7 @@ declare const fullApi: ApiFromModules<{
   crons: typeof crons;
   github: typeof github;
   http: typeof http;
+  publications: typeof publications;
   publisher: typeof publisher;
   repositories: typeof repositories;
 }>;

@@ -24,6 +24,7 @@ import {
   mutation,
   query,
 } from "./_generated/server.js";
+import { scheduleDelivery } from "./publications.ts";
 import { agentRole, reviewRequest, reviewSummary, taskKind, taskState } from "./schema.ts";
 
 const budget = v.object({
@@ -42,8 +43,9 @@ function boardMutation(ctx: MutationCtx): BoardMutation {
     scheduleLeaseExpiry: async (taskId, epoch, until) => {
       await ctx.scheduler.runAt(until, internal.board.expireLease, { taskId, epoch });
     },
-    schedulePublication: async (taskId) => {
-      await ctx.scheduler.runAfter(0, internal.publisher.deliver, { taskId, deliveryAttempt: 1 });
+    schedulePublication: (taskId) => scheduleDelivery(ctx.scheduler, taskId, 1, 0),
+    scheduleReviewReaction: async (taskId, trigger) => {
+      await ctx.scheduler.runAfter(0, internal.publisher.reactToReviewTask, { taskId, trigger });
     },
   };
 }
@@ -234,7 +236,7 @@ export const expireLease = internalMutation({
   args: { taskId: v.id("tasks"), epoch: v.number() },
   returns: v.null(),
   handler: async (ctx, { taskId, epoch }) => {
-    await expire(ctx.db, taskId, epoch, Date.now());
+    await expire(boardMutation(ctx), taskId, epoch);
     return null;
   },
 });

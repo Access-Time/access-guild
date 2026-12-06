@@ -56,6 +56,6 @@ export async function endAttempt(
     at: board.now,
   });
   if (input.outcome === "transient" && !attemptLeft(task.budget)) {
-    await failTask(board.db, task, budgetFailure(task.kind, "no attempt left"), board.now);
+    await failTask(board, task, budgetFailure(task.kind, "no attempt left"));
   }
 }
