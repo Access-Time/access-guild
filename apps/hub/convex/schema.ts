@@ -63,7 +63,7 @@ const budget = v.object({
   releasedAt: v.optional(v.number()),
 });
 
-const reviewSummary = v.object({
+export const reviewSummary = v.object({
   verdict: v.union(v.literal("PASS"), v.literal("FAIL"), v.literal("INCOMPLETE")),
   confidence: v.number(),
   findings: v.array(v.object({ severity: v.string(), count: v.number() })),

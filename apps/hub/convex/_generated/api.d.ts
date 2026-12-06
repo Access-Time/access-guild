@@ -15,6 +15,8 @@ import type {
 } from "convex/server";
 import type * as agents from "../agents.js";
 import type * as board from "../board.js";
+import type * as crons from "../crons.js";
+import type * as publisher from "../publisher.js";
 
 /**
  * A utility for referencing Convex functions in your app's API.
@@ -27,6 +29,8 @@ import type * as board from "../board.js";
 declare const fullApi: ApiFromModules<{
   agents: typeof agents;
   board: typeof board;
+  crons: typeof crons;
+  publisher: typeof publisher;
 }>;
 export declare const api: FilterApi<
   typeof fullApi,

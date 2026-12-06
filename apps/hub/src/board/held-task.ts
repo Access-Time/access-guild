@@ -1,7 +1,7 @@
 import type { Doc, Id } from "../../convex/_generated/dataModel.js";
 import type { DatabaseReader } from "../../convex/_generated/server.js";
 import { type AgentIdentity, checkTaskRole } from "../agents/agent-access.ts";
-import type { BoardMutation } from "./board-mutation.ts";
+import type { BoardRead } from "./board-mutation.ts";
 import { budgetFailure, deadlinePassed, spentBudget } from "./budget.ts";
 import { refuse } from "./refusal.ts";
 
@@ -9,7 +9,7 @@ export type Claim = NonNullable<Doc<"tasks">["claim"]>;
 export type HeldTask = Doc<"tasks"> & { claim: Claim };
 
 export async function holdTask(
-  board: BoardMutation,
+  board: BoardRead,
   agent: AgentIdentity,
   input: { taskId: Id<"tasks">; epoch: number },
 ): Promise<HeldTask> {

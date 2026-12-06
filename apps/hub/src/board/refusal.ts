@@ -1,6 +1,11 @@
 import { ConvexError } from "convex/values";
 
-export type RefusalCode = "key-refused" | "role-refused" | "claim-lost" | "budget-spent";
+export type RefusalCode =
+  | "key-refused"
+  | "role-refused"
+  | "claim-lost"
+  | "budget-spent"
+  | "report-refused";
 
 export type Refusal = { code: RefusalCode; reason: string };
 
