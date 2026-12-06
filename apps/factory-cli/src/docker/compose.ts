@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { DockerProcess } from "./process.ts";
 
 export interface UpOptions {
+  services?: readonly string[];
   recreate?: boolean;
 }
 
@@ -37,6 +38,7 @@ export function composeProject(process: DockerProcess, root: string): ComposePro
         "--build",
         "--remove-orphans",
         ...(options.recreate ? ["--force-recreate"] : []),
+        ...(options.services ?? []),
       ];
       await process.runShowingOutput(args);
     },

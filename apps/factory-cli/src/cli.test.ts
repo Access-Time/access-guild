@@ -9,50 +9,24 @@ function factory(...args: string[]) {
   return { status: run.status, output: `${run.stdout}${run.stderr}` };
 }
 
-describe("board-setup", () => {
-  it.each([["--token-file", "/tmp/token"], ["--vercel-login"]])(
-    "refuses %s: the reviewer holds no Board credential",
-    (...option) => {
-      const { status, output } = factory(
-        "board-setup",
-        "--producer",
-        "vercel:project:prj_bridge:production",
-        ...option,
-      );
+describe("removed commands", () => {
+  it.each([["board-setup"], ["pair"], ["agents"], ["revoke"]])(
+    "no longer has %s: the hub's dashboard replaces it",
+    (command) => {
+      const { status, output } = factory(command);
 
-      expect(status).toBe(1);
-      expect(output).toMatch(/no longer takes a Board credential.*Board gateway.*paired machine/s);
+      expect(status).toBe(2);
+      expect(output).toMatch(new RegExp(`unknown command '${command}'`));
     },
   );
-
-  it("refuses the Board team and board name the gateway fixes", () => {
-    const { status, output } = factory(
-      "board-setup",
-      "--producer",
-      "vercel:project:prj_bridge:production",
-      "--team",
-      "access-time",
-    );
-
-    expect(status).toBe(1);
-    expect(output).toMatch(/--team.*gateway/s);
-  });
 });
 
-describe("pair and agents", () => {
-  const url = ["--url", "https://bridge.example.test"];
-
+describe("hub commands", () => {
   it.each([
-    [["pair"], /Usage: pnpm factory pair.*create.*rotate/s],
-    [["pair", "create", "--agents", "reviewer", ...url], /required option '--name <machine>'/],
-    [["pair", "create", "--name", "Big Box", "--agents", "reviewer", ...url], /not a machine name/],
-    [["pair", "create", "--name", "box", ...url], /required option '--agents <roles>'/],
-    [
-      ["pair", "create", "--name", "box", "--agents", "reviewer,writer", ...url],
-      /Unknown agent role "writer"/,
-    ],
-    [["agents", "revoke", ...url], /missing required argument 'machine'/],
-    [["agents", "list", ...url], /too many arguments for 'agents'/],
+    [["machine-key"], /missing required argument 'role'/],
+    [["machine-key", "writer"], /Unknown agent role "writer"/],
+    [["hub-env", "--app-id", "1"], /required option '--private-key-file <path>'/],
+    [["hub-deploy", "--deploy-key"], /unknown option '--deploy-key'/],
   ])("refuses %j as a usage error before it reads any secret", (args, message) => {
     const { status, output } = factory(...args);
 
@@ -60,34 +34,15 @@ describe("pair and agents", () => {
     expect(output).toMatch(message);
   });
 
-  it("refuses an admin secret file that is not there, naming the file", () => {
+  it("refuses a deploy key file that is not there, naming it and running no child", () => {
     const { status, output } = factory(
-      "pair",
-      "create",
-      "--name",
-      "box",
-      "--agents",
-      "reviewer",
-      "--admin-secret-file",
-      "/nonexistent/admin-secret",
-      ...url,
+      "hub-deploy",
+      "--deploy-key-file",
+      "/nonexistent/convex-deploy-key",
     );
 
     expect(status).toBe(1);
-    expect(output).toContain("No admin secret file at /nonexistent/admin-secret");
-  });
-  it("gives options after a subcommand to that subcommand", () => {
-    const { status, output } = factory(
-      "agents",
-      "revoke",
-      "box",
-      "--admin-secret-file",
-      "/nonexistent/admin-secret",
-      ...url,
-    );
-
-    expect(status).toBe(1);
-    expect(output).toContain("No admin secret file at /nonexistent/admin-secret");
+    expect(output).toContain("No Convex deploy key file at /nonexistent/convex-deploy-key");
   });
 });
 
@@ -99,7 +54,7 @@ describe("usage", () => {
     expect(output).toMatch(/Usage: pnpm factory.*setup.*verify/s);
   });
 
-  it.each([["--help"], ["pair", "create", "--help"], ["help", "verify"]])(
+  it.each([["--help"], ["hub-env", "--help"], ["help", "verify"]])(
     "shows help for %j and exits 0",
     (...args) => {
       const { status, output } = factory(...args);

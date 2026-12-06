@@ -11,10 +11,12 @@ import {
   agentModel,
   agentPort,
   type ComposeSettings,
-  checkAgentsStartable,
   checkSecretAccess,
   currentHost,
+  hasMachineKey,
+  startableAgents,
 } from "../machine/state.ts";
+import { lifecycleReport, modelReport } from "./agent-report.ts";
 import { EveClient } from "./eve-client.ts";
 
 const COMPOSE_PROJECT = "access-guild-factory";
@@ -30,6 +32,20 @@ export type AgentObservation =
 
 export function agentUrl(settings: ComposeSettings, agent: Agent): string {
   return `http://127.0.0.1:${agentPort(settings, agent)}`;
+}
+
+export async function agentStatusReport(
+  docker: DockerClient,
+  settings: ComposeSettings,
+  agent: Agent,
+): Promise<string> {
+  if (!hasMachineKey(settings.FACTORY_STATE_DIR, agent.role)) {
+    return `${agent.role}: off (no machine key; run \`pnpm factory machine-key ${agent.role}\`)`;
+  }
+  const health = await new EveClient(agentUrl(settings, agent), undefined).health();
+  const lifecycle = lifecycleReport(observeAgent(docker, agent));
+  const model = modelReport(agentModel(settings, agent), runningModel(docker, agent));
+  return `${agent.role} health: ${health ?? "unreachable"}; ${lifecycle}; ${model}`;
 }
 
 export function execNodeInAgent<T>(
@@ -163,11 +179,15 @@ export async function startAgents(
   settings: ComposeSettings,
   options: StartOptions = {},
 ): Promise<StartOutcome[]> {
-  checkAgentsStartable(settings);
+  const startable = new Set(startableAgents(settings).map((agent) => agent.role));
+  const agents = (options.agents ?? AGENTS).filter((agent) => startable.has(agent.role));
   checkSecretAccess(settings, currentHost());
-  await docker.compose.up({ recreate: options.recreate ?? false });
+  await docker.compose.up({
+    services: agents.map((agent) => agent.service),
+    recreate: options.recreate ?? false,
+  });
   const outcomes: StartOutcome[] = [];
-  for (const agent of options.agents ?? AGENTS) {
+  for (const agent of agents) {
     outcomes.push(await startedAgent(docker, settings, agent, options));
   }
   return outcomes;

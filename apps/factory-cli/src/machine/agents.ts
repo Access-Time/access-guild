@@ -39,6 +39,7 @@ export interface Agent extends AgentSpec {
   image: string;
   dockerfile: string;
   eveKeyFile: string;
+  machineKeyFile: string;
   controlDir: string;
   modelSetting: string;
   portSetting: string;
@@ -53,6 +54,7 @@ function agentFor(role: AgentRole): Agent {
     image: `access-guild/${role}:local`,
     dockerfile: `agents/${role}/Dockerfile`,
     eveKeyFile: `${role}/eve-key`,
+    machineKeyFile: `${role}/machine-key`,
     controlDir: `${role}/control`,
     modelSetting: `${setting}_MODEL`,
     portSetting: `${setting}_PORT`,

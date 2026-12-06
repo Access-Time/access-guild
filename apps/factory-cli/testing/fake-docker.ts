@@ -58,8 +58,8 @@ export function fakeDocker(
   };
   const docker: DockerClient = {
     compose: {
-      up: async () => {
-        events.push("up");
+      up: async (options) => {
+        events.push(["up", ...(options?.services ?? [])].join(" "));
       },
       down: async () => {},
       containerId: (name) => (service(name).kind === "stopped" ? undefined : `${name}-id`),

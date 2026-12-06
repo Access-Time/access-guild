@@ -1,7 +1,6 @@
 import { Command, CommanderError } from "@commander-js/extra-typings";
-import { addBoardCommands } from "./commands/board.ts";
 import { EXIT_CODE } from "./commands/context.ts";
-import { addPairingCommands } from "./commands/pairing.ts";
+import { addHubCommands } from "./commands/hub.ts";
 import { addRuntimeCommands } from "./commands/runtime.ts";
 import { addSetupCommand } from "./commands/setup.ts";
 
@@ -13,8 +12,7 @@ const program = new Command("pnpm factory")
 
 addSetupCommand(program);
 addRuntimeCommands(program);
-addBoardCommands(program);
-addPairingCommands(program);
+addHubCommands(program);
 
 try {
   await program.parseAsync(process.argv.slice(2), { from: "user" });

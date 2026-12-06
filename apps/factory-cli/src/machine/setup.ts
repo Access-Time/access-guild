@@ -1,58 +1,35 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import {
-  AgentSessionRefused,
-  agentKeyOf,
-  requestSession,
-} from "@access-guild/agent-runtime/agent-session";
-import { AGENT_ROLES, type AgentRole, machineName } from "@access-guild/contracts/agent-roles";
-import { z } from "zod";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import type { Versions } from "../docker/client.ts";
-import { AGENTS } from "./agents.ts";
+import { HubRefusal } from "../hub/hub-client.ts";
+import { AGENTS, agentOf } from "./agents.ts";
+import { storeMachineKey, type Whoami } from "./machine-key.ts";
 import {
-  createPairingCode,
-  newAgentKey,
-  PairingFailed,
-  pairingAdvice,
-  pairMachine,
-  readAdminSecret,
-  suggestedAgentName,
-} from "./pairing.ts";
-import {
-  AGENT_KEY_FILE,
   bootstrapState,
   type ComposeSettings,
-  configureBoard,
-  configureBridgeAccess,
+  configureHub,
   configureModelApi,
   type HostUser,
-  isPaired,
-  loadComposeSettings,
+  hasMachineKey,
+  hubUrlFromThisMachine,
   MODEL_KEY_FILE,
   modelApiUrl,
   readComposeSettings,
   SAME_MACHINE_HOST,
-  storeAgentKey,
 } from "./state.ts";
-
-const REVIEW_CHANNEL = "review";
-const PROJECT_ID = /^prj_[A-Za-z0-9]+$/;
-const BOARD_GATEWAY_ME = "/api/board-gateway/me";
 
 export interface SetupAnswers {
   modelApiUrl?: string;
   keyFile?: string;
-  bridgeUrl?: string;
-  projectId?: string;
-  name?: string;
-  pairingCode?: string;
-  adminSecretFile?: string;
+  hubUrl?: string;
   verify?: boolean;
 }
 
 export interface SetupPrompt {
   ask(question: string, options?: { fallback?: string; flag?: string }): Promise<string>;
   confirm(question: string): Promise<boolean>;
+  secret(question: string): Promise<string>;
 }
 
 export interface SetupDeps {
@@ -61,10 +38,8 @@ export interface SetupDeps {
   host: HostUser;
   nodeVersion: string;
   dockerProblem(): string | undefined;
-  linkedProjectId(): string | undefined;
   fetch: typeof fetch;
-  hostname(): string;
-  adminSecretFile?: string;
+  whoami: Whoami;
   checkHost(settings: ComposeSettings): void;
   start(options: { recreate: boolean }): Promise<boolean>;
   verify(): Promise<boolean>;
@@ -83,44 +58,18 @@ export function dockerProblem(versions: Versions): string | undefined {
   return undefined;
 }
 
-const LINKED_PROJECT_FILE = "apps/bridge/.vercel/project.json";
-const linkedProject = z.object({ projectId: z.string() });
-
-export function linkedProjectId(root: string): string | undefined {
-  const path = resolve(root, LINKED_PROJECT_FILE);
-  if (!existsSync(path)) return undefined;
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-  const parsed = linkedProject.safeParse(parseJson(text));
-  return parsed.success ? parsed.data.projectId : undefined;
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
 export async function setup(answers: SetupAnswers, deps: SetupDeps): Promise<boolean> {
   try {
     checkPrerequisites(deps);
     const settings = bootstrap(deps);
     await modelApi(answers, deps, settings);
-    const principal = await bridge(answers, deps);
-    const newKey = await pairThisMachine(answers, deps, principal);
+    const hub = await hubStep(answers, deps);
+    const { roles, changed } = await machineKeys(deps, settings.FACTORY_STATE_DIR, hub);
     deps.say("\n6. Start the agents");
-    if (!(await deps.start({ recreate: newKey }))) {
+    if (!(await deps.start({ recreate: changed }))) {
       throw new SetupStop("Not every agent is ready; follow the advice in the lines above.");
     }
-    deps.say(
-      `✓ Agents running; on Board they work as ${AGENTS.map((agent) => `${principal}+${agent.role}`).join(", ")}.`,
-    );
+    deps.say(`✓ Agents running: ${roles.join(", ")}.`);
     const verify =
       answers.verify ??
       (await deps.prompt.confirm(
@@ -134,7 +83,7 @@ export async function setup(answers: SetupAnswers, deps: SetupDeps): Promise<boo
       }
     }
     deps.say(
-      "\nSetup done. Open a non-draft PR in an enabled repository: the reviewer puts 👀 on it, then posts one review (an approval for a PASS, a comment otherwise), and the explainer posts one walkthrough comment.",
+      "\nSetup done. Open a non-draft PR in an enabled repository: the reviewer puts 👀 on it, then posts one review (an approval for a PASS, a comment otherwise), and the explainer posts one walkthrough comment. Each runs only on a machine that has its machine key.",
     );
     return true;
   } catch (error) {
@@ -264,234 +213,85 @@ async function checkModelApiRequiresKey(deps: SetupDeps, url: string, key: strin
   }
 }
 
-async function bridge(answers: SetupAnswers, deps: SetupDeps): Promise<string> {
-  deps.say("\n4. Bridge");
-  const current = readComposeSettings(deps.envFile);
-  const configuredUrl = current.BRIDGE_URL ? new URL(current.BRIDGE_URL).origin : undefined;
-  const configuredPrincipal = current.BOARD_TRUSTED_PRODUCER?.split("+")[0];
-  const configuredProject = /^vercel:project:([^:]+):production$/.exec(
-    configuredPrincipal ?? "",
-  )?.[1];
-  const urlChanged = answers.bridgeUrl !== undefined && origin(answers.bridgeUrl) !== configuredUrl;
-  const projectChanged = answers.projectId !== undefined && answers.projectId !== configuredProject;
-  if (configuredUrl && configuredPrincipal && !urlChanged && !projectChanged) {
-    deps.say(`✓ Bridge ${configuredUrl}, Board producer ${configuredPrincipal}+bridge`);
-    return configuredPrincipal;
-  }
+async function hubStep(answers: SetupAnswers, deps: SetupDeps): Promise<string> {
+  deps.say("\n4. Hub");
+  const configured = readComposeSettings(deps.envFile).HUB_URL;
   const url =
-    answers.bridgeUrl ??
-    (await deps.prompt.ask(
-      `Bridge production domain, such as https://<project>.vercel.app${configuredUrl ? ` [${configuredUrl}]` : ""}:`,
-      { ...(configuredUrl ? { fallback: configuredUrl } : {}), flag: "--bridge-url" },
-    ));
-  const linked = deps.linkedProjectId();
-  const projectId =
-    answers.projectId ??
-    linked ??
-    (await deps.prompt.ask(
-      `Bridge Vercel project id (Project Settings → General, prj_…)${configuredProject ? ` [${configuredProject}]` : ""}:`,
-      { ...(configuredProject ? { fallback: configuredProject } : {}), flag: "--project-id" },
-    ));
-  if (!PROJECT_ID.test(projectId)) {
-    throw new SetupStop(
-      `"${projectId}" is not a Vercel project id; it starts with prj_ (Project Settings → General).`,
-    );
-  }
-  if (answers.projectId === undefined && linked) {
-    deps.say(`  Project ${linked}, from ${LINKED_PROJECT_FILE}`);
-  }
-  const principal = `vercel:project:${projectId}:production`;
+    answers.hubUrl ??
+    configured ??
+    (await deps.prompt.ask("Hub URL, such as https://<deployment>.convex.cloud:", {
+      flag: "--hub-url",
+    }));
+  if (!url) throw new SetupStop("Setup needs the hub's URL (--hub-url).");
   try {
-    configureBoard({ envFile: deps.envFile, channel: REVIEW_CHANNEL, producer: principal });
-    const access = configureBridgeAccess({ envFile: deps.envFile, url });
-    deps.say(`✓ Bridge ${new URL(access.url).origin}, Board producer ${principal}+bridge`);
+    const stored = configureHub({ envFile: deps.envFile, url }).url;
+    deps.say(`✓ Hub ${stored}`);
+    return stored;
   } catch (error) {
     throw new SetupStop((error as Error).message);
   }
-  return principal;
 }
 
-function origin(url: string): string | undefined {
+async function machineKeys(
+  deps: SetupDeps,
+  stateDir: string,
+  hub: string,
+): Promise<{ roles: AgentRole[]; changed: boolean }> {
+  deps.say("\n5. Machine keys");
+  const check = { url: hubUrlFromThisMachine(hub), whoami: deps.whoami };
+  const roles: AgentRole[] = [];
+  let changed = false;
+  for (const { role } of AGENTS) {
+    const stored = hasMachineKey(stateDir, role);
+    if (stored) {
+      const refusal = await storedKeyRefusal(deps, stateDir, role, check);
+      if (refusal === undefined) {
+        roles.push(role);
+        continue;
+      }
+      deps.say(`  ${refusal} Enter a new one.`);
+    } else if (!(await deps.prompt.confirm(`Does this machine run the ${role}?`))) {
+      deps.say(`  ${role}: off`);
+      continue;
+    }
+    const key = await deps.prompt.secret(
+      `The ${role} machine key for this machine (agm_…, made in the hub's Convex dashboard; not shown):`,
+    );
+    try {
+      const { machine } = await storeMachineKey({ stateDir, role, key, hub: check });
+      deps.say(`✓ ${role} machine key of ${machine} (value not shown)`);
+    } catch (error) {
+      throw new SetupStop((error as Error).message);
+    }
+    roles.push(role);
+    changed = true;
+  }
+  if (roles.length === 0) {
+    throw new SetupStop(
+      "This machine runs no agent. Run setup again, or `pnpm factory machine-key <role>`, with a machine key from the hub's Convex dashboard.",
+    );
+  }
+  return { roles, changed };
+}
+
+async function storedKeyRefusal(
+  deps: SetupDeps,
+  stateDir: string,
+  role: AgentRole,
+  check: { url: string; whoami: Whoami },
+): Promise<string | undefined> {
+  const key = readFileSync(join(stateDir, agentOf(role).machineKeyFile), "utf8").trim();
   try {
-    return new URL(url).origin;
-  } catch {
+    const identity = await check.whoami(check.url, key);
+    if (identity.role !== role) {
+      return `The stored ${role} machine key is the ${identity.role}'s key on ${identity.machine}.`;
+    }
+    deps.say(`✓ ${role} machine key of ${identity.machine}`);
     return undefined;
-  }
-}
-
-async function pairThisMachine(
-  answers: SetupAnswers,
-  deps: SetupDeps,
-  principal: string,
-): Promise<boolean> {
-  deps.say("\n5. Pair this machine");
-  const settings = loadComposeSettings(deps.envFile, {});
-  const bridgeUrl = new URL(settings.BRIDGE_URL ?? "").origin;
-  const pairingAnswer =
-    answers.name !== undefined ||
-    answers.pairingCode !== undefined ||
-    answers.adminSecretFile !== undefined;
-  const keyFile = join(settings.FACTORY_STATE_DIR, AGENT_KEY_FILE);
-  if (isPaired(settings) && !pairingAnswer) {
-    try {
-      await sessionOnBridge(deps, bridgeUrl, keyFile, principal);
-      return false;
-    } catch (error) {
-      if (!(error instanceof AgentSessionRefused)) throw error;
-      deps.say(`  ${error.message}. Pair this machine again.`);
+  } catch (error) {
+    if (error instanceof HubRefusal) {
+      return `The hub refuses the ${role} machine key: ${error.message}.`;
     }
-  }
-  const name =
-    answers.name ??
-    (await deps.prompt.ask(
-      `Name for this machine in the agent registry [${suggestedAgentName(deps.hostname())}]:`,
-      { fallback: suggestedAgentName(deps.hostname()), flag: "--name" },
-    ));
-  if (!machineName.safeParse(name).success) {
-    throw new SetupStop(
-      `"${name}" is not a machine name: use 1 to 40 lowercase letters, digits and inner hyphens.`,
-    );
-  }
-  const code = answers.pairingCode ?? (await pairingCode(answers, deps, bridgeUrl, name));
-  const key = newAgentKey();
-  try {
-    const agent = await pairMachine({
-      bridgeUrl,
-      code,
-      name,
-      publicKey: key.publicKey,
-      fetch: deps.fetch,
-    });
-    storeAgentKey(settings.FACTORY_STATE_DIR, key.pem);
-    deps.say(`✓ Paired ${agent.name} as ${agent.roles.join(", ")} (key ${agent.fingerprint})`);
-  } catch (error) {
-    if (error instanceof PairingFailed) throw new SetupStop(pairingAdvice(error, name));
-    throw error;
-  }
-  try {
-    await sessionOnBridge(deps, bridgeUrl, keyFile, principal);
-  } catch (error) {
-    if (error instanceof AgentSessionRefused) throw new SetupStop(`${error.message}.`);
-    throw error;
-  }
-  return true;
-}
-
-async function pairingCode(
-  answers: SetupAnswers,
-  deps: SetupDeps,
-  bridgeUrl: string,
-  name: string,
-): Promise<string> {
-  const file =
-    answers.adminSecretFile ??
-    (deps.adminSecretFile && existsSync(deps.adminSecretFile) ? deps.adminSecretFile : undefined);
-  if (!file) {
-    return deps.prompt.ask(
-      `Pairing code for ${name} (from \`pnpm factory pair create --name ${name} --agents ${AGENT_ROLES.join(",")}\` on a trusted machine; valid 10 minutes):`,
-      { flag: "--pairing-code" },
-    );
-  }
-  let adminSecret: string;
-  try {
-    adminSecret = readAdminSecret(file);
-  } catch (error) {
-    throw new SetupStop((error as Error).message);
-  }
-  try {
-    const { code } = await createPairingCode({
-      bridgeUrl,
-      adminSecret,
-      name,
-      roles: [...AGENT_ROLES],
-      fetch: deps.fetch,
-    });
-    deps.say(`  Made a pairing code for ${name} with the admin secret in ${resolve(file)}`);
-    return code;
-  } catch (error) {
-    if (error instanceof PairingFailed) throw new SetupStop(pairingAdvice(error, name));
-    throw error;
-  }
-}
-
-async function sessionOnBridge(
-  deps: SetupDeps,
-  bridgeUrl: string,
-  keyFile: string,
-  principal: string,
-): Promise<void> {
-  let key: ReturnType<typeof agentKeyOf>;
-  try {
-    key = agentKeyOf(readFileSync(keyFile, "utf8"), "This machine's agent key");
-  } catch (error) {
-    throw new SetupStop((error as Error).message);
-  }
-  for (const role of AGENT_ROLES) {
-    let session: Awaited<ReturnType<typeof requestSession>>;
-    try {
-      session = await requestSession({ bridgeUrl, key, role, fetch: deps.fetch });
-    } catch (error) {
-      if (error instanceof AgentSessionRefused) throw error;
-      throw new SetupStop(`Cannot get a session from the bridge: ${(error as Error).message}.`);
-    }
-    const actor = await gatewayActor(deps, bridgeUrl, session.token);
-    if (!actor.ok)
-      throw new SetupStop(`The Board gateway refuses this machine's session: ${actor.reason}.`);
-    checkActor(actor.actor, principal, role);
-    deps.say(
-      `✓ This machine is paired as ${session.name} (key ${key.fingerprint}); the ${role} acts as ${actor.actor}`,
-    );
-  }
-}
-
-async function gatewayActor(
-  deps: SetupDeps,
-  bridgeUrl: string,
-  bearer: string,
-): Promise<{ ok: true; actor: string | undefined } | { ok: false; reason: string }> {
-  const me = `${bridgeUrl}${BOARD_GATEWAY_ME}`;
-  let response: Response;
-  try {
-    response = await deps.fetch(me, {
-      headers: { authorization: `Bearer ${bearer}` },
-      signal: AbortSignal.timeout(20_000),
-    });
-  } catch {
-    throw new SetupStop(
-      `Nothing answers at ${me}. Check the bridge URL, and that the bridge is deployed.`,
-    );
-  }
-  if (response.ok) {
-    const { actor } = gatewayIdentity.parse(await response.json());
-    return { ok: true, actor };
-  }
-  if (response.status === 404) {
-    throw new SetupStop(
-      `${me} answers 404: no bridge with a Board gateway is deployed at this URL.`,
-    );
-  }
-  return { ok: false, reason: await refusalReason(response) };
-}
-
-const gatewayIdentity = z.object({ actor: z.string().optional() });
-const bridgeRefusal = z.object({
-  error: z.object({ message: z.string().optional(), code: z.string().optional() }).optional(),
-});
-
-function checkActor(actor: string | undefined, principal: string, role: AgentRole): void {
-  const expected = `${principal}+${role}`;
-  if (actor !== expected) {
-    throw new SetupStop(
-      `The bridge gives the ${role} the actor ${actor}, not ${expected}: the bridge URL and the project id name different Vercel projects. Run setup again with --bridge-url and --project-id of the same project.`,
-    );
-  }
-}
-
-async function refusalReason(response: Response): Promise<string> {
-  try {
-    const body = bridgeRefusal.parse(await response.json());
-    return body.error?.message ?? body.error?.code ?? `answer ${response.status}`;
-  } catch {
-    return `answer ${response.status}`;
+    throw new SetupStop(`Cannot check the ${role} machine key: ${(error as Error).message}.`);
   }
 }

@@ -12,19 +12,17 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import { storeMachineKey } from "./machine-key.ts";
 import {
   bootstrapState,
-  bridgeOrigin,
   type ComposeSettings,
-  checkAgentsStartable,
   checkSecretAccess,
-  configureBoard,
-  configureBridgeAccess,
+  configureHub,
   configureModelApi,
   type HostUser,
   loadComposeSettings,
   readComposeSettings,
-  storeAgentKey,
+  startableAgents,
 } from "./state.ts";
 
 let root: string;
@@ -60,18 +58,20 @@ describe("credential bootstrap", () => {
       read(join(stateDir, "explainer/eve-key")),
     );
     expect(read(join(stateDir, "model-key"))).toBe("");
-    expect(read(join(stateDir, "agent-key"))).toBe("");
-    expect(readdirSync(stateDir).sort()).toEqual([
-      "agent-key",
-      "explainer",
-      "model-key",
-      "reviewer",
-    ]);
+    expect(read(join(stateDir, "reviewer/machine-key"))).toBe("");
+    expect(read(join(stateDir, "explainer/machine-key"))).toBe("");
+    expect(readdirSync(stateDir).sort()).toEqual(["explainer", "model-key", "reviewer"]);
 
     for (const dir of [stateDir, join(stateDir, "reviewer"), join(stateDir, "explainer")]) {
       expect(mode(dir)).toBe(0o700);
     }
-    for (const file of ["reviewer/eve-key", "explainer/eve-key", "model-key", "agent-key"]) {
+    for (const file of [
+      "reviewer/eve-key",
+      "explainer/eve-key",
+      "reviewer/machine-key",
+      "explainer/machine-key",
+      "model-key",
+    ]) {
       expect(mode(join(stateDir, file))).toBe(0o400);
     }
     expect(result.created).toBe(true);
@@ -159,24 +159,22 @@ describe("credential bootstrap", () => {
     expect(() => bootstrapState({ stateDir, envFile })).toThrow(/permissions/i);
   });
 
-  it("moves the machine keys out of the reviewer's folder, keeping their contents", () => {
+  it("moves the model API key out of the reviewer's folder, keeping its contents", () => {
     bootstrapState({ stateDir, envFile, host: mac });
     configureModelApi({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
-    storeAgentKey(stateDir, "agent-pem");
-    for (const file of ["model-key", "agent-key"]) {
-      const contents = read(join(stateDir, file));
-      chmodSync(join(stateDir, file), 0o600);
-      renameSync(join(stateDir, file), join(stateDir, "reviewer", file));
-      writeFileSync(join(stateDir, file), "", { mode: 0o400 });
-      expect(read(join(stateDir, "reviewer", file))).toBe(contents);
-    }
+    chmodSync(join(stateDir, "model-key"), 0o600);
+    renameSync(join(stateDir, "model-key"), join(stateDir, "reviewer", "model-key"));
+    writeFileSync(join(stateDir, "model-key"), "", { mode: 0o400 });
     writeFileSync(envFile, `FACTORY_STATE_DIR=${stateDir}\nREVIEWER_UID=1000\nREVIEWER_GID=1000\n`);
 
     bootstrapState({ stateDir, envFile, host: mac });
 
     expect(read(join(stateDir, "model-key"))).toBe("issued-key-1\n");
-    expect(read(join(stateDir, "agent-key"))).toBe("agent-pem\n");
-    expect(readdirSync(join(stateDir, "reviewer")).sort()).toEqual(["control", "eve-key"]);
+    expect(readdirSync(join(stateDir, "reviewer")).sort()).toEqual([
+      "control",
+      "eve-key",
+      "machine-key",
+    ]);
     expect(readComposeSettings(envFile)).not.toHaveProperty("REVIEWER_UID");
     expect(readComposeSettings(envFile)).toMatchObject({ FACTORY_UID: "1000" });
   });
@@ -224,128 +222,102 @@ describe("loading Compose settings", () => {
   });
 });
 
-describe("reviewer Board setup", () => {
-  const PRINCIPAL = "vercel:project:prj_bridge:production";
-  const PRODUCER = `${PRINCIPAL}+bridge`;
+describe("the hub URL", () => {
+  const HUB_URL = "https://happy-otter-123.convex.cloud";
 
-  it("bootstraps no Board credential, leaving the Board worker off", () => {
+  it("records the hub's origin as a setting that bootstrap keeps", () => {
     bootstrapState({ stateDir, envFile, host: mac });
+    expect(readComposeSettings(envFile).HUB_URL).toBeUndefined();
 
-    expect(readComposeSettings(envFile).BOARD_CHANNEL).toBeUndefined();
+    expect(configureHub({ envFile, url: `${HUB_URL}/` })).toEqual({ url: HUB_URL });
+    expect(readComposeSettings(envFile).HUB_URL).toBe(HUB_URL);
+
+    bootstrapState({ stateDir, envFile, host: mac });
+    expect(loadComposeSettings(envFile, {}).HUB_URL).toBe(HUB_URL);
   });
 
-  it("writes the review channel and the bridge producer actor for a bridge principal or that actor", () => {
+  it("accepts https, and plain http only for a hub on this machine", () => {
     bootstrapState({ stateDir, envFile, host: mac });
-
-    expect(configureBoard({ envFile, channel: "review", producer: PRINCIPAL })).toEqual({
-      trustedProducer: PRODUCER,
-    });
-    expect(readComposeSettings(envFile)).toMatchObject({
-      BOARD_CHANNEL: "review",
-      BOARD_TRUSTED_PRODUCER: PRODUCER,
-    });
-    configureBoard({ envFile, channel: "review", producer: PRODUCER });
-    expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBe(PRODUCER);
-  });
-
-  it("keeps the Board settings across bootstrap", () => {
-    bootstrapState({ stateDir, envFile, host: mac });
-    configureBoard({ envFile, channel: "review", producer: PRINCIPAL });
-
-    bootstrapState({ stateDir, envFile, host: mac });
-
-    expect(loadComposeSettings(envFile, {})).toMatchObject({
-      BOARD_CHANNEL: "review",
-      BOARD_TRUSTED_PRODUCER: PRODUCER,
-    });
-  });
-
-  it("refuses a producer given as a handle or as any actor but the bridge producer", () => {
-    bootstrapState({ stateDir, envFile, host: mac });
-
-    for (const producer of ["bridge", `${PRINCIPAL}+reviewer`, `${PRINCIPAL}+acceptance-bridge`]) {
-      expect(() => configureBoard({ envFile, channel: "review", producer }), producer).toThrow(
-        /principal/,
-      );
+    for (const url of [HUB_URL, "http://127.0.0.1:3210", "http://host.docker.internal:3210"]) {
+      expect(() => configureHub({ envFile, url }), url).not.toThrow();
     }
-    expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBeUndefined();
+    for (const url of ["http://hub.example.test", "ftp://hub.example.test", "not a url"]) {
+      expect(() => configureHub({ envFile, url }), url).toThrow(/HUB_URL|hub URL/);
+    }
+  });
+
+  it("refuses a hub URL with a path, a query or credentials", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    for (const url of [
+      `${HUB_URL}/api/query`,
+      `${HUB_URL}/?key=1`,
+      "https://user:pass@happy-otter-123.convex.cloud",
+    ]) {
+      expect(() => configureHub({ envFile, url }), url).toThrow(/plain/);
+    }
+    expect(readComposeSettings(envFile).HUB_URL).toBeUndefined();
+  });
+
+  it("drops the bridge and Vercel Board settings at bootstrap", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    appendFileSync(
+      envFile,
+      "BRIDGE_URL=https://bridge.example.test/api/github/repository-access\nBOARD_CHANNEL=review\nBOARD_TRUSTED_PRODUCER=vercel:project:prj_x:production+bridge\n",
+    );
+
+    bootstrapState({ stateDir, envFile, host: mac });
+
+    const settings = readComposeSettings(envFile);
+    expect(settings).not.toHaveProperty("BRIDGE_URL");
+    expect(settings).not.toHaveProperty("BOARD_CHANNEL");
+    expect(settings).not.toHaveProperty("BOARD_TRUSTED_PRODUCER");
   });
 });
 
 describe("starting the agents", () => {
+  const KEY = `agm_${"A".repeat(43)}`;
   const bootstrapped = () => {
     bootstrapState({ stateDir, envFile, host: mac });
     configureModelApi({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
     return () => loadComposeSettings(envFile, {});
   };
+  const roles = (settings: ComposeSettings) => startableAgents(settings).map((a) => a.role);
 
   it("refuses to start without the model API and its key, naming the fix", () => {
     bootstrapState({ stateDir, envFile, host: mac });
-    configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
+    configureHub({ envFile, url: "https://happy-otter-123.convex.cloud" });
 
-    const start = () => checkAgentsStartable(loadComposeSettings(envFile, {}));
+    const start = () => startableAgents(loadComposeSettings(envFile, {}));
     expect(start).toThrow(/MODEL_API_URL.*model API key.*model-api --url/s);
   });
 
-  it("refuses to start without the bridge URL and a paired agent key, naming the fix", () => {
+  it("refuses to start without HUB_URL, naming the fix", async () => {
     const settings = bootstrapped();
+    await storeMachineKey({ stateDir, role: "reviewer", key: KEY });
 
-    expect(() => checkAgentsStartable(settings())).toThrow(
-      /BRIDGE_URL.*not paired.*pnpm factory setup/s,
+    expect(() => startableAgents(settings())).toThrow(
+      /HUB_URL is not set.*pnpm factory setup --hub-url/s,
     );
   });
 
-  it("starts with the bridge URL and a paired agent key", () => {
+  it("refuses to start when no agent has a machine key, naming the fix", () => {
     const settings = bootstrapped();
-    configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
-    storeAgentKey(stateDir, "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----");
+    configureHub({ envFile, url: "https://happy-otter-123.convex.cloud" });
 
-    expect(() => checkAgentsStartable(settings())).not.toThrow();
-    expect(mode(join(stateDir, "agent-key"))).toBe(0o400);
+    expect(() => startableAgents(settings())).toThrow(
+      /no agent has a machine key.*pnpm factory machine-key <role>/s,
+    );
   });
 
-  it("refuses to start with a bridge URL but no agent key", () => {
+  it("starts only the agents that have a machine key", async () => {
     const settings = bootstrapped();
-    appendFileSync(
-      envFile,
-      "BRIDGE_URL=https://bridge.example.test/api/github/repository-access\n",
-    );
+    configureHub({ envFile, url: "https://happy-otter-123.convex.cloud" });
+    await storeMachineKey({ stateDir, role: "explainer", key: KEY });
 
-    expect(() => checkAgentsStartable(settings())).toThrow(/not paired/);
-    expect(() => checkAgentsStartable(settings())).not.toThrow(/BRIDGE_URL/);
-  });
-});
+    expect(roles(settings())).toEqual(["explainer"]);
 
-describe("the bridge URL", () => {
-  const URL = "https://bridge.example.test/api/github/repository-access";
-
-  it("records the bridge's repository-access URL as a setting that bootstrap keeps", () => {
-    bootstrapState({ stateDir, envFile, host: mac });
-    expect(readComposeSettings(envFile).BRIDGE_URL).toBeUndefined();
-
-    expect(configureBridgeAccess({ envFile, url: "https://bridge.example.test" })).toEqual({
-      url: URL,
-    });
-    expect(readComposeSettings(envFile).BRIDGE_URL).toBe(URL);
-
-    bootstrapState({ stateDir, envFile, host: mac });
-    expect(loadComposeSettings(envFile, {}).BRIDGE_URL).toBe(URL);
-  });
-
-  it("refuses a bridge URL that is not HTTPS", () => {
-    bootstrapState({ stateDir, envFile, host: mac });
-    expect(() => configureBridgeAccess({ envFile, url: "http://bridge.example.test" })).toThrow(
-      /https/,
-    );
-    expect(readComposeSettings(envFile).BRIDGE_URL).toBeUndefined();
-  });
-
-  it("gives the admin commands only an HTTPS bridge origin, from --url or the setting", () => {
-    bootstrapState({ stateDir, envFile, host: mac });
-    expect(() => bridgeOrigin(envFile, "http://bridge.example.test")).toThrow(/https/);
-
-    configureBridgeAccess({ envFile, url: "https://bridge.example.test" });
-    expect(bridgeOrigin(envFile, undefined)).toBe("https://bridge.example.test");
+    await storeMachineKey({ stateDir, role: "reviewer", key: KEY });
+    expect(roles(settings())).toEqual(["reviewer", "explainer"]);
   });
 });
 

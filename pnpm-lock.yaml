@@ -99,19 +99,21 @@ importers:
       '@access-guild/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@access-guild/hub':
+        specifier: workspace:*
+        version: link:../hub
       '@commander-js/extra-typings':
         specifier: 15.1.0
         version: 15.1.0(commander@15.1.0)
       commander:
         specifier: 15.1.0
         version: 15.1.0
+      convex:
+        specifier: 1.51.1
+        version: 1.51.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
-    devDependencies:
-      '@access-guild/bridge':
-        specifier: workspace:*
-        version: link:../bridge
 
   apps/hub:
     dependencies:
