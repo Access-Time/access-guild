@@ -11,7 +11,6 @@
     "./review-report": "./src/review-report.ts",
     "./pull-request-task": "./src/pull-request-task.ts",
     "./walkthrough-report": "./src/walkthrough-report.ts",
-    "./agent-pairing": "./src/agent-pairing.ts",
     "./agent-roles": "./src/agent-roles.ts",
     "./agent-control": "./src/agent-control.ts",
     "./report-binding": "./src/report-binding.ts"

@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatWalkthroughResult,
   parseWalkthroughReport,
-  parseWalkthroughResult,
   WALKTHROUGH_REPORT_SCHEMA,
-  WALKTHROUGH_RESULT_SCHEMA,
   type WalkthroughReport,
 } from "./walkthrough-report.ts";
 
@@ -43,14 +40,5 @@ describe("walkthrough report accepted on an explain task", () => {
   it("rejects a report without its binding", () => {
     const { binding: _, ...unbound } = report;
     expect(() => parseWalkthroughReport(unbound)).toThrow();
-  });
-
-  it("round-trips the completion result that names the stored report", () => {
-    const result = {
-      schema: WALKTHROUGH_RESULT_SCHEMA,
-      attemptId: report.binding.attemptId,
-      report: { message: "msg_1", attachment: "att_1", sha256: "c".repeat(64) },
-    } as const;
-    expect(parseWalkthroughResult(formatWalkthroughResult(result))).toEqual(result);
   });
 });

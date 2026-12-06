@@ -145,14 +145,11 @@ const flags = (extra: Partial<SetupAnswers> = {}): SetupAnswers => ({
 const BOTH_ROLES: Answer[] = [true, REVIEWER_KEY, true, EXPLAINER_KEY];
 
 describe("pnpm factory setup: prerequisites", () => {
-  it.each([
-    ["22.22.0", /Node 24/],
-    ["24.5.0", /Node 24\.5.*later Node 24/s],
-  ])("refuses Node %s before it writes anything", async (node, message) => {
-    const { passed, output } = await run(flags(), { node });
+  it("refuses a Node other than 24 before it writes anything", async () => {
+    const { passed, output } = await run(flags(), { node: "22.22.0" });
 
     expect(passed).toBe(false);
-    expect(output).toMatch(message);
+    expect(output).toMatch(/Node 24/);
     expect(existsSync(envFile)).toBe(false);
   });
 
@@ -181,7 +178,6 @@ describe("pnpm factory setup: first run", () => {
     const env = readComposeSettings(envFile);
     expect(env.MODEL_API_URL).toBe(ENDPOINT);
     expect(env.HUB_URL).toBe(HUB_URL);
-    expect(env).not.toHaveProperty("BRIDGE_URL");
     expect(storedKey("reviewer")).toBe(REVIEWER_KEY);
     expect(storedKey("explainer")).toBe(EXPLAINER_KEY);
     expect(statSync(machineKeyFile("reviewer")).mode & 0o777).toBe(0o400);

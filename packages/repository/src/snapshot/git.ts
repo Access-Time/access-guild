@@ -62,7 +62,7 @@ const HARDENED: Record<string, string> = {
   "advice.detachedHead": "false",
 };
 
-const STRIPPED = /^(GIT_|BOARD_|HUB_|MACHINE_KEY|SSH_ASKPASS$|XDG_CONFIG_HOME$)/;
+const STRIPPED = /^(GIT_|HUB_|MACHINE_KEY|SSH_ASKPASS$|XDG_CONFIG_HOME$)/;
 
 function environment(config: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};

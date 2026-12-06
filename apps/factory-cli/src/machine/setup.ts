@@ -97,14 +97,9 @@ export async function setup(answers: SetupAnswers, deps: SetupDeps): Promise<boo
 
 function checkPrerequisites(deps: SetupDeps): void {
   deps.say("1. Prerequisites");
-  const [major, minor] = deps.nodeVersion.split(".").map(Number);
+  const [major] = deps.nodeVersion.split(".").map(Number);
   if (major !== 24) {
     throw new SetupStop(`Node ${deps.nodeVersion} found; the factory needs Node 24.`);
-  }
-  if (minor === 5) {
-    throw new SetupStop(
-      "Node 24.5 breaks Board's local backend (`column index out of range`); install a later Node 24 release.",
-    );
   }
   const docker = deps.dockerProblem();
   if (docker) throw new SetupStop(docker);
