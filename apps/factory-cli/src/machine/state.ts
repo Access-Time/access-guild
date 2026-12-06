@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { AgentRole } from "@access-guild/contracts/agent-pairing";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import { AGENTS, type Agent } from "./agents.ts";
 
 export interface ComposeSettings {

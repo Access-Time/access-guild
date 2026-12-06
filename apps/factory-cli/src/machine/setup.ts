@@ -5,7 +5,7 @@ import {
   agentKeyOf,
   requestSession,
 } from "@access-guild/agent-runtime/agent-session";
-import { AGENT_ROLES, type AgentRole, agentName } from "@access-guild/contracts/agent-pairing";
+import { AGENT_ROLES, type AgentRole, machineName } from "@access-guild/contracts/agent-roles";
 import { z } from "zod";
 import type { Versions } from "../docker/client.ts";
 import { AGENTS } from "./agents.ts";
@@ -347,7 +347,7 @@ async function pairThisMachine(
       `Name for this machine in the agent registry [${suggestedAgentName(deps.hostname())}]:`,
       { fallback: suggestedAgentName(deps.hostname()), flag: "--name" },
     ));
-  if (!agentName.safeParse(name).success) {
+  if (!machineName.safeParse(name).success) {
     throw new SetupStop(
       `"${name}" is not a machine name: use 1 to 40 lowercase letters, digits and inner hyphens.`,
     );

@@ -7,12 +7,8 @@ import {
   timingSafeEqual,
   verify,
 } from "node:crypto";
-import {
-  AGENT_ROLES,
-  type AgentRole,
-  PAIRING_CODE_TTL_S,
-  SESSION_TTL_S,
-} from "@access-guild/contracts/agent-pairing";
+import { PAIRING_CODE_TTL_S, SESSION_TTL_S } from "@access-guild/contracts/agent-pairing";
+import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-roles";
 
 export const MIN_SECRET_LENGTH = 32;
 

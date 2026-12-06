@@ -1,5 +1,5 @@
 import { parseReviewTaskText, type ReviewRequest } from "@access-guild/contracts";
-import type { AgentRole } from "@access-guild/contracts/agent-pairing";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import { EXPLAIN_TASK_KIND, REVIEW_TASK_KIND } from "@access-guild/contracts/pull-request-task";
 import { type Board, BoardError } from "@vercel/board";
 import { z } from "zod";

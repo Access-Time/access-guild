@@ -11,7 +11,7 @@ import {
   GATEWAY_ADMIN_SECRET,
   startBoardGateway,
 } from "@access-guild/bridge/testing/board-gateway";
-import type { AgentRole } from "@access-guild/contracts/agent-pairing";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   agentsTable,

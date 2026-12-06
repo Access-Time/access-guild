@@ -9,9 +9,7 @@ import {
   requestSession,
 } from "@access-guild/agent-runtime/agent-session";
 import {
-  AGENT_ROLES,
   AGENTS_ROUTE,
-  type AgentRole,
   type AgentView,
   agentKeyFingerprint,
   agentsResponse,
@@ -20,6 +18,7 @@ import {
   revokeResponse,
   rotationChallenge,
 } from "@access-guild/contracts/agent-pairing";
+import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-roles";
 import {
   AGENT_KEY_FILE,
   type ComposeSettings,

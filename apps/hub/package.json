@@ -1,0 +1,25 @@
+{
+  "name": "@access-guild/hub",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./api": "./convex/_generated/api.js"
+  },
+  "scripts": {
+    "codegen": "convex codegen --system-udfs --typecheck disable",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@access-guild/contracts": "workspace:*",
+    "convex": "1.51.1"
+  },
+  "devDependencies": {
+    "convex-test": "0.0.76",
+    "vite": "8.3.8"
+  }
+}

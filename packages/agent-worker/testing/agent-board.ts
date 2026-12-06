@@ -9,7 +9,8 @@ import {
   type ServedBoardGateway,
   serveBoardGateway,
 } from "@access-guild/bridge/testing/board-gateway";
-import { type AgentRole, agentKeyFingerprint } from "@access-guild/contracts/agent-pairing";
+import { agentKeyFingerprint } from "@access-guild/contracts/agent-pairing";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import { type Board, board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { gatewayBoard } from "../src/board/board-gateway.ts";

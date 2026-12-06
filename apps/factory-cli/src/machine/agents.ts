@@ -1,5 +1,5 @@
 import { DEFAULT_MODEL } from "@access-guild/agent-runtime/model-api";
-import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-pairing";
+import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-roles";
 
 interface AgentSpec {
   defaultModel: string;

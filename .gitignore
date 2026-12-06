@@ -12,3 +12,4 @@ __pycache__/
 # Runtime secret state and generated Compose settings (never commit)
 .state/
 .env
+.env.local

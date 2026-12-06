@@ -5,7 +5,7 @@ import {
   readAgentKey,
 } from "@access-guild/agent-runtime/agent-session";
 import { agentSecretFiles } from "@access-guild/agent-runtime/credentials";
-import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-pairing";
+import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-roles";
 import type { Board } from "@vercel/board";
 import { renewingGatewayBoard } from "./board-gateway.ts";
 

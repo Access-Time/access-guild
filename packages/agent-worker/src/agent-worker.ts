@@ -6,7 +6,7 @@ import {
 import type { EveSessions } from "@access-guild/agent-runtime/eve-session";
 import type { ReadEntry } from "@access-guild/agent-runtime/read-log";
 import { writableDirProblem } from "@access-guild/agent-runtime/writable-dir";
-import type { AgentRole } from "@access-guild/contracts/agent-pairing";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import type { z } from "zod";
 import { type BoardRuntimeOptions, startBoardRuntime } from "./agent/board-runtime.ts";
 import { AnalysisError, checkedSession } from "./agent/checked-session.ts";

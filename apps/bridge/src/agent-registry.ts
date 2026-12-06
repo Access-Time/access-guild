@@ -2,10 +2,10 @@ import {
   type AgentView,
   agentFingerprint,
   agentKeyFingerprint,
-  agentName,
   agentPublicKey,
   agentRoles,
 } from "@access-guild/contracts/agent-pairing";
+import { machineName } from "@access-guild/contracts/agent-roles";
 import type { Board, MessageView } from "@vercel/board";
 import { z } from "zod";
 
@@ -20,7 +20,7 @@ const MAX_PAGES = 20;
 
 const record = z.object({
   schema: z.literal("agent-record/v1"),
-  name: agentName,
+  name: machineName,
   roles: agentRoles,
   publicKey: agentPublicKey,
   fingerprint: agentFingerprint,

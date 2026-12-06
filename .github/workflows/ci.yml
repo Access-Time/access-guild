@@ -19,6 +19,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm validate
+      - name: Hub generated code is current
+        run: |
+          pnpm --filter @access-guild/hub codegen
+          git add --intent-to-add apps/hub/convex/_generated
+          git diff --exit-code -- apps/hub/convex/_generated
 
   runtime-image:
     runs-on: ubuntu-latest

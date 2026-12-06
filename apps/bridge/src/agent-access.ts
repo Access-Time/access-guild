@@ -1,4 +1,4 @@
-import type { AgentRole } from "@access-guild/contracts/agent-pairing";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import { MIN_SECRET_LENGTH, readSessionToken } from "./agent-credentials.ts";
 
 export interface AgentAccessConfig {

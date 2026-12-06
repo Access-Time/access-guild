@@ -1,10 +1,10 @@
 import { generateKeyPairSync, type KeyObject, randomBytes, sign } from "node:crypto";
 import {
-  type AgentRole,
   agentKeyFingerprint,
   rotationChallenge,
   sessionChallenge,
 } from "@access-guild/contracts/agent-pairing";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import { type Board, board } from "@vercel/board";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {

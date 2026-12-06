@@ -1,22 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { AGENT_ROLES, type AgentRole, agentRole, machineName } from "./agent-roles.ts";
 
 export const AGENTS_ROUTE = "/api/agents";
-
-export const AGENT_ROLES = ["reviewer", "explainer"] as const;
-export type AgentRole = (typeof AGENT_ROLES)[number];
 
 export const PAIRING_CODE_TTL_S = 600;
 export const SESSION_TTL_S = 900;
 export const SIGNATURE_WINDOW_S = 120;
 
-export const agentName = z
-  .string()
-  .regex(
-    /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/,
-    "a machine name is 1 to 40 lowercase letters, digits and inner hyphens",
-  );
-export const agentRole = z.enum(AGENT_ROLES);
 export const agentRoles = z
   .array(agentRole)
   .min(1)
@@ -35,20 +26,20 @@ export function agentKeyFingerprint(publicKey: string): string {
     .slice(0, 16);
 }
 
-export const pairingCodeRequest = z.object({ name: agentName, roles: agentRoles }).strict();
+export const pairingCodeRequest = z.object({ name: machineName, roles: agentRoles }).strict();
 export const pairingCodeResponse = z.object({
   code: z.string(),
-  name: agentName,
+  name: machineName,
   roles: agentRoles,
   expiresAt: z.string(),
 });
 
 export const pairRequest = z
-  .object({ code: z.string().min(1).max(32), name: agentName, publicKey: agentPublicKey })
+  .object({ code: z.string().min(1).max(32), name: machineName, publicKey: agentPublicKey })
   .strict();
 
 export const agentView = z.object({
-  name: agentName,
+  name: machineName,
   roles: agentRoles,
   fingerprint: agentFingerprint,
   pairedAt: z.string(),
@@ -64,7 +55,7 @@ export const sessionRequest = z
 export const sessionResponse = z.object({
   token: z.string(),
   expiresAt: z.string(),
-  name: agentName,
+  name: machineName,
   role: agentRole,
   fingerprint: agentFingerprint,
 });
@@ -83,8 +74,8 @@ export const rotateRequest = z
 
 export const agentsResponse = z.object({ agents: z.array(agentView) });
 
-export const revokeRequest = z.object({ name: agentName }).strict();
-export const revokeResponse = z.object({ name: agentName, revoked: z.array(agentFingerprint) });
+export const revokeRequest = z.object({ name: machineName }).strict();
+export const revokeResponse = z.object({ name: machineName, revoked: z.array(agentFingerprint) });
 
 export function sessionChallenge(input: {
   fingerprint: string;

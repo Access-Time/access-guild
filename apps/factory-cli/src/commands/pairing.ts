@@ -1,4 +1,4 @@
-import { AGENT_ROLES } from "@access-guild/contracts/agent-pairing";
+import { AGENT_ROLES } from "@access-guild/contracts/agent-roles";
 import type { Command } from "@commander-js/extra-typings";
 import {
   agentsTable,

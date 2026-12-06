@@ -1,4 +1,8 @@
-import { AGENT_ROLES, type AgentRole, agentName } from "@access-guild/contracts/agent-pairing";
+import {
+  AGENT_ROLES,
+  type AgentRole,
+  machineName as machineNameRule,
+} from "@access-guild/contracts/agent-roles";
 import { InvalidArgumentError, Option } from "@commander-js/extra-typings";
 
 export function positiveInt(value: string): number {
@@ -7,7 +11,7 @@ export function positiveInt(value: string): number {
 }
 
 export function machineName(value: string): string {
-  if (!agentName.safeParse(value).success) {
+  if (!machineNameRule.safeParse(value).success) {
     throw new InvalidArgumentError(
       `"${value}" is not a machine name: use 1 to 40 lowercase letters, digits and inner hyphens.`,
     );
