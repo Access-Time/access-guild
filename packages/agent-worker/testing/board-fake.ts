@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { ReviewRequest } from "@access-guild/contracts";
 import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import type { RefusalCode } from "@access-guild/contracts/refusal";
 import type { ReportBinding } from "@access-guild/contracts/report-binding";
 import { type ReviewReport, reviewReport } from "@access-guild/contracts/review-report";
 import { walkthroughReport } from "@access-guild/contracts/walkthrough-report";
@@ -12,7 +13,6 @@ import {
   type CompletionSummary,
   type ExecutionBudget,
   type HeldTask,
-  type RefusalCode,
   type RepositoryGrant,
   type TaskKind,
   type TaskState,
@@ -287,7 +287,7 @@ export function startBoardFake(): BoardFake {
       endAttemptRecord(task, held, {
         attemptId: open,
         outcome: "lost",
-        cause: "lease expired",
+        cause: deadlinePassed(task.budget, now) ? "the deadline passed" : "lease expired",
         sessions: [],
       });
     }

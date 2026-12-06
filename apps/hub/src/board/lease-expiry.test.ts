@@ -100,6 +100,40 @@ describe("lease expiry", () => {
     expect(stored.failure).toEqual({ reason: "execution budget spent: the deadline passed" });
   });
 
+  it("names the deadline as the cause when the lease ends at the deadline", async () => {
+    const t = hubTest();
+    const held = await heldTask(t, { kind: "review" }, { leaseMs: 5 * MINUTE, deadlineMs: MINUTE });
+    const { attemptId } = await startAttempt(t, held);
+
+    await passTime(t, MINUTE + 1_000);
+
+    expect(await storedTask(t, held.taskId)).toMatchObject({
+      state: "failed",
+      failure: {
+        reason: "execution budget spent: the deadline passed",
+        marker: "review-incomplete",
+      },
+    });
+    expect((await taskEvents(t, held.taskId)).slice(-3)).toEqual([
+      { type: "lease-expired", agent: held.agent, epoch: 1, data: { until: held.until } },
+      {
+        type: "attempt-ended",
+        agent: held.agent,
+        epoch: 1,
+        data: { attemptId, outcome: "lost", cause: "the deadline passed", sessions: [] },
+      },
+      {
+        type: "failed",
+        agent: held.agent,
+        epoch: 1,
+        data: {
+          reason: "execution budget spent: the deadline passed",
+          marker: "review-incomplete",
+        },
+      },
+    ]);
+  });
+
   it("does nothing for a renewed lease", async () => {
     const t = hubTest();
     const held = await heldTask(t, { kind: "review" }, { leaseMs: MINUTE });

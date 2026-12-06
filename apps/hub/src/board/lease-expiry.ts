@@ -1,7 +1,7 @@
 import type { Id } from "../../convex/_generated/dataModel.js";
 import { endAttemptRecord, openAttempt } from "./attempt-history.ts";
 import type { BoardMutation } from "./board-mutation.ts";
-import { budgetFailure, spentBudget } from "./budget.ts";
+import { budgetFailure, deadlinePassed, spentBudget } from "./budget.ts";
 import { failTask } from "./task-failure.ts";
 
 export async function expireLease(
@@ -22,7 +22,7 @@ export async function expireLease(
       ...event,
       attemptId: open,
       outcome: "lost",
-      cause: "lease expired",
+      cause: deadlinePassed(task.budget, now) ? "the deadline passed" : "lease expired",
       sessions: [],
     });
   }

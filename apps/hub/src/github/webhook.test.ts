@@ -360,6 +360,45 @@ describe("following the latest PR snapshot", () => {
     ).toEqual({ code: "claim-lost", reason: "the task was canceled" });
   });
 
+  it("ends the open attempt of a superseded claimed task as lost", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    const { agent, key } = await machineKeyFor(t, "laptop", "reviewer");
+    const held = await claimAs(t, {
+      taskId: (await taskFor("review", HEAD))?._id as Id<"tasks">,
+      machineKey: key,
+      agent,
+    });
+    const { attemptId } = await t.mutation(api.board.startAttempt, {
+      machineKey: key,
+      taskId: held.taskId,
+      epoch: held.epoch,
+    });
+    pushHead(NEXT);
+
+    await deliver(t, pullRequestEvent(OPENED, { action: "synchronize" }));
+
+    const events = await eventsOf(held.taskId);
+    expect(events.map((event) => event.type)).toEqual([
+      "created",
+      "claimed",
+      "attempt-started",
+      "superseded",
+      "attempt-ended",
+      "canceled",
+    ]);
+    expect(events.find((event) => event.type === "attempt-ended")).toEqual({
+      type: "attempt-ended",
+      agent,
+      epoch: held.epoch,
+      data: {
+        attemptId,
+        outcome: "lost",
+        cause: `superseded by head ${NEXT}`,
+        sessions: [],
+      },
+    });
+  });
+
   it.each(["review", "explain"] as const)(
     "marks a completed %s task of an older head without canceling it",
     async (kind) => {

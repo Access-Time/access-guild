@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../../convex/_generated/dataModel.js";
 import type { DatabaseReader, DatabaseWriter } from "../../convex/_generated/server.js";
 import type { TaskKind } from "../../convex/schema.ts";
+import { endAttemptRecord, openAttempt } from "../board/attempt-history.ts";
 import type { PullRequestHead } from "./task-admission.ts";
 
 async function currentTask(
@@ -40,12 +41,23 @@ export async function supersedeTasks(
       await db.insert("taskEvents", { ...event, type: "superseded", data: mark });
     }
     if (task.state === "ready" || task.state === "claimed") {
+      const reason = `superseded by head ${head}`;
+      const claim = task.claim;
+      const open = claim === undefined ? null : await openAttempt(db, id, claim.epoch);
+      if (claim !== undefined && open !== null) {
+        await endAttemptRecord(db, {
+          task: id,
+          agent: claim.agent,
+          epoch: claim.epoch,
+          at: now,
+          attemptId: open,
+          outcome: "lost",
+          cause: reason,
+          sessions: [],
+        });
+      }
       await db.patch(id, { state: "canceled", claim: undefined });
-      await db.insert("taskEvents", {
-        ...event,
-        type: "canceled",
-        data: { reason: `superseded by head ${head}` },
-      });
+      await db.insert("taskEvents", { ...event, type: "canceled", data: { reason } });
     }
   }
   return superseded;
