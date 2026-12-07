@@ -24,7 +24,7 @@ import { storeMachineKey } from "../src/machine/machine-key.ts";
 import { bootstrapState, MODEL_KEY_FILE, replaceSecret } from "../src/machine/state.ts";
 import { type AcceptanceCompose, acceptanceCompose } from "./acceptance-compose.ts";
 import { type GitHubHttp, serveGitHubDouble } from "./github-http.ts";
-import { freePort, type LocalConvex, startLocalConvex } from "./local-convex.ts";
+import { type LocalConvex, startLocalConvex } from "./local-convex.ts";
 import { type ModelApiDouble, type ModelScript, startModelApiDouble } from "./model-api-double.ts";
 import { makeThrowawayCa } from "./throwaway-ca.ts";
 
@@ -247,7 +247,6 @@ beforeAll(async () => {
     stateDir,
     envFile,
     models: MODELS,
-    ports: { reviewer: String(await freePort()), explainer: String(await freePort()) },
   });
   replaceSecret(join(stateDir, MODEL_KEY_FILE), `${modelKey}\n`);
   const hubPort = new URL(hub.url).port;

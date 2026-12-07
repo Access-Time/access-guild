@@ -20,14 +20,13 @@ export function agentStatusOf(
   return { state, since: "2026-12-04T00:00:00.000Z", intentAt, problems };
 }
 
-const NO_SCRIPTS = (): string => {
+export type AgentScript = (service: string, input: string | undefined) => string;
+
+const NO_SCRIPTS: AgentScript = () => {
   throw new Error("The fake runs no scripts in agents.");
 };
 
-export function fakeDocker(
-  services: FakeServices,
-  script: (service: string) => string = NO_SCRIPTS,
-) {
+export function fakeDocker(services: FakeServices, script: AgentScript = NO_SCRIPTS) {
   const events: string[] = [];
   const reads = new Map<string, number>();
   const service = (name: string): FakeService => {
@@ -56,6 +55,17 @@ export function fakeDocker(
         return { ok: true, stdout: `${JSON.stringify(current.status())}\n`, stderr: "" };
     }
   };
+  const run = (name: string, input: string | undefined): ExecResult => {
+    const current = service(name);
+    if (current.kind === "stopped" || current.kind === "restarting") {
+      return { ok: false, stdout: "", stderr: `service "${name}" is not running\n` };
+    }
+    try {
+      return { ok: true, stdout: script(name, input), stderr: "" };
+    } catch (error) {
+      return { ok: false, stdout: "", stderr: (error as Error).message };
+    }
+  };
   const docker: DockerClient = {
     compose: {
       up: async (options) => {
@@ -63,10 +73,14 @@ export function fakeDocker(
       },
       down: async () => {},
       containerId: (name) => (service(name).kind === "stopped" ? undefined : `${name}-id`),
-      exec: (name) => script(name),
-      tryExec(name, command) {
+      exec(name, _command, input) {
+        const result = run(name, input);
+        if (!result.ok) throw new Error(result.stderr);
+        return result.stdout;
+      },
+      tryExec(name, command, input) {
         events.push(`exec ${name} ${command.join(" ")}`);
-        return stateFile(name);
+        return command[0] === "cat" ? stateFile(name) : run(name, input);
       },
       statusTable: () => "",
     },

@@ -1,9 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { type EveDouble, type EveSession, startEveDouble } from "../../testing/eve-double.ts";
 import { agentStatusOf, type FakeService, fakeDocker } from "../../testing/fake-docker.ts";
 import { type Agent, agentOf } from "../machine/agents.ts";
 import type { ComposeSettings } from "../machine/state.ts";
@@ -11,12 +7,8 @@ import { ranOnModel, verify } from "./verify.ts";
 
 const REVIEWER = agentOf("reviewer");
 const MODEL = REVIEWER.defaultModel;
-const SECOND: Agent = {
-  ...REVIEWER,
-  service: "second",
-  portSetting: "SECOND_PORT",
-  eveKeyFile: "second/eve-key",
-};
+const SECOND: Agent = { ...REVIEWER, service: "second" };
+const SETTINGS = { FACTORY_STATE_DIR: "/unused" } as ComposeSettings;
 
 const servedProbe = {
   missing: 401,
@@ -32,59 +24,12 @@ const helloWorld = [
   fact("turn.settled", { outcome: "completed" }),
 ];
 
-let stateDir: string;
-let server: Server | undefined;
-let sessions: number;
+let eve: EveDouble | undefined;
 
-beforeEach(() => {
-  stateDir = mkdtempSync(join(tmpdir(), "factory-verify-"));
-  sessions = 0;
-  for (const agent of [REVIEWER, SECOND]) {
-    const keyFile = join(stateDir, agent.eveKeyFile);
-    mkdirSync(dirname(keyFile), { recursive: true });
-    writeFileSync(keyFile, "eve-key\n");
-  }
+afterEach(async () => {
+  await eve?.close();
+  eve = undefined;
 });
-
-afterEach(() => {
-  server?.close();
-  server = undefined;
-  rmSync(stateDir, { recursive: true, force: true });
-});
-
-async function eve(session: { status: number } | { records: unknown[] }): Promise<string> {
-  const started = createServer((request, response) => {
-    if (request.url === "/eve/v1/health") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ status: "ready" }));
-      return;
-    }
-    if (request.method === "POST" && request.url === "/eve/v1/session") {
-      sessions += 1;
-      if ("status" in session) {
-        response.writeHead(session.status).end();
-        return;
-      }
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ sessionId: "ses_1" }));
-      return;
-    }
-    if ("records" in session && request.url === "/eve/v1/session/ses_1/stream") {
-      response.writeHead(200, { "content-type": "application/x-ndjson" });
-      for (const record of session.records) response.write(`${JSON.stringify(record)}\n`);
-      response.end();
-      return;
-    }
-    response.writeHead(404).end();
-  });
-  server = started;
-  await new Promise<void>((resolve) => started.listen(0, "127.0.0.1", resolve));
-  return String((started.address() as AddressInfo).port);
-}
-
-function settingsFor(port: string): ComposeSettings {
-  return { FACTORY_STATE_DIR: stateDir, [REVIEWER.portSetting]: port } as ComposeSettings;
-}
 
 const working = (state: Parameters<typeof agentStatusOf>[0] = "paused"): FakeService => ({
   kind: "reporting",
@@ -94,25 +39,27 @@ const working = (state: Parameters<typeof agentStatusOf>[0] = "paused"): FakeSer
 
 async function run(
   services: Record<string, FakeService>,
-  port: string,
+  session: EveSession,
   probe: unknown = servedProbe,
   agents: readonly Agent[] = [REVIEWER],
 ) {
+  const double = await startEveDouble({ session });
+  eve = double;
   const lines: string[] = [];
-  const { docker } = fakeDocker(services, () => JSON.stringify(probe));
-  const passed = await verify(docker, settingsFor(port), {
+  const { docker } = fakeDocker(services, (service, input) =>
+    input?.includes("MODEL_API_URL") ? JSON.stringify(probe) : double.inAgent(service, input),
+  );
+  const passed = await verify(docker, SETTINGS, {
     agents,
     say: (line) => lines.push(line),
     readyMs: 0,
   });
-  return { passed, output: lines.join("\n") };
+  return { passed, output: lines.join("\n"), sessions: (await double.seen()).sessions };
 }
 
 describe("verify", () => {
   it("passes a paused agent whose model API and Eve turn work", async () => {
-    const port = await eve({ records: helloWorld });
-
-    const { passed, output } = await run({ reviewer: working() }, port);
+    const { passed, output } = await run({ reviewer: working() }, { records: helloWorld });
 
     expect(output).not.toContain("FAIL");
     expect(output).toContain(
@@ -122,9 +69,7 @@ describe("verify", () => {
   });
 
   it("records a refused Eve session as a failed check and still checks the next agent", async () => {
-    const port = await eve({ status: 401 });
-
-    const { passed, output } = await run({ reviewer: working() }, port, servedProbe, [
+    const { passed, output } = await run({ reviewer: working() }, { status: 401 }, servedProbe, [
       REVIEWER,
       SECOND,
     ]);
@@ -136,13 +81,11 @@ describe("verify", () => {
   });
 
   it("fails a model API that serves a missing key, and makes no Eve turn when the model is not served", async () => {
-    const port = await eve({ records: helloWorld });
-
-    const { passed, output } = await run({ reviewer: working() }, port, {
-      ...servedProbe,
-      missing: 200,
-      models: [{ id: "another-model" }],
-    });
+    const { passed, output, sessions } = await run(
+      { reviewer: working() },
+      { records: helloWorld },
+      { ...servedProbe, missing: 200, models: [{ id: "another-model" }] },
+    );
 
     expect(output).toContain("FAIL  reviewer: model API rejects a missing client key");
     expect(output).toContain("FAIL  reviewer: model API serves the selected model");
@@ -151,14 +94,13 @@ describe("verify", () => {
   });
 
   it("fails a blocked agent and names its problems", async () => {
-    const port = await eve({ records: helloWorld });
     const blocked: FakeService = {
       kind: "reporting",
       status: () => agentStatusOf("blocked", "", ["workspace not writable"]),
       model: MODEL,
     };
 
-    const { passed, output } = await run({ reviewer: blocked }, port);
+    const { passed, output } = await run({ reviewer: blocked }, { records: helloWorld });
 
     expect(output).toMatch(/FAIL {2}reviewer: lifecycle is .*workspace not writable/);
     expect(passed).toBe(false);

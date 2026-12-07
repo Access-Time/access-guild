@@ -1,42 +1,36 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { agentStatusOf, type FakeService, fakeDocker } from "../../testing/fake-docker.ts";
+import { type EveDouble, nodeInAgent, startEveDouble } from "../../testing/eve-double.ts";
+import {
+  agentStatusOf,
+  type FakeService,
+  type FakeServices,
+  fakeDocker,
+} from "../../testing/fake-docker.ts";
 import { type Agent, agentOf } from "../machine/agents.ts";
 import { type ComposeSettings, IMAGE_NODE_ID, MODEL_KEY_FILE } from "../machine/state.ts";
 import { agentStatusReport, startAgents } from "./agent-container.ts";
 
 const REVIEWER = agentOf("reviewer");
-const SECOND: Agent = {
-  ...REVIEWER,
-  service: "second",
-  portSetting: "SECOND_PORT",
-  modelSetting: "SECOND_MODEL",
-};
+const SECOND: Agent = { ...REVIEWER, service: "second", modelSetting: "SECOND_MODEL" };
 const MODEL = "test-model";
 const FAST = { readyMs: 0, status: { timeoutMs: 2_000, pollMs: 5 } };
 
-let eve: Server;
-let eveUrl: string;
+let eve: EveDouble;
 let stateDir: string;
 let settings: ComposeSettings;
 
 beforeAll(async () => {
-  eve = createServer((request, response) => {
-    response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify(request.url === "/eve/v1/health" ? { status: "ready" } : {}));
-  });
-  await new Promise<void>((resolve) => eve.listen(0, "127.0.0.1", resolve));
-  const address = eve.address();
-  if (address === null || typeof address === "string") throw new Error("Eve double has no port.");
-  eveUrl = `http://127.0.0.1:${address.port}`;
+  eve = await startEveDouble({ health: "ready" });
 });
 
 afterAll(async () => {
-  await new Promise((resolve) => eve.close(resolve));
+  await eve.close();
 });
+
+const agents = (services: FakeServices) => fakeDocker(services, eve.inAgent);
 
 beforeEach(() => {
   stateDir = mkdtempSync(join(tmpdir(), "factory-start-"));
@@ -45,7 +39,6 @@ beforeEach(() => {
   writeFileSync(join(stateDir, REVIEWER.machineKeyFile), `agm_${"A".repeat(43)}\n`, {
     mode: 0o400,
   });
-  const port = new URL(eveUrl).port;
   settings = {
     FACTORY_STATE_DIR: stateDir,
     FACTORY_UID: String(process.getuid?.() ?? IMAGE_NODE_ID),
@@ -53,9 +46,7 @@ beforeEach(() => {
     MODEL_API_URL: "https://models.example.test/v1",
     HUB_URL: "https://happy-otter-123.convex.cloud",
     [REVIEWER.modelSetting]: MODEL,
-    [REVIEWER.portSetting]: port,
     [SECOND.modelSetting]: MODEL,
-    [SECOND.portSetting]: port,
   };
 });
 
@@ -76,7 +67,7 @@ function reporting(
 
 describe("startAgents", () => {
   it("checks every agent after one is blocked, and gives each its own outcome", async () => {
-    const { docker, events } = fakeDocker({
+    const { docker, events } = agents({
       reviewer: reporting("blocked", ["workspace not writable"]),
       second: reporting("running"),
     });
@@ -86,12 +77,12 @@ describe("startAgents", () => {
     expect(events[0]).toBe("up reviewer second");
     expect(outcomes).toMatchObject([
       { kind: "blocked", status: { problems: ["workspace not writable"] } },
-      { kind: "ready", status: { state: "running" }, model: MODEL, url: eveUrl },
+      { kind: "ready", status: { state: "running" }, model: MODEL },
     ]);
   });
 
   it("starts only the agents that have a machine key", async () => {
-    const { docker, events } = fakeDocker({ reviewer: reporting("running") });
+    const { docker, events } = agents({ reviewer: reporting("running") });
 
     const outcomes = await startAgents(docker, settings, {
       agents: [REVIEWER, agentOf("explainer")],
@@ -111,7 +102,7 @@ describe("startAgents", () => {
   });
 
   it("reports an image built for another model, and goes on to the next agent", async () => {
-    const { docker } = fakeDocker({
+    const { docker } = agents({
       reviewer: { kind: "reporting", model: "other-model", status: () => agentStatusOf("running") },
       second: reporting("paused"),
     });
@@ -125,7 +116,7 @@ describe("startAgents", () => {
   });
 
   it("reports an agent that stays starting as timed out, with its last state", async () => {
-    const { docker } = fakeDocker({ reviewer: reporting("starting") });
+    const { docker } = agents({ reviewer: reporting("starting") });
 
     const [outcome] = await startAgents(docker, settings, {
       agents: [REVIEWER],
@@ -140,12 +131,12 @@ describe("startAgents", () => {
   });
 
   it("reports an agent whose Eve never answers ready", async () => {
-    const { docker } = fakeDocker({ reviewer: reporting("running") });
-    const closed = { ...settings, [REVIEWER.portSetting]: "1" };
+    const closed = nodeInAgent({ PORT: "1" });
+    const { docker } = fakeDocker({ reviewer: reporting("running") }, closed);
 
-    const [outcome] = await startAgents(docker, closed, { agents: [REVIEWER], ...FAST });
+    const [outcome] = await startAgents(docker, settings, { agents: [REVIEWER], ...FAST });
 
-    expect(outcome).toMatchObject({ kind: "eve-not-ready", url: "http://127.0.0.1:1" });
+    expect(outcome).toMatchObject({ kind: "eve-not-ready", waitedMs: 0 });
   });
 });
 
@@ -160,7 +151,7 @@ describe("agentStatusReport", () => {
   });
 
   it("shows an agent with a machine key with its health, lifecycle and model", async () => {
-    const { docker } = fakeDocker({ reviewer: reporting("running") });
+    const { docker } = agents({ reviewer: reporting("running") });
 
     expect(await agentStatusReport(docker, settings, REVIEWER)).toBe(
       "reviewer health: ready; running since 2026-12-04T00:00:00.000Z; model model-api/test-model",

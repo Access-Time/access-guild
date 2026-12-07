@@ -8,7 +8,6 @@ export interface WorkspacePackage {
 
 interface AgentSpec {
   defaultModel: string;
-  defaultPort: string;
   workspacePackages: readonly WorkspacePackage[];
 }
 
@@ -23,12 +22,10 @@ const WORKSPACE_PACKAGES: readonly WorkspacePackage[] = [
 const SPECS: Record<AgentRole, AgentSpec> = {
   reviewer: {
     defaultModel: DEFAULT_MODEL,
-    defaultPort: "3002",
     workspacePackages: WORKSPACE_PACKAGES,
   },
   explainer: {
     defaultModel: DEFAULT_MODEL,
-    defaultPort: "3003",
     workspacePackages: WORKSPACE_PACKAGES,
   },
 };
@@ -42,7 +39,6 @@ export interface Agent extends AgentSpec {
   machineKeyFile: string;
   controlDir: string;
   modelSetting: string;
-  portSetting: string;
 }
 
 function agentFor(role: AgentRole): Agent {
@@ -57,7 +53,6 @@ function agentFor(role: AgentRole): Agent {
     machineKeyFile: `${role}/machine-key`,
     controlDir: `${role}/control`,
     modelSetting: `${setting}_MODEL`,
-    portSetting: `${setting}_PORT`,
   };
 }
 

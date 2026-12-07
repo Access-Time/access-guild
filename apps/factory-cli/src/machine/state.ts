@@ -39,10 +39,6 @@ export function agentModel(settings: ComposeSettings, agent: Agent): string {
   return settings[agent.modelSetting] ?? agent.defaultModel;
 }
 
-export function agentPort(settings: ComposeSettings, agent: Agent): string {
-  return settings[agent.portSetting] ?? agent.defaultPort;
-}
-
 function checkAgentIds(uid: string, gid: string): void {
   if (!POSITIVE_WHOLE_NUMBER.test(uid) || !POSITIVE_WHOLE_NUMBER.test(gid)) {
     throw new Error(
@@ -100,7 +96,6 @@ export interface BootstrapOptions {
   stateDir: string;
   envFile: string;
   models?: Partial<Record<AgentRole, string>>;
-  ports?: Partial<Record<AgentRole, string>>;
   host?: HostUser;
 }
 
@@ -237,8 +232,6 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   for (const agent of AGENTS) {
     settings[agent.modelSetting] =
       options.models?.[agent.role] ?? previous[agent.modelSetting] ?? agent.defaultModel;
-    settings[agent.portSetting] =
-      options.ports?.[agent.role] ?? previous[agent.portSetting] ?? agent.defaultPort;
   }
   for (const key of OPERATOR_SETTINGS) {
     const value = previous[key];

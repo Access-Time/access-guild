@@ -4,6 +4,7 @@
 # The model API runs outside this project; agents get only its URL and this machine's client key.
 # Plain `docker compose up` skips the factory's env-override, secret-access and volume-ownership checks.
 # The hub is a Convex deployment, deployed separately (`pnpm factory hub-deploy`), and is absent here.
+# Agents publish no ports: `pnpm factory` reaches each agent's Eve server with `docker compose exec`.
 name: access-guild-factory
 
 x-agent: &agent
@@ -45,9 +46,6 @@ services:
     tmpfs:
       - /tmp
       - /app/agents/reviewer/.eve/.workflow-data:uid=${FACTORY_UID:-1000},gid=${FACTORY_GID:-1000},mode=0700
-    # Loopback only: the operator API is never exposed beyond this host.
-    ports:
-      - "127.0.0.1:${REVIEWER_PORT:-3002}:3000"
     environment:
       <<: *agent-environment
       EVE_KEY_FILE: /run/secrets/reviewer_eve_key
@@ -74,8 +72,6 @@ services:
     tmpfs:
       - /tmp
       - /app/agents/explainer/.eve/.workflow-data:uid=${FACTORY_UID:-1000},gid=${FACTORY_GID:-1000},mode=0700
-    ports:
-      - "127.0.0.1:${EXPLAINER_PORT:-3003}:3000"
     environment:
       <<: *agent-environment
       EVE_KEY_FILE: /run/secrets/explainer_eve_key

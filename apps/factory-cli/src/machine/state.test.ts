@@ -83,9 +83,7 @@ describe("credential bootstrap", () => {
     expect(readComposeSettings(envFile)).toEqual({
       FACTORY_STATE_DIR: stateDir,
       REVIEWER_MODEL: "gpt-6.1-sol",
-      REVIEWER_PORT: "3002",
       EXPLAINER_MODEL: "gpt-6.2-sol",
-      EXPLAINER_PORT: "3003",
       FACTORY_UID: "1000",
       FACTORY_GID: "1000",
     });
@@ -93,7 +91,7 @@ describe("credential bootstrap", () => {
   });
 
   it("keeps existing credentials and prior settings when run again", () => {
-    bootstrapState({ stateDir, envFile, ports: { reviewer: "3555" } });
+    bootstrapState({ stateDir, envFile, models: { reviewer: "gpt-6.1-sol" } });
     configureModelApi({ envFile, url: ENDPOINT, keyFile: issuedKey("issued-key-1") });
     const before = ["reviewer/eve-key", "model-key"].map((f) => read(join(stateDir, f)));
 
@@ -101,7 +99,7 @@ describe("credential bootstrap", () => {
 
     expect(["reviewer/eve-key", "model-key"].map((f) => read(join(stateDir, f)))).toEqual(before);
     expect(readComposeSettings(envFile)).toMatchObject({
-      REVIEWER_PORT: "3555",
+      REVIEWER_MODEL: "gpt-6.1-sol",
       MODEL_API_URL: ENDPOINT,
     });
     expect(result.created).toBe(false);
@@ -194,11 +192,11 @@ describe("loading Compose settings", () => {
     const load = () =>
       loadComposeSettings(envFile, {
         FACTORY_UID: "0",
-        REVIEWER_PORT: "4000",
+        EXPLAINER_MODEL: "gpt-6.1-sol",
         REVIEWER_MODEL: "gpt-6.2-sol",
       });
     expect(load).toThrow(/FACTORY_UID=0 \(\.env: 1000\)/);
-    expect(load).toThrow(/REVIEWER_PORT=4000 \(\.env: 3002\)/);
+    expect(load).toThrow(/EXPLAINER_MODEL=gpt-6\.1-sol \(\.env: gpt-6\.2-sol\)/);
     expect(load).toThrow(/unset/);
     expect(load).not.toThrow(/REVIEWER_MODEL/);
     expect(loadComposeSettings(envFile, { REVIEWER_MODEL: "gpt-6.2-sol" }).FACTORY_UID).toBe(
@@ -258,11 +256,11 @@ describe("the hub URL", () => {
     expect(readComposeSettings(envFile).HUB_URL).toBeUndefined();
   });
 
-  it("drops the bridge and Vercel Board settings at bootstrap", () => {
+  it("drops the bridge, Vercel Board and agent port settings at bootstrap", () => {
     bootstrapState({ stateDir, envFile, host: mac });
     appendFileSync(
       envFile,
-      "BRIDGE_URL=https://bridge.example.test/api/github/repository-access\nBOARD_CHANNEL=review\nBOARD_TRUSTED_PRODUCER=vercel:project:prj_x:production+bridge\n",
+      "BRIDGE_URL=https://bridge.example.test/api/github/repository-access\nBOARD_CHANNEL=review\nBOARD_TRUSTED_PRODUCER=vercel:project:prj_x:production+bridge\nREVIEWER_PORT=3002\n",
     );
 
     bootstrapState({ stateDir, envFile, host: mac });
@@ -271,6 +269,7 @@ describe("the hub URL", () => {
     expect(settings).not.toHaveProperty("BRIDGE_URL");
     expect(settings).not.toHaveProperty("BOARD_CHANNEL");
     expect(settings).not.toHaveProperty("BOARD_TRUSTED_PRODUCER");
+    expect(settings).not.toHaveProperty("REVIEWER_PORT");
   });
 });
 

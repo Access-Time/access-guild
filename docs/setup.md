@@ -265,7 +265,7 @@ The wizard never prints a secret. The `verify` step checks this machine's setup 
 
 Check: the wizard ends with "Setup done". The reviewer log shows `[board-worker] hub identity: machine <machine>, role reviewer; working review tasks`. The explainer log shows the same line with `role explainer; working explain tasks`.
 
-Optional settings in the state dir's settings: `EXPLAINER_MODEL` (default: the reviewer's default model), `EXPLAINER_PORT` (default `3003`), `REVIEW_DEADLINE_MINUTES` (default `20`) and `EXPLAIN_DEADLINE_MINUTES` (default `10`). A deadline is 1 to 120 minutes.
+Optional settings in the state dir's settings: `EXPLAINER_MODEL` (default: the reviewer's default model), `REVIEW_DEADLINE_MINUTES` (default `20`) and `EXPLAIN_DEADLINE_MINUTES` (default `10`). A deadline is 1 to 120 minutes.
 
 ## Step 7: First real review and walkthrough
 

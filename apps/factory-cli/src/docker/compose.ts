@@ -17,7 +17,7 @@ export interface ComposeProject {
   down(): Promise<void>;
   containerId(service: string, options?: { running?: boolean }): string | undefined;
   exec(service: string, command: readonly string[], input?: string): string;
-  tryExec(service: string, command: readonly string[]): ExecResult;
+  tryExec(service: string, command: readonly string[], input?: string): ExecResult;
   statusTable(): string;
 }
 
@@ -50,16 +50,11 @@ export function composeProject(process: DockerProcess, root: string): ComposePro
       return compose(["ps", "-q", ...status, service]).trim() || undefined;
     },
     exec: (service, command, input) => compose(["exec", "-T", service, ...command], input),
-    tryExec(service, command) {
-      const { ok, stdout, stderr } = process.tryRun([
-        "compose",
-        "-f",
-        file,
-        "exec",
-        "-T",
-        service,
-        ...command,
-      ]);
+    tryExec(service, command, input) {
+      const { ok, stdout, stderr } = process.tryRun(
+        ["compose", "-f", file, "exec", "-T", service, ...command],
+        input,
+      );
       return { ok, stdout, stderr };
     },
     statusTable: () => compose(["ps", "--all"]),

@@ -94,13 +94,13 @@ export function startReport(outcome: StartOutcome): string {
   const { role } = outcome.agent;
   switch (outcome.kind) {
     case "ready":
-      return `${role} ${outcome.status.state} at ${outcome.url} (model model-api/${outcome.model}).`;
+      return `${role} ${outcome.status.state} (model model-api/${outcome.model}).`;
     case "blocked":
       return `The ${role} started but is blocked: ${problemsOf(outcome.status)}.${fixHint(outcome.status, `pnpm factory resume --agent ${role}`)}`;
     case "model-mismatch":
       return `The ${role} runs ${outcome.running ? `model-api/${outcome.running}` : "no labelled image"} but .env selects model-api/${outcome.selected}; check the build output and run \`pnpm factory up\` again.`;
     case "eve-not-ready":
-      return `The ${role} at ${outcome.url} was not ready within ${seconds(outcome.waitedMs)}; check \`docker compose logs ${outcome.agent.service}\`.`;
+      return `The ${role}'s Eve server was not ready within ${seconds(outcome.waitedMs)}; check \`docker compose logs ${outcome.agent.service}\`.`;
     case "stopped-while-waiting":
       return `The ${role} stopped during its startup checks (last state: ${outcome.last?.state ?? "none"}); check \`docker compose logs ${outcome.agent.service}\`.`;
     case "no-lifecycle":

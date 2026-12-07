@@ -1,16 +1,9 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { z } from "zod";
 import type { DockerClient } from "../docker/client.ts";
 import type { Agent } from "../machine/agents.ts";
 import { agentModel, type ComposeSettings } from "../machine/state.ts";
-import {
-  agentUrl,
-  execNodeInAgent,
-  observeAgent,
-  runningModel,
-} from "../runtime/agent-container.ts";
-import { EveClient, type Turn } from "../runtime/eve-client.ts";
+import { execNodeInAgent, observeAgent, runningModel } from "../runtime/agent-container.ts";
+import { eveBecomesReady, eveTurn, type Turn } from "../runtime/agent-eve.ts";
 
 const HELLO = "hello world";
 
@@ -61,7 +54,6 @@ async function verifyAgent(
   { say, readyMs }: VerifyOptions,
 ): Promise<boolean> {
   const model = agentModel(settings, agent);
-  const url = agentUrl(settings, agent);
   let passed = true;
   const record: CheckRecorder = (name, pass, detail) => {
     passed &&= pass;
@@ -70,12 +62,12 @@ async function verifyAgent(
     return pass;
   };
 
-  say(`${agent.role} ${url}; selected model model-api/${model}`);
+  say(`${agent.role}: selected model model-api/${model}`);
   const observed = observeAgent(docker, agent);
   if (!record("is running", observed.kind !== "stopped", { state: observed.kind })) {
     return false;
   }
-  if (!record("Eve API is ready", await new EveClient(url, undefined).becomesReady(readyMs))) {
+  if (!record("Eve API is ready", await eveBecomesReady(docker, agent, readyMs))) {
     return false;
   }
 
@@ -97,24 +89,21 @@ async function verifyAgent(
   );
 
   if (modelApiAccess(docker, settings, agent, model, record)) {
-    await helloWorldTurn(settings, agent, url, model, record);
+    helloWorldTurn(docker, agent, model, record);
   }
   return passed;
 }
 
-async function helloWorldTurn(
-  settings: ComposeSettings,
+function helloWorldTurn(
+  docker: DockerClient,
   agent: Agent,
-  url: string,
   model: string,
   record: CheckRecorder,
-): Promise<void> {
+): void {
   const name = "an authenticated Eve turn runs through the model API";
   let turn: Turn;
   try {
-    const operatorKey = readFileSync(join(settings.FACTORY_STATE_DIR, agent.eveKeyFile), "utf8");
-    const operator = new EveClient(url, `Bearer ${operatorKey.trim()}`);
-    turn = await operator.readTurn(await operator.startTurn(HELLO));
+    turn = eveTurn(docker, agent, HELLO);
   } catch (error) {
     record(name, false, { error: (error as Error).message.split("\n")[0] });
     return;

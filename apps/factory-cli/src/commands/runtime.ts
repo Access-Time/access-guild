@@ -30,7 +30,6 @@ export function addRuntimeCommands(program: Command): void {
     .summary("provision local credentials and Compose settings")
     .description("Provision local credentials and Compose settings (idempotent).")
     .option("--model <role=id>", "the model an agent uses; repeat for each agent", perAgentValue)
-    .option("--port <role=n>", "an agent's local port; repeat for each agent", perAgentValue)
     .option("--state-dir <dir>", "where credentials live; default: .state")
     .action((options) => {
       const previous = readComposeSettings(ENV_FILE);
@@ -40,7 +39,6 @@ export function addRuntimeCommands(program: Command): void {
         ),
         envFile: ENV_FILE,
         ...(options.model ? { models: options.model } : {}),
-        ...(options.port ? { ports: options.port } : {}),
       });
       checkSecretAccess(result.settings, currentHost());
       console.log(

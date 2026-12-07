@@ -45,7 +45,7 @@ Rules a reviewer checks and tools cannot. Biome, TypeScript and CI enforce forma
 - Classify failures (auth, config, provider, inference, tool) so the operator can tell them apart.
 - Do not log raw error objects: they can carry request bodies and headers.
 - Containers run as non-root, with a read-only root filesystem, dropped capabilities, resource limits and only the mounts they need. No Docker socket and no host home directories.
-- Publish only operator APIs, on loopback. Reach the model API over HTTPS. Plain HTTP is allowed only for a model API on the same machine (`host.docker.internal`).
+- Agent containers publish no ports. The operator CLI reaches an agent's Eve server with `docker compose exec`. Reach the model API over HTTPS. Plain HTTP is allowed only for a model API on the same machine (`host.docker.internal`).
 
 ## Tests
 
