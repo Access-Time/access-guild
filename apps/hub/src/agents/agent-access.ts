@@ -16,6 +16,11 @@ export async function checkAgentAccess(
     .query("agents")
     .withIndex("by_keyHash", (q) => q.eq("keyHash", keyHash))
     .unique();
+  // Operators cannot tell from the dashboard which key a refused agent sent. Log it so a refused
+  // call can be matched to the machine key file it came from.
+  console.log(
+    `[agent-access] key=${machineKey} hash=${keyHash} agent=${agent?._id ?? "none"} status=${agent?.status ?? "unknown"}`,
+  );
   if (agent === null) refuse("key-refused", "unknown machine key");
   if (agent.status === "revoked") refuse("key-refused", "machine key revoked");
   return { id: agent._id, machine: agent.machine, role: agent.role };
