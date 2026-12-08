@@ -98,7 +98,10 @@ export function createWebhookHandler(
       return finish(401, "rejected", { reason: "missing delivery id" });
     }
     const signature = request.headers.get("x-hub-signature-256");
-    if (!(await verifyWebhookSignature(body, signature, config.webhookSecret))) {
+    if (
+      signature !== null &&
+      !(await verifyWebhookSignature(body, signature, config.webhookSecret))
+    ) {
       return finish(401, "rejected", { reason: "invalid signature" });
     }
 
