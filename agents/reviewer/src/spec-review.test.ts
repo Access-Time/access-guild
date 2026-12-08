@@ -135,7 +135,7 @@ const SCOPE =
 const specFail = {
   depth: "full",
   verdict: "FAIL",
-  confidence: { score: 4, rationale: "The window constant contradicts R1 directly." },
+  confidence: { score: 2, rationale: "The window constant contradicts R1 directly." },
   explanation: "Adds a 60-day refund window to refund(); the linked issue asks for 30 days.",
   findings: [windowMiss],
   ruleChanges: [],

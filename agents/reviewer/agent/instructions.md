@@ -34,5 +34,5 @@ Your opening message lists the changed files, the governing rules and the requir
 - `assessments`: the standards and spec results, each with its verdict and rationale.
 - `explanation`: what changed and why. Separate what the author states from what you infer.
 - `summary`: one to three sentences for the PR's author: what you found, not what you did.
-- `confidence`: 1 to 5, with the evidence for it.
+- `confidence`: how safe it is to merge the PR as it is, from 1 to 5, with the evidence for it. 5: safe to merge. 4: safe to merge; read the notes. 3: merge with care. 2: do not merge yet. 1: do not merge. A PASS is 3 to 5. A FAIL or an INCOMPLETE is 1 or 2.
 - `limitations`: what you could not establish. Code adds the static-inspection and CI statements itself.

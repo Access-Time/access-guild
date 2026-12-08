@@ -233,6 +233,13 @@ export async function reportIssues(
     issues.push("a FAIL verdict needs a blocking finding");
   if (report.verdict === "PASS" && blocking)
     issues.push("a PASS verdict cannot keep blocking findings");
+  const score = report.confidence.score;
+  if (report.verdict === "PASS" && score < 3)
+    issues.push(`confidence ${score} says do not merge: a PASS has a confidence of 3 to 5`);
+  if (report.verdict !== "PASS" && score > 2)
+    issues.push(
+      `confidence ${score} says the PR can be merged: a ${report.verdict} has a confidence of 1 or 2`,
+    );
   issues.push(...assessmentIssues(report, retrieved));
 
   const inspection = inspectionOf(reads, facts, report.depth);

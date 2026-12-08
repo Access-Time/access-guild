@@ -50,7 +50,10 @@ const wholeDiff = (path: string, agent = "standards") => read(agent, path, "diff
 const report = (more: Partial<AgentReport> = {}): AgentReport => ({
   depth: "full",
   verdict: "INCOMPLETE",
-  confidence: { score: 3, rationale: "Part of the change was reviewed." },
+  confidence: {
+    score: more.verdict === "PASS" ? 4 : 2,
+    rationale: "Part of the change was reviewed.",
+  },
   explanation: "Adds a refund path.",
   findings: [],
   ruleChanges: [],
@@ -156,6 +159,27 @@ describe("report checks", () => {
     );
     expect(issues).toEqual(["a PASS verdict cannot keep blocking findings"]);
   });
+
+  it.each([
+    ["PASS", 2, "confidence 2 says do not merge: a PASS has a confidence of 3 to 5"],
+    ["FAIL", 3, "confidence 3 says the PR can be merged: a FAIL has a confidence of 1 or 2"],
+    [
+      "INCOMPLETE",
+      5,
+      "confidence 5 says the PR can be merged: a INCOMPLETE has a confidence of 1 or 2",
+    ],
+  ] as const)(
+    "refuses a %s verdict with a merge confidence of %i",
+    async (verdict, score, issue) => {
+      const findings = verdict === "FAIL" ? [blockingStandards] : [];
+      const issues = await reportIssues(
+        report({ verdict, findings, confidence: { score, rationale: "Read in full." } }),
+        [],
+        facts([]),
+      );
+      expect(issues).toContain(issue);
+    },
+  );
 
   it("requires a blocking standards finding to name the rule or correctness property it breaks", async () => {
     const { source: _, ...unsourced } = blockingStandards;

@@ -95,7 +95,7 @@ const failingResult = {
   depth: "full",
   verdict: "FAIL",
   confidence: {
-    score: 4,
+    score: 2,
     rationale: "The defect is visible in the diff and contradicts the target branch rule.",
   },
   explanation:
@@ -126,6 +126,7 @@ const looksFine = {
 const unreadPayments = {
   ...looksFine,
   verdict: "INCOMPLETE",
+  confidence: { score: 2, rationale: "A changed file was not read." },
   limitations: ["src/payments.ts was not read in full."],
 };
 
@@ -154,7 +155,7 @@ const glossaryReading = (glossarySide: "base" | "head") =>
 const goodwillResult = {
   depth: "full",
   verdict: "FAIL",
-  confidence: { score: 4, rationale: "The new function relies on a meaning the baseline lacks." },
+  confidence: { score: 2, rationale: "The new function relies on a meaning the baseline lacks." },
   explanation: "Adds goodwillRefund() and widens the glossary's Refund to cover goodwill credit.",
   findings: [
     {
@@ -246,7 +247,7 @@ describe("general review of a pinned PR snapshot", () => {
     expect(report.coverage).toEqual({ standards: "performed", spec: "unavailable" });
     expect(report.findings).toEqual([floatRefund]);
     expect(report.ruleChanges).toEqual(failingResult.ruleChanges);
-    expect(report.confidence.score).toBe(4);
+    expect(report.confidence.score).toBe(2);
     expect(report.inspection?.files).toEqual(
       expect.arrayContaining([
         "src/payments.ts",
@@ -393,6 +394,7 @@ describe("general review of a pinned PR snapshot", () => {
           : {
               ...looksFine,
               verdict: "INCOMPLETE",
+              confidence: { score: 2, rationale: "The project rules were not read." },
               limitations: ["The project rules were not read."],
             },
     }));
@@ -712,7 +714,7 @@ describe("the review task type's completion summary", () => {
     expect(reviewTaskType.completion(report)).toEqual({
       kind: "review",
       verdict: "FAIL",
-      confidence: 4,
+      confidence: 2,
       findings: [
         { severity: "blocking", count: 1 },
         { severity: "note", count: 2 },

@@ -71,7 +71,7 @@ function unreviewable(request: PullRequestTaskRequest, reason: string): ReviewRe
     verdict: "INCOMPLETE",
     confidence: {
       score: 1,
-      rationale: "No code was inspected, so there is no basis for confidence in the change.",
+      rationale: "No code was inspected, so nothing shows that the change is safe to merge.",
     },
     explanation: `The pinned snapshot of ${request.subject.repository.fullName}#${request.subject.pullRequest.number} could not be obtained, so the change was not reviewed.`,
     coverage: {
