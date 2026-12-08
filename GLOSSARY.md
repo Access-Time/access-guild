@@ -41,8 +41,12 @@ One entry in a task's append-only log on Board, such as `claimed`, `attempt-star
 A Board task (`kind=review`) to review one fixed PR head. It completes when the reviewer's report is accepted, also when the verdict is FAIL. Publication to GitHub is tracked apart from completion.
 _Avoid_: Review job
 
-**Review request**:
-The versioned record a review task carries: repository, PR, pinned head and base, trigger and requirement references. Its request id is the task's idempotency key: one review per PR head. An explain task carries the same record, with its own request id.
+**Task request**:
+The versioned record each task carries (`task-request/v1`): its request id, its trigger and its subject. The request id is the task's idempotency key: one task of each kind for each subject version. The review and explain tasks of one PR head carry the same subject, with their own request ids.
+_Avoid_: Review request
+
+**Subject**:
+What a task works on, as its event source describes it. The `source` field names its shape. The only subject is `github-pull-request`: the repository, the PR, its pinned head and base, the webhook delivery and the requirement references. The hub keys its tasks by the subject's key (`github:<repository id>:pr:<number>`) and version (the head SHA). A new event source adds one subject shape in `packages/contracts/src/subjects/`, its validators in `apps/hub/src/schema/`, one entry in `apps/hub/src/schema/sources.ts` and one case in `subjectIdentity`.
 
 **Explain task**:
 A Board task (`kind=explain`) to write the walkthrough of one fixed PR head. The hub admits it next to the review task, on its own. The explainer agent works it and returns a walkthrough report (`walkthrough-report/v1`). It never blocks or waits for the review.
@@ -76,7 +80,7 @@ _Avoid_: Retry (that word names a new attempt)
 The explainer agent's account of a change for people, from the explain task. It sees the diff but not the findings, and judges nothing. The hub's publisher keeps one walkthrough comment for each PR, and updates that comment for each new head.
 
 **Superseded review task**:
-A review or explain task whose head is no longer the PR's head. The hub marks it with the newer head (`supersededBy`) and cancels it unless it already completed. Its result is never published as the current review or walkthrough.
+A review or explain task whose subject version is no longer the current one, such as a head that is no longer the PR's head. The hub marks it with the newer version (`supersededBy`) and cancels it unless it already completed. Its result is never published as the current review or walkthrough.
 _Avoid_: Stale task
 
 **Review retry**:

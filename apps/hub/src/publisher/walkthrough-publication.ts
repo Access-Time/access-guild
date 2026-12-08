@@ -7,8 +7,8 @@ export async function publishWalkthrough(
   target: PublicationTarget,
 ): Promise<Delivered> {
   const { request } = target.task;
-  const repository = request.repository.fullName;
-  const number = request.pullRequest.number;
+  const repository = request.subject.repository.fullName;
+  const number = request.subject.pullRequest.number;
   target.checkNotSuperseded();
   const session = await target.connect();
   const { github, token } = session;

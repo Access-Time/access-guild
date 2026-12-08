@@ -22,7 +22,7 @@ export const repositoryAccess = action({
     apiUrl: v.string(),
   }),
   handler: async (ctx, args): Promise<RepositoryGrant> => {
-    const holder = await ctx.runQuery(internal.board.heldRepository, args);
+    const { subject, ...holder } = await ctx.runQuery(internal.board.heldSubject, args);
     let config: GitHubConfig;
     try {
       config = gitHubConfig(process.env);
@@ -31,7 +31,7 @@ export const repositoryAccess = action({
       throw error;
     }
     return grantRepositoryAccess(
-      { ...holder, taskId: args.taskId },
+      { ...holder, repository: subject.repository, taskId: args.taskId },
       {
         config,
         github: gitHubApp(config, AbortSignal.timeout(REPOSITORY_ACCESS_DEADLINE_MS)),

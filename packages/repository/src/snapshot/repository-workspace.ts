@@ -100,7 +100,7 @@ function serially<T>(gitDir: string, work: () => Promise<T>): Promise<T> {
 
 export interface PrepareInput {
   attemptId: string;
-  request: SnapshotRequest;
+  subject: SnapshotRequest;
   source: RepositorySource;
   signal: AbortSignal;
 }
@@ -196,8 +196,8 @@ export function repositoryWorkspace(root: string, store: SnapshotStore) {
   }
 
   async function obtain(gitDir: string, input: PrepareInput): Promise<void> {
-    const { request, signal } = input;
-    const { pullRequest } = request;
+    const { subject, signal } = input;
+    const { pullRequest } = subject;
     const remoteOf = remotes(input.source);
     const missing = async () =>
       (
@@ -217,7 +217,7 @@ export function repositoryWorkspace(root: string, store: SnapshotStore) {
     const absent = await missing();
     if (absent.length > 0) {
       throw new SnapshotUnavailable(
-        `${request.repository.fullName} has no commit ${absent.join(", ")} for PR #${pullRequest.number}; no other commit was used instead`,
+        `${subject.repository.fullName} has no commit ${absent.join(", ")} for PR #${pullRequest.number}; no other commit was used instead`,
       );
     }
   }
@@ -227,8 +227,8 @@ export function repositoryWorkspace(root: string, store: SnapshotStore) {
     load: (attemptId: string) => store.load(attemptId),
 
     async prepare(input: PrepareInput): Promise<RepositorySnapshot> {
-      const { attemptId, request } = input;
-      const { pullRequest, repository } = request;
+      const { attemptId, subject } = input;
+      const { pullRequest, repository } = subject;
       const existing = await store.load(attemptId);
       if (
         existing &&

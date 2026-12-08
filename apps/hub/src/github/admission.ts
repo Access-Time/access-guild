@@ -1,6 +1,13 @@
-import { REVIEW_REQUEST_SCHEMA, type ReviewRequest } from "@access-guild/contracts";
+import { TASK_KINDS, type TaskKind } from "@access-guild/contracts/agent-roles";
+import {
+  GITHUB_PULL_REQUEST,
+  type GitHubPullRequest,
+  gitHubPullRequest,
+} from "@access-guild/contracts/subjects/github-pull-request";
+import { TASK_REQUEST_SCHEMA } from "@access-guild/contracts/task-request";
 import type { Id } from "../../convex/_generated/dataModel.js";
-import type { TaskKind } from "../../convex/schema.ts";
+import type { SubjectVersion } from "../board/subject-identity.ts";
+import { type AdmittedTask, type TaskRequestDraft, taskKey } from "../board/task-admission.ts";
 import {
   GitHubAccessDenied,
   type GitHubApp,
@@ -12,12 +19,7 @@ import type { GitHubConfig } from "./github-config.ts";
 import type { ApprovalScope } from "./obsolete-approvals.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
 import { requirementReferences } from "./requirements.ts";
-import {
-  type AdmittedTask,
-  type PullRequestHead,
-  type PullRequestTaskRequest,
-  pullRequestTaskKey,
-} from "./task-admission.ts";
+import { gitHubPullRequestIdentity } from "./subject.ts";
 
 export type Outcome = "admitted" | "superseded" | "ignored" | "rejected" | "failed";
 
@@ -31,12 +33,12 @@ export interface AdmissionIntake {
   number: number;
   repository: { id: number; fullName: string; url: string };
   installationId: number;
-  source: ReviewRequest["source"];
+  webhook: GitHubPullRequest["webhook"];
 }
 
 export interface AdmissionBoard {
-  admit(kind: TaskKind, request: PullRequestTaskRequest): Promise<AdmittedTask>;
-  otherHeads(kind: TaskKind, of: PullRequestHead): Promise<Id<"tasks">[]>;
+  admit(kind: TaskKind, request: TaskRequestDraft): Promise<AdmittedTask>;
+  otherVersions(kind: TaskKind, of: SubjectVersion): Promise<Id<"tasks">[]>;
   supersede(
     kind: TaskKind,
     tasks: Id<"tasks">[],
@@ -52,7 +54,6 @@ export interface AdmissionContext {
   deadline: AbortSignal;
 }
 
-const KINDS: readonly TaskKind[] = ["review", "explain"];
 const RETRY = "retry the delivery";
 
 export class DeadlineExceeded extends Error {}
@@ -96,12 +97,11 @@ function boardFailure(error: unknown, what: string, details: Record<string, unkn
   return result(503, "failed", { reason: `${reason}; ${RETRY}`, ...details });
 }
 
-function taskRequest(intake: AdmissionIntake, pr: PullRequestState): PullRequestTaskRequest {
+function pullRequestSubject(intake: AdmissionIntake, pr: PullRequestState): GitHubPullRequest {
   const { repository } = intake;
   return {
-    schema: REVIEW_REQUEST_SCHEMA,
-    trigger: { kind: "automatic" },
-    source: intake.source,
+    source: GITHUB_PULL_REQUEST,
+    webhook: intake.webhook,
     repository,
     pullRequest: {
       number: pr.number,
@@ -121,13 +121,13 @@ type KindAdmission = { kind: TaskKind; key: string } & (
 );
 
 async function admitKinds(
-  request: PullRequestTaskRequest,
+  request: TaskRequestDraft,
   board: AdmissionBoard,
   deadline: AbortSignal,
 ): Promise<KindAdmission[]> {
   return Promise.all(
-    KINDS.map(async (kind): Promise<KindAdmission> => {
-      const key = pullRequestTaskKey(request, kind, 0);
+    TASK_KINDS.map(async (kind): Promise<KindAdmission> => {
+      const key = taskKey(request, kind, 0);
       try {
         return { kind, key, admitted: await withinDeadline(board.admit(kind, request), deadline) };
       } catch (failure) {
@@ -139,19 +139,19 @@ async function admitKinds(
 
 async function supersessionCandidates(
   board: AdmissionBoard,
-  of: PullRequestHead,
+  of: SubjectVersion,
   admissions: KindAdmission[] | null,
   deadline: AbortSignal,
 ): Promise<Map<TaskKind, Id<"tasks">[]>> {
   const candidates = new Map<TaskKind, Id<"tasks">[]>();
-  for (const kind of KINDS) {
+  for (const kind of TASK_KINDS) {
     const admission = admissions?.find((entry) => entry.kind === kind);
     if (admission !== undefined && "admitted" in admission) {
-      candidates.set(kind, [...admission.admitted.otherHeads, admission.admitted.task]);
+      candidates.set(kind, [...admission.admitted.otherVersions, admission.admitted.task]);
       continue;
     }
     try {
-      candidates.set(kind, await withinDeadline(board.otherHeads(kind, of), deadline));
+      candidates.set(kind, await withinDeadline(board.otherVersions(kind, of), deadline));
     } catch (error) {
       if (admission === undefined) throw error;
     }
@@ -182,8 +182,23 @@ export async function admitPullRequest(
   }
   if (pr.state !== "open") return result(200, "ignored", { reason: "pull request not open" });
 
-  const of = { repository: repository.fullName, pr: pr.number, head: pr.head.sha };
-  const admissions = pr.draft ? null : await admitKinds(taskRequest(intake, pr), board, deadline);
+  const parsed = gitHubPullRequest.safeParse(pullRequestSubject(intake, pr));
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const where = issue === undefined ? "" : `${issue.path.join(".")}: ${issue.message}`;
+    return result(422, "rejected", {
+      reason: `pull request does not fit the task request contract (${where})`,
+    });
+  }
+  const subject = parsed.data;
+  const { subjectKey, version } = gitHubPullRequestIdentity(subject);
+  const of = { subjectKey, version };
+  const request: TaskRequestDraft = {
+    schema: TASK_REQUEST_SCHEMA,
+    trigger: { kind: "automatic" },
+    subject,
+  };
+  const admissions = pr.draft ? null : await admitKinds(request, board, deadline);
   const ids = idsOf(admissions);
   if (deadline.aborted && admissions?.some((entry) => "failure" in entry)) {
     return answer(admissions, [], null);
@@ -268,23 +283,32 @@ function answer(
       superseded,
     });
   }
-  const review = admissions.find((entry) => entry.kind === "review");
-  if (review === undefined || !("admitted" in review)) throw new Error("review admission missing");
-  const { task, state } = review.admitted;
-  if (superseded.includes(task)) {
+  const admitted = admissions.flatMap((entry) => ("admitted" in entry ? [entry] : []));
+  if (admitted.every(({ admitted: { task } }) => superseded.includes(task))) {
     return result(200, "superseded", { ...ids, supersededBy: head });
   }
+  const notes = admitted.flatMap(({ kind, admitted: { task, state } }) => {
+    const note = notAdmitted(kind, state, superseded.includes(task), head);
+    return note === null ? [] : [note];
+  });
+  if (notes.length === admitted.length) {
+    return result(200, "ignored", { reason: notes.join("; "), ...ids });
+  }
+  return result(202, "admitted", { ...ids, superseded, ...(notes.length > 0 ? { notes } : {}) });
+}
+
+function notAdmitted(
+  kind: TaskKind,
+  state: AdmittedTask["state"],
+  superseded: boolean,
+  head: string | null,
+): string | null {
+  if (superseded) return `the ${kind} task was superseded by head ${head}`;
   if (state === "canceled") {
-    return result(200, "ignored", {
-      reason: "automatic review of this head was canceled earlier; a new push requests another",
-      ...ids,
-    });
+    return `the ${kind} task of this head was canceled earlier; a new push requests another`;
   }
   if (state === "failed") {
-    return result(200, "ignored", {
-      reason: "automatic review of this head failed; close and reopen the pull request to retry",
-      ...ids,
-    });
+    return `the ${kind} task of this head failed; close and reopen the pull request to retry`;
   }
-  return result(202, "admitted", { ...ids, superseded });
+  return null;
 }

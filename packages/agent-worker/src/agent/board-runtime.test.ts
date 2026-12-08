@@ -3,8 +3,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ReviewRequest } from "@access-guild/contracts";
 import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
 import type { WalkthroughReport } from "@access-guild/contracts/walkthrough-report";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type BoardFake, startBoardFake } from "../../testing/board-fake.ts";
@@ -19,7 +19,7 @@ import { readMachineKey } from "../board/board-access.ts";
 import { type BoardRuntime, type BoardRuntimeOptions, startBoardRuntime } from "./board-runtime.ts";
 
 const EXPLAINER: BoardRuntimeOptions<
-  ReviewRequest,
+  TaskRequest,
   ExplainSubject,
   ExplainOutput,
   WalkthroughReport

@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import { TASK_REQUEST_SCHEMA, type TaskRequest, taskRequest } from "./task-request.ts";
+
+const HEAD = "1".repeat(40);
+const subject = {
+  source: "github-pull-request",
+  webhook: {
+    event: "pull_request",
+    action: "opened",
+    deliveryId: "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+    installationId: 3,
+    receivedAt: "2026-11-23T10:00:00.000Z",
+  },
+  repository: { id: 1, fullName: "acme/web", url: "https://github.com/acme/web" },
+  pullRequest: {
+    number: 2,
+    url: "https://github.com/acme/web/pull/2",
+    head: { sha: HEAD, ref: "feature", repositoryFullName: "contributor/web" },
+    base: { sha: "2".repeat(40), ref: "main" },
+    fromFork: true,
+    checkoutRef: "refs/pull/2/head",
+  },
+  requirements: [{ kind: "link", url: "https://docs.acme.dev/spec.md" }],
+} as const;
+const request: TaskRequest = {
+  schema: TASK_REQUEST_SCHEMA,
+  requestId: `github:1:pr:2@${HEAD}:automatic`,
+  trigger: { kind: "automatic" },
+  subject: { ...subject, requirements: [...subject.requirements] },
+};
+
+describe("the task request a Board task carries", () => {
+  it("reads back exactly what the hub stored", () => {
+    expect(taskRequest.parse(JSON.parse(JSON.stringify(request)))).toEqual(request);
+  });
+
+  it("refuses a trigger other than automatic", () => {
+    const manual = { ...request, trigger: { kind: "manual", commentId: 7001 } };
+
+    expect(() => taskRequest.parse(manual)).toThrow();
+  });
+
+  it.each([
+    ["an extra field such as a token", { ...request, token: "ghs_x" }],
+    ["an unknown subject source", { ...request, subject: { ...subject, source: "notion-page" } }],
+    [
+      "a subject field outside its source's shape",
+      { ...request, subject: { ...subject, pageId: "p1" } },
+    ],
+    [
+      "an abbreviated head SHA",
+      {
+        ...request,
+        subject: {
+          ...subject,
+          pullRequest: {
+            ...subject.pullRequest,
+            head: { ...subject.pullRequest.head, sha: "abc123" },
+          },
+        },
+      },
+    ],
+    [
+      "a non-HTTP requirement link",
+      {
+        ...request,
+        subject: { ...subject, requirements: [{ kind: "link", url: "file:///etc/passwd" }] },
+      },
+    ],
+    ["an unknown schema version", { ...request, schema: "access-guild.review-request/v1" }],
+  ])("refuses a request with %s", (_label, invalid) => {
+    expect(() => taskRequest.parse(invalid)).toThrow();
+  });
+});

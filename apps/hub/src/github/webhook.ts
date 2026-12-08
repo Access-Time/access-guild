@@ -117,8 +117,7 @@ export function createWebhookHandler(
         url: delivery.repository.html_url,
       },
       installationId: delivery.installation.id,
-      source: {
-        kind: "github-webhook",
+      webhook: {
         event: "pull_request",
         action: delivery.action,
         deliveryId,

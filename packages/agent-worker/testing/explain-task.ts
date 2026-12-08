@@ -1,5 +1,5 @@
-import { type ReviewRequest, reviewRequest } from "@access-guild/contracts";
-import type { ReportBinding } from "@access-guild/contracts/report-binding";
+import { type TaskBinding, taskBinding } from "@access-guild/contracts/report-binding";
+import { type TaskRequest, taskRequest } from "@access-guild/contracts/task-request";
 import {
   parseWalkthroughReport,
   WALKTHROUGH_REPORT_SCHEMA,
@@ -8,7 +8,7 @@ import {
 import type { AttemptInput, RunAttempt } from "../src/board/attempt.ts";
 import type { TaskType } from "../src/board/task-type.ts";
 
-export type ExplainSubject = Omit<ReportBinding, "attemptId">;
+export type ExplainSubject = TaskBinding;
 
 export interface ExplainOutput {
   text: string;
@@ -16,7 +16,7 @@ export interface ExplainOutput {
 }
 
 export type ExplainTaskType = TaskType<
-  ReviewRequest,
+  TaskRequest,
   ExplainSubject,
   ExplainOutput,
   WalkthroughReport
@@ -26,17 +26,8 @@ export function explainTaskType(): ExplainTaskType {
   return {
     kind: "explain",
     names: { worker: "explainer", result: "walkthrough", worked: "explained" },
-    parseRequest: (request) => reviewRequest.parse(request),
-    subject: (taskId, request) => ({
-      taskId,
-      requestId: request.requestId,
-      repository: { id: request.repository.id, fullName: request.repository.fullName },
-      pullRequest: {
-        number: request.pullRequest.number,
-        headSha: request.pullRequest.head.sha,
-        baseSha: request.pullRequest.base.sha,
-      },
-    }),
+    parseRequest: (request) => taskRequest.parse(request),
+    subject: taskBinding,
     describe: ({ repository, pullRequest }) => `${repository.fullName}#${pullRequest.number}`,
     bind: (output, binding) =>
       parseWalkthroughReport({
@@ -51,19 +42,19 @@ export function explainTaskType(): ExplainTaskType {
   };
 }
 
-export const explained: RunAttempt<ReviewRequest, ExplainOutput> = async ({
+export const explained: RunAttempt<TaskRequest, ExplainOutput> = async ({
   request,
   recordSession,
 }) => {
   recordSession("ses_1");
-  return { text: `explained #${request.pullRequest.number}`, sessions: ["ses_1"] };
+  return { text: `explained #${request.subject.pullRequest.number}`, sessions: ["ses_1"] };
 };
 
 export function recordingAnalysis(
-  answer: (input: AttemptInput<ReviewRequest>) => Promise<ExplainOutput> = explained,
+  answer: (input: AttemptInput<TaskRequest>) => Promise<ExplainOutput> = explained,
 ) {
-  const calls: AttemptInput<ReviewRequest>[] = [];
-  const analysis: RunAttempt<ReviewRequest, ExplainOutput> = async (input) => {
+  const calls: AttemptInput<TaskRequest>[] = [];
+  const analysis: RunAttempt<TaskRequest, ExplainOutput> = async (input) => {
     calls.push(input);
     return answer(input);
   };

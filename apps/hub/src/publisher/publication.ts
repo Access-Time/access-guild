@@ -1,4 +1,9 @@
-import type { ReportBinding } from "@access-guild/contracts/report-binding";
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
+import {
+  type ReportBinding,
+  sameBinding,
+  taskBinding,
+} from "@access-guild/contracts/report-binding";
 import { type ReviewReport, reviewReport } from "@access-guild/contracts/review-report";
 import {
   type WalkthroughReport,
@@ -54,26 +59,33 @@ type KindSpec<Report extends { binding: ReportBinding }> = {
   targetRepository: string;
 };
 
-const KINDS: { review: KindSpec<ReviewReport>; explain: KindSpec<WalkthroughReport> } = {
-  review: {
-    name: "review report",
-    schema: reviewReport,
-    marker: ({ taskId, result }) => publicationMarker(taskId, result.attempt, result.sha256),
-    publish: publishReview,
-    publishes: "reviews",
-    covers: "the review",
-    targetRepository: "the reviewed repository",
-  },
-  explain: {
-    name: "walkthrough report",
-    schema: walkthroughReport,
-    marker: ({ request }) =>
-      walkthroughMarker(request.repository.fullName, request.pullRequest.number),
-    publish: publishWalkthrough,
-    publishes: "the walkthrough",
-    covers: "the walkthrough",
-    targetRepository: "the explained repository",
-  },
+const REVIEW: KindSpec<ReviewReport> = {
+  name: "review report",
+  schema: reviewReport,
+  marker: ({ taskId, result }) => publicationMarker(taskId, result.attempt, result.sha256),
+  publish: publishReview,
+  publishes: "reviews",
+  covers: "the review",
+  targetRepository: "the reviewed repository",
+};
+
+const EXPLAIN: KindSpec<WalkthroughReport> = {
+  name: "walkthrough report",
+  schema: walkthroughReport,
+  marker: ({ request }) =>
+    walkthroughMarker(request.subject.repository.fullName, request.subject.pullRequest.number),
+  publish: publishWalkthrough,
+  publishes: "the walkthrough",
+  covers: "the walkthrough",
+  targetRepository: "the explained repository",
+};
+
+const PUBLISH: Record<
+  TaskKind,
+  (task: PublicationTask, dependencies: PublisherDependencies) => Promise<Delivered>
+> = {
+  review: (task, dependencies) => publishKind(REVIEW, task, dependencies),
+  explain: (task, dependencies) => publishKind(EXPLAIN, task, dependencies),
 };
 
 export async function deliverPublication(
@@ -81,7 +93,7 @@ export async function deliverPublication(
   dependencies: PublisherDependencies,
 ): Promise<DeliveryOutcome> {
   try {
-    return { status: "published", delivered: await publish(task, dependencies) };
+    return { status: "published", delivered: await PUBLISH[task.kind](task, dependencies) };
   } catch (error) {
     if (error instanceof GitHubUnavailable) return { status: "unavailable", reason: error.message };
     if (error instanceof NotPublished) {
@@ -91,12 +103,6 @@ export async function deliverPublication(
   }
 }
 
-function publish(task: PublicationTask, dependencies: PublisherDependencies): Promise<Delivered> {
-  return task.kind === "review"
-    ? publishKind(KINDS.review, task, dependencies)
-    : publishKind(KINDS.explain, task, dependencies);
-}
-
 async function publishKind<Report extends { binding: ReportBinding }>(
   kind: KindSpec<Report>,
   task: PublicationTask,
@@ -104,7 +110,7 @@ async function publishKind<Report extends { binding: ReportBinding }>(
 ): Promise<Delivered> {
   const config = configOf(dependencies);
   const { request } = task;
-  const repository = request.repository.fullName;
+  const repository = request.subject.repository.fullName;
   if (!isRepositoryEnabled(config.allowedRepositories, repository)) {
     throw withheld("authority", `${repository} is not an enabled repository`);
   }
@@ -125,7 +131,7 @@ async function publishKind<Report extends { binding: ReportBinding }>(
       }
       const token = await github.installationToken(
         installation.id,
-        request.repository.id,
+        request.subject.repository.id,
         PUBLICATION_PERMISSIONS,
       );
       return { github, token };
@@ -134,9 +140,9 @@ async function publishKind<Report extends { binding: ReportBinding }>(
       const pr = await session.github.pullRequest(
         session.token,
         repository,
-        request.pullRequest.number,
+        request.subject.pullRequest.number,
       );
-      if (pr.base.repositoryId !== request.repository.id) {
+      if (pr.base.repositoryId !== request.subject.repository.id) {
         throw withheld("authority", `the pull request no longer targets ${kind.targetRepository}`);
       }
       if (pr.state !== "open") throw withheld("stale", "the pull request is no longer open");
@@ -149,7 +155,7 @@ async function publishKind<Report extends { binding: ReportBinding }>(
     },
     checkNotSuperseded: () => {
       if (task.supersededBy !== undefined) {
-        throw withheld("stale", `the task was superseded by head ${task.supersededBy.head}`);
+        throw withheld("stale", `the task was superseded by head ${task.supersededBy.version}`);
       }
     },
   };
@@ -196,21 +202,9 @@ async function acceptedReport<Report extends { binding: ReportBinding }>(
   } catch {
     throw withheld("report", `the report file does not satisfy the ${kind.name} contract`);
   }
-  if (!boundTo(report.binding, task)) {
+  const expected = { ...taskBinding(task.taskId, task.request), attemptId: task.result.attempt };
+  if (!sameBinding(report.binding, expected)) {
     throw withheld("authority", "the report is bound to another task, attempt or PR snapshot");
   }
   return report;
-}
-
-function boundTo(binding: ReportBinding, { taskId, request, result }: PublicationTask): boolean {
-  return (
-    binding.taskId === taskId &&
-    binding.attemptId === result.attempt &&
-    binding.requestId === request.requestId &&
-    binding.repository.id === request.repository.id &&
-    binding.repository.fullName === request.repository.fullName &&
-    binding.pullRequest.number === request.pullRequest.number &&
-    binding.pullRequest.headSha === request.pullRequest.head.sha &&
-    binding.pullRequest.baseSha === request.pullRequest.base.sha
-  );
 }

@@ -11,9 +11,10 @@ import {
 import { agentAttempt, agentTaskType } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
-import { reviewRequest } from "@access-guild/agent-worker/testing/review-request";
-import type { ReviewRequest } from "@access-guild/contracts";
+import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
+import type { RequirementReference } from "@access-guild/contracts/subjects/github-pull-request";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import type { RepositorySource } from "@access-guild/repository/repository-workspace";
 import { snapshotTools } from "@access-guild/repository/snapshot-tools";
 import {
@@ -46,18 +47,14 @@ afterEach(async () => {
 
 function requestFor(
   fixture: FixtureRepository,
-  overrides: Partial<ReviewRequest> = {},
-): ReviewRequest {
-  const base = reviewRequest({ head: fixture.headSha, number: 12 });
-  return {
-    ...base,
-    pullRequest: {
-      ...base.pullRequest,
-      base: { sha: fixture.baseSha, ref: "main" },
-      checkoutRef: "refs/pull/12/head",
-    },
-    ...overrides,
-  };
+  requirements: RequirementReference[] = [],
+): PullRequestTaskRequest {
+  return pullRequestTaskRequest({
+    head: fixture.headSha,
+    baseSha: fixture.baseSha,
+    number: 12,
+    requirements,
+  });
 }
 
 const localSource = (fixture: FixtureRepository): RepositorySource => ({
@@ -185,11 +182,15 @@ async function analyze(
   fixture: FixtureRepository,
   script: (message: ScriptedMessage) => ScriptedTurn,
   options: {
-    request?: ReviewRequest;
+    request?: PullRequestTaskRequest;
     source?: RepositorySource;
     attemptId?: string;
   } = {},
-): Promise<{ result: ReviewReportFields; recorded: string[]; input: AttemptInput<ReviewRequest> }> {
+): Promise<{
+  result: ReviewReportFields;
+  recorded: string[];
+  input: AttemptInput<PullRequestTaskRequest>;
+}> {
   eve ??= await startScriptedEve(snapshotTools(root), "reviewer", script);
   const analysis = agentAttempt(reviewer, {
     sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "reviewer" }),
@@ -199,7 +200,7 @@ async function analyze(
     }),
   });
   const recorded: string[] = [];
-  const input: AttemptInput<ReviewRequest> = {
+  const input: AttemptInput<PullRequestTaskRequest> = {
     request: options.request ?? requestFor(fixture),
     taskId: "812",
     epoch: 1,
@@ -210,7 +211,7 @@ async function analyze(
   return { result: await analysis(input), recorded, input };
 }
 
-function accepted(result: ReviewReportFields, input: AttemptInput<ReviewRequest>) {
+function accepted(result: ReviewReportFields, input: AttemptInput<PullRequestTaskRequest>) {
   const { request } = input;
   return parseReviewReport({
     schema: REVIEW_REPORT_SCHEMA,
@@ -218,11 +219,14 @@ function accepted(result: ReviewReportFields, input: AttemptInput<ReviewRequest>
       taskId: input.taskId,
       attemptId: input.attemptId,
       requestId: request.requestId,
-      repository: { id: request.repository.id, fullName: request.repository.fullName },
+      repository: {
+        id: request.subject.repository.id,
+        fullName: request.subject.repository.fullName,
+      },
       pullRequest: {
-        number: request.pullRequest.number,
-        headSha: request.pullRequest.head.sha,
-        baseSha: request.pullRequest.base.sha,
+        number: request.subject.pullRequest.number,
+        headSha: request.subject.pullRequest.head.sha,
+        baseSha: request.subject.pullRequest.base.sha,
       },
     },
     ...result,
@@ -534,10 +538,9 @@ describe("general review of a pinned PR snapshot", () => {
 
   it("discloses a linked requirement it cannot read and stays a general review, claiming no spec compliance", async () => {
     repo = createFixtureRepository();
-    const request = {
-      ...requestFor(repo),
-      requirements: [{ kind: "link" as const, url: "https://www.notion.so/acme/spec-0123" }],
-    };
+    const request = requestFor(repo, [
+      { kind: "link", url: "https://www.notion.so/acme/spec-0123" },
+    ]);
     const { result } = await analyze(
       repo,
       () => ({ calls: thoroughReading(), result: failingResult }),
@@ -582,12 +585,11 @@ describe("general review of a pinned PR snapshot", () => {
   it("reports INCOMPLETE without reviewing when the pinned head cannot be obtained", async () => {
     repo = createFixtureRepository();
     const request = requestFor(repo);
+    const { subject } = request;
+    const head = { ...subject.pullRequest.head, sha: "f".repeat(40) };
     const missing = {
       ...request,
-      pullRequest: {
-        ...request.pullRequest,
-        head: { ...request.pullRequest.head, sha: "f".repeat(40) },
-      },
+      subject: { ...subject, pullRequest: { ...subject.pullRequest, head } },
     };
     const { result, input } = await analyze(repo, () => ({ result: failingResult }), {
       request: missing,
@@ -602,15 +604,12 @@ describe("general review of a pinned PR snapshot", () => {
 
   it("reports the spec review as not performed when a PR with linked requirements cannot be obtained", async () => {
     repo = createFixtureRepository();
-    const request = requestFor(repo, {
-      requirements: [{ kind: "link", url: "https://docs.example.org/spec.md" }],
-    });
+    const request = requestFor(repo, [{ kind: "link", url: "https://docs.example.org/spec.md" }]);
+    const { subject } = request;
+    const head = { ...subject.pullRequest.head, sha: "f".repeat(40) };
     const missing = {
       ...request,
-      pullRequest: {
-        ...request.pullRequest,
-        head: { ...request.pullRequest.head, sha: "f".repeat(40) },
-      },
+      subject: { ...subject, pullRequest: { ...subject.pullRequest, head } },
     };
     const { result } = await analyze(repo, () => ({ result: failingResult }), {
       request: missing,
@@ -681,7 +680,7 @@ const HEAD = "a".repeat(40);
 const binding = {
   taskId: "812",
   attemptId: "review-812-e1-a1",
-  requestId: `github:1:pr:12:head:${HEAD}:automatic`,
+  requestId: `github:1:pr:12@${HEAD}:automatic`,
   repository: { id: 1, fullName: "acme/web" },
   pullRequest: { number: 12, headSha: HEAD, baseSha: "b".repeat(40) },
 };

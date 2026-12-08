@@ -5,9 +5,9 @@ import { type Admission, admitPullRequest as admit } from "../src/github/admissi
 import { gitHubApp } from "../src/github/github-client.ts";
 import { type GitHubConfig, gitHubConfig, HubConfigError } from "../src/github/github-config.ts";
 import { dismissObsoleteApprovals as dismiss } from "../src/github/obsolete-approvals.ts";
+import { gitHubPullRequest } from "../src/schema/github.ts";
 import { internal } from "./_generated/api.js";
 import { internalAction } from "./_generated/server.js";
-import { reviewRequest } from "./schema.ts";
 
 const admission = v.object({
   status: v.number(),
@@ -25,9 +25,9 @@ export const admitPullRequest = internalAction({
   args: {
     intake: v.object({
       number: v.number(),
-      repository: reviewRequest.fields.repository,
+      repository: gitHubPullRequest.fields.repository,
       installationId: v.number(),
-      source: reviewRequest.fields.source,
+      webhook: gitHubPullRequest.fields.webhook,
     }),
     deadlineAt: v.number(),
   },
@@ -52,9 +52,22 @@ export const admitPullRequest = internalAction({
       deadline,
       board: {
         admit: (kind, request) => ctx.runMutation(internal.admission.admitTask, { kind, request }),
-        otherHeads: (kind, of) => ctx.runQuery(internal.admission.otherHeadTasks, { kind, ...of }),
-        supersede: (kind, tasks, head, scope) =>
-          ctx.runMutation(internal.admission.supersedeTasks, { kind, tasks, head, scope }),
+        otherVersions: (kind, of) =>
+          ctx.runQuery(internal.admission.otherVersionTasks, { kind, ...of }),
+        supersede: async (kind, tasks, head, scope) => {
+          const superseded = await ctx.runMutation(internal.admission.supersedeTasks, {
+            kind,
+            tasks,
+            version: head,
+          });
+          if (kind === "review" && superseded.length > 0) {
+            await ctx.scheduler.runAfter(0, internal.github.dismissObsoleteApprovals, {
+              scope,
+              head,
+            });
+          }
+          return superseded;
+        },
       },
     });
   },

@@ -1,6 +1,6 @@
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../convex/_generated/api.js";
-import type { TaskKind } from "../../convex/schema.ts";
 import { claimAs, type HeldTask, heldTask, MINUTE, storedTask } from "../../testing/board.ts";
 import { type GitHubDouble, gitHubDouble } from "../../testing/github-double.ts";
 import { connectGitHubDouble, disconnectGitHubDouble } from "../../testing/github-environment.ts";
@@ -154,7 +154,7 @@ describe("withdrawing 👀 when the review task fails", () => {
     const held = await claimedOnPr();
 
     await fail(held);
-    await changeTask(t, held.taskId, { supersededBy: { head: NEW_HEAD } });
+    await changeTask(t, held.taskId, { supersededBy: { version: NEW_HEAD } });
     await runDue(t);
 
     expect(reactionsOnPr()).toEqual(["eyes"]);

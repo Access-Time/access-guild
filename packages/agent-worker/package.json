@@ -14,7 +14,7 @@
     "./board-access": "./src/board/board-access.ts",
     "./board-runtime": "./src/agent/board-runtime.ts",
     "./checked-session": "./src/agent/checked-session.ts",
-    "./testing/review-request": "./testing/review-request.ts",
+    "./testing/pull-request-task-request": "./testing/pull-request-task-request.ts",
     "./testing/worker-harness": "./testing/worker-harness.ts",
     "./board-client": "./src/board/board-client.ts",
     "./convex-board-client": "./src/board/convex-board-client.ts",

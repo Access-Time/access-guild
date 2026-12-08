@@ -16,7 +16,7 @@ Rules a reviewer checks and tools cannot. Biome, TypeScript and CI enforce forma
 - Group `src/` into folders by responsibility. A small package can stay flat. When `src/` has more than about 12 modules (tests not counted), split it. Name each folder after what its code does (`commands/`, `machine/`, `verify/`), never after a kind of file (`utils/`, `helpers/`, `types/`). Keep folders one level deep, and keep the entry point at the top of `src/` (`apps/factory-cli/src/cli.ts`).
 - Keep a module's tests beside it as `<module>.test.ts`. Put test doubles and fixtures that several tests share in `testing/`, beside `src/`, never inside it. `src/` holds only shipped code and its tests.
 - Keep platform entry points thin. A Convex function or a CLI command reads its settings and calls plain code that takes its dependencies (the database context, `fetch`, `now`, `log`, the GitHub App's JWT signer) as arguments. Tests call that code or the function directly.
-- The hub (`apps/hub`) keeps its Convex entry points in `convex/`, one file for each concept (`board.ts`, `agents.ts`, `admission.ts`, `publisher.ts`). A file that starts with `"use node"` holds only Node actions, such as GitHub work that needs Node crypto. Its plain code lives in `src/`, grouped by role (`board/`, `agents/`, `github/`, `publisher/`). Commit `convex/_generated/`. Run `pnpm --filter @access-guild/hub codegen` after you add or remove a `convex/` module or export. CI fails on a difference.
+- The hub (`apps/hub`) keeps its Convex entry points in `convex/`, one file for each concept (`board.ts`, `agents.ts`, `admission.ts`, `publisher.ts`). A file that starts with `"use node"` holds only Node actions, such as GitHub work that needs Node crypto. Its plain code lives in `src/`, grouped by role (`board/`, `agents/`, `github/`, `publisher/`). The Board's tables and validators live in `src/schema/`; `convex/schema.ts` only re-exports them, because Convex reads the schema from that file. Commit `convex/_generated/`. Run `pnpm --filter @access-guild/hub codegen` after you add or remove a `convex/` module or export. CI fails on a difference.
 - Packages export TypeScript source through named subpaths in `package.json` `exports`, with no build step and no barrel `index.ts`. Export a test double only through a `./testing/…` subpath (`./testing/board-fake` in `packages/agent-worker`).
 - An agent's Eve configuration lives in its `agent/` folder. Its own code lives in `src/`.
 - Code moves to `packages/` only when a second package uses it.
@@ -26,7 +26,7 @@ Rules a reviewer checks and tools cannot. Biome, TypeScript and CI enforce forma
 - Each agent is its own package, with its own Dockerfile and runtime. Agents never import each other.
 - Source-specific code (GitHub today) lives in the hub, not in agents or contracts.
 - Contracts hold serializable schemas for an exchange that exists. They hold no SDK types, credentials or helpers.
-- Board is the only coordinator. It runs on Convex, in the hub. Use Convex scheduled functions only for the work [ADR 0003](docs/adr/0003-board-runs-on-convex.md) lists. Do not add queues, other schedulers or application databases.
+- Board is the only coordinator. It runs on Convex, in the hub. Use Convex scheduled functions only for Board's own rules: leases, publication and report clean-up. Do not add queues, other schedulers or application databases.
 
 ## Credentials
 

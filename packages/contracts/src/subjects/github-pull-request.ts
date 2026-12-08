@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const REVIEW_REQUEST_SCHEMA = "access-guild.review-request/v1";
+export const GITHUB_PULL_REQUEST = "github-pull-request";
 
 export const MAX_REQUIREMENT_REFERENCES = 10;
 const MAX_URL_LENGTH = 500;
@@ -25,16 +25,11 @@ export const requirementReference = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("link"), url: httpsUrl }).strict(),
 ]);
 
-export const reviewTrigger = z.object({ kind: z.literal("automatic") }).strict();
-
-export const reviewRequest = z
+export const gitHubPullRequest = z
   .object({
-    schema: z.literal(REVIEW_REQUEST_SCHEMA),
-    requestId: z.string().min(1).max(200),
-    trigger: reviewTrigger,
-    source: z
+    source: z.literal(GITHUB_PULL_REQUEST),
+    webhook: z
       .object({
-        kind: z.literal("github-webhook"),
         event: z.literal("pull_request"),
         action: z.string().min(1).max(64),
         deliveryId: z.string().min(1).max(100),
@@ -63,6 +58,5 @@ export const reviewRequest = z
   })
   .strict();
 
-export type ReviewRequest = z.infer<typeof reviewRequest>;
+export type GitHubPullRequest = z.infer<typeof gitHubPullRequest>;
 export type RequirementReference = z.infer<typeof requirementReference>;
-export type ReviewTrigger = z.infer<typeof reviewTrigger>;

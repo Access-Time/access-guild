@@ -1,6 +1,6 @@
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../convex/_generated/api.js";
-import type { TaskKind } from "../../convex/schema.ts";
 import { type HeldTask, heldTask, MINUTE, storedTask } from "../../testing/board.ts";
 import { type GitHubDouble, gitHubDouble } from "../../testing/github-double.ts";
 import { connectGitHubDouble, disconnectGitHubDouble } from "../../testing/github-environment.ts";
@@ -39,9 +39,9 @@ async function heldOnGitHub(t: HubTest, kind: TaskKind = "review"): Promise<Held
     owner: "acme",
     repo: "web",
     repositoryId: REPOSITORY_ID,
-    number: request.pullRequest.number,
-    headSha: request.pullRequest.head.sha,
-    baseSha: request.pullRequest.base.sha,
+    number: request.subject.pullRequest.number,
+    headSha: request.subject.pullRequest.head.sha,
+    baseSha: request.subject.pullRequest.base.sha,
   });
   return held;
 }

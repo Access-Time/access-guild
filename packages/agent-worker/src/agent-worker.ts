@@ -6,7 +6,7 @@ import {
 import type { EveSessions } from "@access-guild/agent-runtime/eve-session";
 import type { ReadEntry } from "@access-guild/agent-runtime/read-log";
 import { writableDirProblem } from "@access-guild/agent-runtime/writable-dir";
-import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import { type AgentRole, taskKindOf } from "@access-guild/contracts/agent-roles";
 import type { z } from "zod";
 import {
   type AgentAccess,
@@ -23,7 +23,7 @@ import type { Binding, Subject, TaskType } from "./board/task-type.ts";
 export interface AgentTask<Request, S extends Subject>
   extends Pick<
     TaskType<Request, S, unknown, unknown>,
-    "kind" | "names" | "parseRequest" | "subject" | "describe"
+    "names" | "parseRequest" | "subject" | "describe"
   > {
   deadline: { setting: string; minutes: number };
 }
@@ -150,7 +150,7 @@ export function agentTaskType<
 ): TaskType<Request, S, Fields, Result> {
   const { task, contract } = worker;
   return {
-    kind: task.kind,
+    kind: taskKindOf(worker.role),
     names: task.names,
     parseRequest: task.parseRequest,
     subject: task.subject,

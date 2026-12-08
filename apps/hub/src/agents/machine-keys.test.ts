@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import { describe, expect, it } from "vitest";
 import { api, internal } from "../../convex/_generated/api.js";
 import type { Id } from "../../convex/_generated/dataModel.js";
-import type { TaskKind } from "../../convex/schema.ts";
 import { type HubTest, hubTest, machineKeyFor, refusalOf } from "../../testing/hub.ts";
 import { seedTask } from "../../testing/tasks.ts";
 

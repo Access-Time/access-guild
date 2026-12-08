@@ -11,7 +11,7 @@ const report: WalkthroughReport = {
   binding: {
     taskId: "813",
     attemptId: "explain-813-e1-a1",
-    requestId: `github:1:pr:2:head:${HEAD}:automatic:explain`,
+    requestId: `github:1:pr:2@${HEAD}:automatic:explain`,
     repository: { id: 1, fullName: "acme/web" },
     pullRequest: { number: 2, headSha: HEAD, baseSha: "b".repeat(40) },
   },

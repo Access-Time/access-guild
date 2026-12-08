@@ -47,7 +47,7 @@ flowchart LR
 **The hub** is one Convex deployment (`apps/hub`) and the only public part of the factory. It has four jobs:
 
 1. **Intake.** It checks that each event is genuine, for example its signature, and turns it into tasks on Board. Each new PR head gets two tasks: a review task for the reviewer and an explain task for the explainer. Each kind is admitted on its own. A newer head supersedes the tasks of older heads.
-2. **Board.** It keeps the tasks, the claims, the results, the publication status and an append-only log of task events. Agents wait for work through a subscription and claim it with a transaction that only one agent can win. Convex scheduled functions run Board's own rules, such as lease expiry ([ADR 0003](docs/adr/0003-board-runs-on-convex.md)).
+2. **Board.** It keeps the tasks, the claims, the results, the publication status and an append-only log of task events. Agents wait for work through a subscription and claim it with a transaction that only one agent can win. Convex scheduled functions run Board's own rules, such as lease expiry.
 3. **Access.** Each call from an agent carries its machine key. The hub checks the key and that its role fits the task's kind. When an agent holds a task, the hub gives it access to that task's source and nothing else, such as a read-only token for one repository that expires.
 4. **Publication.** When an agent completes a task, the hub's publisher posts the result back to the source: a review on the pull request, or the walkthrough comment. It retries when GitHub does not answer.
 
@@ -57,7 +57,7 @@ The hub holds every source credential (the GitHub App key, for example) as its e
 
 ## Machine keys
 
-Every agent on a machine that runs agents has its own machine key: one for each role on each machine. A hub operator makes it in the hub's Convex dashboard. No admin secret goes from machine to machine, and adding a machine needs no change to the hub ([ADR 0002](docs/adr/0002-agents-reach-board-with-hub-issued-machine-keys.md)).
+Every agent on a machine that runs agents has its own machine key: one for each role on each machine. A hub operator makes it in the hub's Convex dashboard. No admin secret goes from machine to machine, and adding a machine needs no change to the hub.
 
 ```mermaid
 sequenceDiagram
@@ -140,12 +140,11 @@ The wizard checks your tools, makes the local credentials, connects the model AP
 | `apps/hub/`         | The hub, a Convex project: `convex/` holds its entry points (webhook, Board functions, operator functions, admission, publisher, repository access, crons), `src/` the plain code they call, `testing/` its doubles and harnesses. `convex/_generated/` is committed.                                                                                                                                                                                          |
 | `packages/`         | Code that more than one package uses. Each package imports only the packages before it: `contracts/` (exchange schemas and agent roles), `agent-runtime/` (one agent process), `agent-worker/` (the agent worker pipeline, the `BoardClient` interface and the Board task lifecycle) and `repository/` (snapshots, requirement sources, snapshot tools and pull request parts). `rehearsal/` is test-only: the composed rehearsal of the hub with both agents. |
 | `compose.yaml`      | The self-hosted runtime: the agents' containers. The model API and the hub run outside it.                                                                                                                                                                                                                                                                                                                                                                     |
-| `docs/`             | The [setup guide](docs/setup.md) and decision records (`adr/`).                                                                                                                                                                                                                                                                                                                                                                                                |
+| `docs/`             | The [setup guide](docs/setup.md).                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ## Learn more
 
 - [Setup guide](docs/setup.md): the GitHub App, the hub, machine keys, the first checks and the cutover from the Vercel bridge.
-- [Decision records](docs/adr/): why the factory is built this way.
 - [Glossary](GLOSSARY.md): the terms the code and docs use.
 
 ## Contributing

@@ -6,8 +6,7 @@ import type { AttemptInput } from "@access-guild/agent-worker/attempt";
 import { BoardRefusal } from "@access-guild/agent-worker/board-client";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
 import { startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
-import { reviewRequest } from "@access-guild/agent-worker/testing/review-request";
-import type { ReviewRequest } from "@access-guild/contracts";
+import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { describe, expect, it } from "vitest";
 import {
   createFixtureRepository,
@@ -17,11 +16,14 @@ import {
   RepositoryAccessRefused,
   type RepositorySource,
 } from "../snapshot/repository-workspace.ts";
+import type { PullRequestTaskRequest } from "./pull-request-task.ts";
 import { pullRequestWorkspace } from "./pull-request-workspace.ts";
 
 const workspace = pullRequestWorkspace({ setting: "TEST_WORKSPACE_DIR", dir: "/var/lib/test" });
 
-const attemptInput = (request: ReviewRequest = reviewRequest()): AttemptInput<ReviewRequest> => ({
+const attemptInput = (
+  request: PullRequestTaskRequest = pullRequestTaskRequest(),
+): AttemptInput<PullRequestTaskRequest> => ({
   request,
   taskId: "812",
   epoch: 1,
@@ -38,16 +40,11 @@ const failing = (error: Error): RepositorySource => ({
   },
 });
 
-function fixtureRequest(fixture: FixtureRepository, head = fixture.headSha): ReviewRequest {
-  const base = reviewRequest({ head, number: 12 });
-  return {
-    ...base,
-    pullRequest: {
-      ...base.pullRequest,
-      base: { sha: fixture.baseSha, ref: "main" },
-      checkoutRef: "refs/pull/12/head",
-    },
-  };
+function fixtureRequest(
+  fixture: FixtureRepository,
+  head = fixture.headSha,
+): PullRequestTaskRequest {
+  return pullRequestTaskRequest({ head, baseSha: fixture.baseSha, number: 12 });
 }
 
 const localSource = (fixture: FixtureRepository): RepositorySource => ({

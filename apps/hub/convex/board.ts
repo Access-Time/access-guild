@@ -15,6 +15,16 @@ import { releaseTask } from "../src/board/release.ts";
 import { checkReport } from "../src/board/report-check.ts";
 import { deleteUnusedReports as deleteUnused } from "../src/board/report-cleanup.ts";
 import { failHeldTask } from "../src/board/task-failure.ts";
+import {
+  agentRole,
+  budget,
+  completionSummary,
+  reviewSummary,
+  taskKind,
+  taskRequest,
+  taskState,
+} from "../src/schema/board.ts";
+import { subject } from "../src/schema/sources.ts";
 import { internal } from "./_generated/api.js";
 import {
   action,
@@ -25,16 +35,6 @@ import {
   query,
 } from "./_generated/server.js";
 import { scheduleDelivery } from "./publications.ts";
-import { agentRole, reviewRequest, reviewSummary, taskKind, taskState } from "./schema.ts";
-
-const budget = v.object({
-  deadlineMs: v.optional(v.number()),
-  startedAt: v.optional(v.number()),
-  counted: v.number(),
-  maxAttempts: v.number(),
-  releasedMs: v.number(),
-  releasedAt: v.optional(v.number()),
-});
 
 function boardMutation(ctx: MutationCtx): BoardMutation {
   return {
@@ -77,7 +77,7 @@ export const claim = mutation({
       status: v.literal("claimed"),
       epoch: v.number(),
       until: v.number(),
-      request: reviewRequest,
+      request: taskRequest,
       budget,
       attempts: v.number(),
     }),
@@ -176,10 +176,7 @@ const completion = {
 export const complete = action({
   args: {
     ...completion,
-    summary: v.union(
-      v.object({ kind: v.literal("review"), ...reviewSummary.fields }),
-      v.object({ kind: v.literal("explain") }),
-    ),
+    summary: completionSummary,
   },
   returns: v.null(),
   handler: async (ctx, { summary, ...input }): Promise<null> => {
@@ -200,7 +197,7 @@ export const completionTarget = internalQuery({
   args: completion,
   returns: v.union(
     v.object({ status: v.literal("completed") }),
-    v.object({ status: v.literal("held"), kind: taskKind, request: reviewRequest }),
+    v.object({ status: v.literal("held"), kind: taskKind, request: taskRequest }),
   ),
   handler: async (ctx, { machineKey, ...input }) => {
     const agent = await checkAgentAccess(ctx.db, machineKey);
@@ -218,17 +215,13 @@ export const recordCompletion = internalMutation({
   },
 });
 
-export const heldRepository = internalQuery({
+export const heldSubject = internalQuery({
   args: heldTask,
-  returns: v.object({
-    machine: v.string(),
-    role: agentRole,
-    repository: reviewRequest.fields.repository,
-  }),
+  returns: v.object({ machine: v.string(), role: agentRole, subject }),
   handler: async (ctx, { machineKey, ...input }) => {
     const agent = await checkAgentAccess(ctx.db, machineKey);
     const task = await holdTask({ db: ctx.db, now: Date.now() }, agent, input);
-    return { machine: agent.machine, role: agent.role, repository: task.request.repository };
+    return { machine: agent.machine, role: agent.role, subject: task.request.subject };
   },
 });
 

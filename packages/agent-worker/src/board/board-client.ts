@@ -1,4 +1,4 @@
-import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import type { AgentRole, TaskKind } from "@access-guild/contracts/agent-roles";
 import type { RefusalCode } from "@access-guild/contracts/refusal";
 
 export class BoardRefusal extends Error {
@@ -18,7 +18,7 @@ export const refusalOf = (error: unknown, ...codes: RefusalCode[]): BoardRefusal
     ? error
     : null;
 
-export type TaskKind = "review" | "explain";
+export type { TaskKind };
 
 export type TaskState = "ready" | "claimed" | "completed" | "failed" | "canceled";
 
@@ -59,7 +59,7 @@ export type CompletionSummary =
       confidence: number;
       findings: { severity: string; count: number }[];
     }
-  | { kind: "explain" };
+  | { kind: Exclude<TaskKind, "review"> };
 
 export interface RepositoryGrant {
   token: string;

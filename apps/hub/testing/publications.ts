@@ -1,9 +1,9 @@
-import type { ReviewRequest } from "@access-guild/contracts";
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import type { ReviewReport } from "@access-guild/contracts/review-report";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
 import { vi } from "vitest";
 import { api } from "../convex/_generated/api.js";
 import type { Id } from "../convex/_generated/dataModel.js";
-import type { TaskKind } from "../convex/schema.ts";
 import { heldTask, storedTask } from "./board.ts";
 import type { GitHubDouble, PullRequestFixture } from "./github-double.ts";
 import type { HubTest } from "./hub.ts";
@@ -13,7 +13,7 @@ import {
   storeReport,
   walkthroughReport,
 } from "./reports.ts";
-import { reviewRequest } from "./tasks.ts";
+import { taskRequest } from "./tasks.ts";
 
 export const INSTALLATION = 3;
 export const REPOSITORY_ID = 1;
@@ -62,8 +62,8 @@ export function addReviewedPullRequest(
   });
 }
 
-export function pullRequestTask(kind: TaskKind, head = HEAD): ReviewRequest {
-  return reviewRequest({ kind, head, number: PR });
+export function pullRequestTask(kind: TaskKind, head = HEAD): TaskRequest {
+  return taskRequest({ kind, head, number: PR });
 }
 
 export type CompletedTask = {
@@ -173,7 +173,7 @@ export function captureLogs(): Record<string, unknown>[] {
 export function changeTask(
   t: HubTest,
   taskId: Id<"tasks">,
-  change: { supersededBy?: { head: string }; sha256?: string },
+  change: { supersededBy?: { version: string }; sha256?: string },
 ): Promise<void> {
   return t.run(async (ctx) => {
     const task = await ctx.db.get(taskId);

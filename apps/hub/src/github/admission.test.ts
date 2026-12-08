@@ -1,7 +1,7 @@
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { internal } from "../../convex/_generated/api.js";
 import type { Doc } from "../../convex/_generated/dataModel.js";
-import type { TaskKind } from "../../convex/schema.ts";
 import { type GitHubDouble, gitHubDouble } from "../../testing/github-double.ts";
 import { type HubTest, hubTest } from "../../testing/hub.ts";
 import { type AdmissionBoard, type AdmissionIntake, admitPullRequest } from "./admission.ts";
@@ -18,7 +18,7 @@ const OPENED = {
   headSha: HEAD,
   baseSha: "b".repeat(40),
 };
-const REVIEW_KEY = `github:1001:pr:12:head:${HEAD}:automatic`;
+const REVIEW_KEY = `github:1001:pr:12@${HEAD}:automatic`;
 
 let github: GitHubDouble;
 let t: HubTest;
@@ -34,8 +34,7 @@ const intake = (action = "opened"): AdmissionIntake => ({
   number: OPENED.number,
   repository: { id: 1001, fullName: "acme/web", url: "https://github.com/acme/web" },
   installationId: 77,
-  source: {
-    kind: "github-webhook",
+  webhook: {
     event: "pull_request",
     action,
     deliveryId: "delivery-1",
@@ -47,9 +46,9 @@ const intake = (action = "opened"): AdmissionIntake => ({
 function hubBoard(): AdmissionBoard {
   return {
     admit: (kind, request) => t.mutation(internal.admission.admitTask, { kind, request }),
-    otherHeads: (kind, of) => t.query(internal.admission.otherHeadTasks, { kind, ...of }),
-    supersede: (kind, tasks, head, scope) =>
-      t.mutation(internal.admission.supersedeTasks, { kind, tasks, head, scope }),
+    otherVersions: (kind, of) => t.query(internal.admission.otherVersionTasks, { kind, ...of }),
+    supersede: (kind, tasks, version) =>
+      t.mutation(internal.admission.supersedeTasks, { kind, tasks, version }),
   };
 }
 
@@ -81,6 +80,21 @@ function tasksOf(kind: TaskKind): Promise<Doc<"tasks">[]> {
 }
 
 const never = () => new Promise<never>(() => {});
+
+describe("the task request contract", () => {
+  it("rejects a pull request whose data does not fit the contract, and admits no task", async () => {
+    github.addPullRequest({ ...OPENED, headRef: "x".repeat(256) });
+
+    const rejected = await admit();
+
+    expect(rejected).toMatchObject({
+      status: 422,
+      outcome: "rejected",
+      details: { reason: expect.stringContaining("pullRequest.head.ref") },
+    });
+    expect([...(await tasksOf("review")), ...(await tasksOf("explain"))]).toEqual([]);
+  });
+});
 
 describe("each kind is admitted on its own", () => {
   it.each([
@@ -138,11 +152,11 @@ describe("each kind is admitted on its own", () => {
       status: 503,
       details: {
         reason: "Board did not confirm the explain task; retry the delivery",
-        explainRequestId: `github:1001:pr:12:head:${NEXT}:automatic:explain`,
+        explainRequestId: `github:1001:pr:12@${NEXT}:automatic:explain`,
       },
     });
     const explains = await tasksOf("explain");
-    expect(explains.map((task) => [task.head, task.state])).toEqual([[HEAD, "canceled"]]);
+    expect(explains.map((task) => [task.version, task.state])).toEqual([[HEAD, "canceled"]]);
   });
 
   it("reports unrecorded supersession as a failed delivery and records it on redelivery", async () => {
@@ -160,12 +174,12 @@ describe("each kind is admitted on its own", () => {
       outcome: "failed",
       details: { reason: "Board did not record superseded work; retry the delivery" },
     });
-    expect((await tasksOf("review")).find((task) => task.head === HEAD)?.state).toBe("ready");
+    expect((await tasksOf("review")).find((task) => task.version === HEAD)?.state).toBe("ready");
 
     const redelivered = await admit(board);
 
     expect(redelivered.status).toBe(202);
-    expect((await tasksOf("review")).find((task) => task.head === HEAD)?.state).toBe("canceled");
+    expect((await tasksOf("review")).find((task) => task.version === HEAD)?.state).toBe("canceled");
     expect(await tasksOf("review")).toHaveLength(2);
   });
 });

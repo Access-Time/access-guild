@@ -1,5 +1,5 @@
-import type { ReviewRequest } from "@access-guild/contracts";
 import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
 import type { WalkthroughReport } from "@access-guild/contracts/walkthrough-report";
 import type { RunAttempt } from "../src/board/attempt.ts";
 import type { BoardClient } from "../src/board/board-client.ts";
@@ -12,7 +12,7 @@ import { type BoardFake, startBoardFake } from "./board-fake.ts";
 import { type ExplainOutput, type ExplainSubject, explainTaskType } from "./explain-task.ts";
 
 export type ExplainWorkerOptions = Partial<
-  BoardWorkerOptions<ReviewRequest, ExplainSubject, ExplainOutput, WalkthroughReport>
+  BoardWorkerOptions<TaskRequest, ExplainSubject, ExplainOutput, WalkthroughReport>
 >;
 
 export interface FakeWorkers {
@@ -20,7 +20,7 @@ export interface FakeWorkers {
   machineKey: string;
   board: BoardClient;
   logs: string[];
-  start(run: RunAttempt<ReviewRequest, ExplainOutput>, options?: ExplainWorkerOptions): BoardWorker;
+  start(run: RunAttempt<TaskRequest, ExplainOutput>, options?: ExplainWorkerOptions): BoardWorker;
   close(): Promise<void>;
 }
 

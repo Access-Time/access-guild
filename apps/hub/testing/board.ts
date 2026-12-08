@@ -1,13 +1,10 @@
-import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import { agentRoleOf } from "@access-guild/contracts/agent-roles";
 import { api } from "../convex/_generated/api.js";
 import type { Id } from "../convex/_generated/dataModel.js";
-import type { TaskKind } from "../convex/schema.ts";
 import { type HubTest, machineKeyFor } from "./hub.ts";
 import { seedTask, type TaskSeed } from "./tasks.ts";
 
 export const MINUTE = 60_000;
-
-const ROLES: Record<TaskKind, AgentRole> = { review: "reviewer", explain: "explainer" };
 
 export type HeldTask = {
   taskId: Id<"tasks">;
@@ -22,7 +19,7 @@ export async function heldTask(
   seed: TaskSeed,
   claim: { leaseMs?: number; deadlineMs?: number; machine?: string } = {},
 ): Promise<HeldTask> {
-  const { agent, key } = await machineKeyFor(t, claim.machine ?? "laptop", ROLES[seed.kind]);
+  const { agent, key } = await machineKeyFor(t, claim.machine ?? "laptop", agentRoleOf(seed.kind));
   const taskId = await seedTask(t, seed);
   return claimAs(t, { taskId, machineKey: key, agent }, claim);
 }

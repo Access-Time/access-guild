@@ -10,11 +10,10 @@ import { agentAttempt, agentTaskType } from "@access-guild/agent-worker";
 import { startAgentWorker } from "@access-guild/agent-worker/board-runtime";
 import type { BoardWorker } from "@access-guild/agent-worker/board-worker";
 import { type BoardFake, startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
-import { reviewRequest } from "@access-guild/agent-worker/testing/review-request";
+import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { until } from "@access-guild/agent-worker/testing/worker-harness";
-import type { ReviewRequest } from "@access-guild/contracts";
-import { EXPLAIN_TASK_KIND, REVIEW_TASK_KIND } from "@access-guild/contracts/pull-request-task";
 import { parseWalkthroughReport } from "@access-guild/contracts/walkthrough-report";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import {
   hubSourceFor,
   type RepositorySourceFor,
@@ -54,12 +53,8 @@ afterEach(async () => {
 
 const PR = 41;
 
-function requestOf(kind: string): ReviewRequest {
-  const base = reviewRequest({ head: repo.headSha, number: PR, kind });
-  return {
-    ...base,
-    pullRequest: { ...base.pullRequest, base: { sha: repo.baseSha, ref: "main" } },
-  };
+function requestOf(kind: string): PullRequestTaskRequest {
+  return pullRequestTaskRequest({ head: repo.headSha, baseSha: repo.baseSha, number: PR, kind });
 }
 
 const localRepository: RepositorySourceFor = () => {
@@ -112,7 +107,7 @@ const settled = (id: string, ...states: string[]) =>
 
 describe("an explain task through the hub, the explainer's analysis and its snapshot tools, with scripted model turns", () => {
   it("completes the task with the walkthrough of the PR's snapshot", async () => {
-    const request = requestOf(EXPLAIN_TASK_KIND);
+    const request = requestOf("explain");
     await startExplainer(localRepository);
     const id = fake.admit("explain", request);
 
@@ -136,8 +131,8 @@ describe("an explain task through the hub, the explainer's analysis and its snap
 
   it("leaves review tasks to the reviewer", async () => {
     await startExplainer(localRepository);
-    const review = fake.admit("review", requestOf(REVIEW_TASK_KIND));
-    const explain = fake.admit("explain", requestOf(EXPLAIN_TASK_KIND));
+    const review = fake.admit("review", requestOf("review"));
+    const explain = fake.admit("explain", requestOf("explain"));
 
     await settled(explain, "completed");
     expect(fake.task(review)).toMatchObject({ state: "ready", epoch: 0 });
@@ -145,7 +140,7 @@ describe("an explain task through the hub, the explainer's analysis and its snap
 
   it("fails just the task when the hub refuses repository access, before any model turn", async () => {
     await startExplainer();
-    const id = fake.admit("explain", requestOf(EXPLAIN_TASK_KIND));
+    const id = fake.admit("explain", requestOf("explain"));
 
     const task = await settled(id, "failed");
     expect(task.failure?.reason).toBe(

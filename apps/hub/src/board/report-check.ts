@@ -1,16 +1,18 @@
-import type { ReviewRequest } from "@access-guild/contracts";
-import type { ReportBinding } from "@access-guild/contracts/report-binding";
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
+import { sameBinding, taskBinding } from "@access-guild/contracts/report-binding";
 import { type ReviewReport, reviewReport } from "@access-guild/contracts/review-report";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
 import { walkthroughReport } from "@access-guild/contracts/walkthrough-report";
+import type { Infer } from "convex/values";
 import type { Doc } from "../../convex/_generated/dataModel.js";
-import type { TaskKind } from "../../convex/schema.ts";
+import type { completionSummary } from "../schema/board.ts";
 import { refuse } from "./refusal.ts";
 
 export const MAX_REPORT_BYTES = 10 * 1024 * 1024;
 
 export type ReviewSummary = NonNullable<NonNullable<Doc<"tasks">["result"]>["review"]>;
 
-export type CompletionSummary = ({ kind: "review" } & ReviewSummary) | { kind: "explain" };
+export type CompletionSummary = Infer<typeof completionSummary>;
 
 export type CheckedReport = { sessions: string[]; review?: ReviewSummary };
 
@@ -18,7 +20,7 @@ export type ReportExpectation = {
   kind: TaskKind;
   taskId: string;
   attemptId: string;
-  request: ReviewRequest;
+  request: TaskRequest;
   sha256: string;
   summary: CompletionSummary;
 };
@@ -26,7 +28,7 @@ export type ReportExpectation = {
 const CONTRACTS = {
   review: { name: "review report", schema: reviewReport },
   explain: { name: "walkthrough report", schema: walkthroughReport },
-} as const;
+} as const satisfies Record<TaskKind, { name: string; schema: unknown }>;
 
 export async function checkReport(
   file: Blob | null,
@@ -51,7 +53,8 @@ export async function checkReport(
     );
   }
   const report = parsed.data;
-  if (!bindingMatches(report.binding, expected)) {
+  const { taskId, attemptId, request } = expected;
+  if (!sameBinding(report.binding, { ...taskBinding(taskId, request), attemptId })) {
     refuse("report-refused", "the report is bound to another task, attempt or PR snapshot");
   }
   const review = "verdict" in report ? reviewSummaryOf(report) : undefined;
@@ -76,20 +79,6 @@ function parseJson(bytes: Uint8Array): unknown {
   }
 }
 
-function bindingMatches(binding: ReportBinding, expected: ReportExpectation): boolean {
-  const { request } = expected;
-  return (
-    binding.taskId === expected.taskId &&
-    binding.attemptId === expected.attemptId &&
-    binding.requestId === request.requestId &&
-    binding.repository.id === request.repository.id &&
-    binding.repository.fullName === request.repository.fullName &&
-    binding.pullRequest.number === request.pullRequest.number &&
-    binding.pullRequest.headSha === request.pullRequest.head.sha &&
-    binding.pullRequest.baseSha === request.pullRequest.base.sha
-  );
-}
-
 function reviewSummaryOf(report: ReviewReport): ReviewSummary {
   const counts = new Map<string, number>();
   for (const { severity } of report.findings) {
@@ -103,8 +92,8 @@ function reviewSummaryOf(report: ReviewReport): ReviewSummary {
 }
 
 function summaryMatches(summary: CompletionSummary, review: ReviewSummary | undefined): boolean {
-  if (summary.kind === "explain" || review === undefined) {
-    return summary.kind === "explain" && review === undefined;
+  if (summary.kind !== "review" || review === undefined) {
+    return summary.kind !== "review" && review === undefined;
   }
   return (
     summary.verdict === review.verdict &&

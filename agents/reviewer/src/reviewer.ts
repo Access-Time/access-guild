@@ -1,8 +1,6 @@
 import { defineAgentWorker } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
 import type { CompletionSummary } from "@access-guild/agent-worker/board-client";
-import type { ReviewRequest } from "@access-guild/contracts";
-import { REVIEW_TASK_KIND } from "@access-guild/contracts/pull-request-task";
 import {
   parseReviewReport,
   REVIEW_REPORT_SCHEMA,
@@ -14,6 +12,7 @@ import {
   descriptionLines,
   requirementSourceLine,
 } from "@access-guild/repository/pull-request-brief";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import { pullRequestTask } from "@access-guild/repository/pull-request-task";
 import { pullRequestWorkspace } from "@access-guild/repository/pull-request-workspace";
 import {
@@ -37,7 +36,6 @@ export const reviewer = defineAgentWorker({
   role: "reviewer",
   task: {
     ...pullRequestTask,
-    kind: REVIEW_TASK_KIND,
     names: { worker: "reviewer", result: "report", worked: "reviewed" },
     deadline: { setting: "REVIEW_DEADLINE_MINUTES", minutes: 20 },
   },
@@ -68,17 +66,17 @@ function reviewCompletion(report: ReviewReport): CompletionSummary {
   };
 }
 
-function unreviewable(request: ReviewRequest, reason: string): ReviewReportFields {
+function unreviewable(request: PullRequestTaskRequest, reason: string): ReviewReportFields {
   return {
     verdict: "INCOMPLETE",
     confidence: {
       score: 1,
       rationale: "No code was inspected, so there is no basis for confidence in the change.",
     },
-    explanation: `The pinned snapshot of ${request.repository.fullName}#${request.pullRequest.number} could not be obtained, so the change was not reviewed.`,
+    explanation: `The pinned snapshot of ${request.subject.repository.fullName}#${request.subject.pullRequest.number} could not be obtained, so the change was not reviewed.`,
     coverage: {
       standards: "not-performed",
-      spec: request.requirements.length === 0 ? "unavailable" : "not-performed",
+      spec: request.subject.requirements.length === 0 ? "unavailable" : "not-performed",
     },
     findings: [],
     limitations: [reason.slice(0, 1000)],
@@ -91,10 +89,10 @@ const describeRule = (rule: ProjectRule) =>
 
 function reviewBrief(
   facts: ReviewFacts,
-  { request, attemptId }: AttemptInput<ReviewRequest>,
+  { request, attemptId }: AttemptInput<PullRequestTaskRequest>,
 ): string {
   const { snapshot, changed, rules, requirements } = facts;
-  const { pullRequest, repository } = request;
+  const { pullRequest, repository } = request.subject;
   return [
     `Review attempt ${attemptId}: ${repository.fullName} pull request #${pullRequest.number}.`,
     `Head commit ${snapshot.headSha}; target branch ${snapshot.baseRef} at ${snapshot.baseSha}; merge base ${snapshot.mergeBase}.`,

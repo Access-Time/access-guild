@@ -1,7 +1,7 @@
-import type { ReviewRequest } from "@access-guild/contracts";
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
 import type { Doc, Id } from "../../convex/_generated/dataModel.js";
 import type { DatabaseReader } from "../../convex/_generated/server.js";
-import type { TaskKind } from "../../convex/schema.ts";
 import { type AgentIdentity, checkTaskRole } from "../agents/agent-access.ts";
 import { endAttemptRecord, openAttempt } from "./attempt-history.ts";
 import type { BoardMutation, BoardRead } from "./board-mutation.ts";
@@ -19,7 +19,7 @@ export type CompletionInput = {
 
 export type CompletionTarget =
   | { status: "completed" }
-  | { status: "held"; kind: TaskKind; request: ReviewRequest };
+  | { status: "held"; kind: TaskKind; request: TaskRequest };
 
 export async function completionTarget(
   board: BoardRead,

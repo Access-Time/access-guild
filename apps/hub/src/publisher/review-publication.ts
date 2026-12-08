@@ -41,7 +41,7 @@ export async function publishReview(
     });
   } else {
     try {
-      const reaction = await setVerdictReaction(session, task.request, report.verdict);
+      const reaction = await setVerdictReaction(session, task.request.subject, report.verdict);
       log({ event: "review-reaction", reaction, outcome: "reacted", taskId: task.taskId });
     } catch (error) {
       log({
@@ -69,8 +69,8 @@ async function post(
   { github, token }: GitHubSession,
 ): Promise<Posted> {
   const { task, marker, log } = target;
-  const repository = task.request.repository.fullName;
-  const number = task.request.pullRequest.number;
+  const repository = task.request.subject.repository.fullName;
+  const number = task.request.subject.pullRequest.number;
   const head = report.binding.pullRequest.headSha;
   const event: ReviewEvent = report.verdict === "PASS" ? "APPROVE" : "COMMENT";
   const expectedState = event === "APPROVE" ? "APPROVED" : "COMMENTED";
@@ -158,11 +158,11 @@ async function post(
     review = await submit(rendered);
   } catch (error) {
     if (!(error instanceof GitHubReviewRefused)) throw error;
-    if (rendered.comments.length === 0) throw failed("github", "GitHub refused the review (422)");
+    if (rendered.comments.length === 0) throw failed("refused", "GitHub refused the review (422)");
     rendered = render(false);
     review = await submit(rendered).catch((retry: unknown) => {
       if (retry instanceof GitHubReviewRefused) {
-        throw failed("github", "GitHub refused the review twice (422)");
+        throw failed("refused", "GitHub refused the review twice (422)");
       }
       throw retry;
     });
@@ -170,7 +170,7 @@ async function post(
   const confirmed = await github.pullRequestReview(token, repository, number, review.id);
   if (confirmed.state !== expectedState || confirmed.commitId !== head) {
     throw failed(
-      "github",
+      "refused",
       `GitHub reports review ${review.id} as ${confirmed.state} on ${confirmed.commitId}`,
     );
   }

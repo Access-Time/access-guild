@@ -1,5 +1,5 @@
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import type { Doc } from "../../convex/_generated/dataModel.js";
-import type { TaskKind } from "../../convex/schema.ts";
 
 export type Budget = Doc<"tasks">["budget"];
 export type TaskFailure = NonNullable<Doc<"tasks">["failure"]>;

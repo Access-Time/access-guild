@@ -5,10 +5,10 @@ import {
   registerMachineKey as register,
   revokeMachineKey as revoke,
 } from "../src/agents/machine-keys.ts";
+import { agentRole, agentStatus } from "../src/schema/board.ts";
 import { internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server.js";
-import { agentRole, agentStatus } from "./schema.ts";
 
 const madeMachineKey = v.object({
   agent: v.id("agents"),

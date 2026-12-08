@@ -2,7 +2,7 @@ import {
   MAX_REQUIREMENT_REFERENCES,
   type RequirementReference,
   requirementReference,
-} from "@access-guild/contracts";
+} from "@access-guild/contracts/subjects/github-pull-request";
 
 const CLOSING =
   /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:(?:([\w.-]+\/[\w.-]+))?#(\d+)|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+))/gi;

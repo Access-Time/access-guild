@@ -6,7 +6,15 @@ export interface WorkspacePackage {
   sources: string;
 }
 
-interface AgentSpec {
+export interface Agent {
+  role: AgentRole;
+  service: string;
+  image: string;
+  dockerfile: string;
+  eveKeyFile: string;
+  machineKeyFile: string;
+  controlDir: string;
+  modelSetting: string;
   defaultModel: string;
   workspacePackages: readonly WorkspacePackage[];
 }
@@ -19,32 +27,9 @@ const WORKSPACE_PACKAGES: readonly WorkspacePackage[] = [
   { dir: "apps/hub", sources: "convex/_generated" },
 ];
 
-const SPECS: Record<AgentRole, AgentSpec> = {
-  reviewer: {
-    defaultModel: DEFAULT_MODEL,
-    workspacePackages: WORKSPACE_PACKAGES,
-  },
-  explainer: {
-    defaultModel: DEFAULT_MODEL,
-    workspacePackages: WORKSPACE_PACKAGES,
-  },
-};
-
-export interface Agent extends AgentSpec {
-  role: AgentRole;
-  service: string;
-  image: string;
-  dockerfile: string;
-  eveKeyFile: string;
-  machineKeyFile: string;
-  controlDir: string;
-  modelSetting: string;
-}
-
 function agentFor(role: AgentRole): Agent {
   const setting = role.toUpperCase();
   return {
-    ...SPECS[role],
     role,
     service: role,
     image: `access-guild/${role}:local`,
@@ -53,6 +38,8 @@ function agentFor(role: AgentRole): Agent {
     machineKeyFile: `${role}/machine-key`,
     controlDir: `${role}/control`,
     modelSetting: `${setting}_MODEL`,
+    defaultModel: DEFAULT_MODEL,
+    workspacePackages: WORKSPACE_PACKAGES,
   };
 }
 

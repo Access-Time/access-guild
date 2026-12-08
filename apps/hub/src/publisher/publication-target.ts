@@ -1,6 +1,6 @@
-import type { ReviewRequest } from "@access-guild/contracts";
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
 import type { Doc } from "../../convex/_generated/dataModel.js";
-import type { TaskKind } from "../../convex/schema.ts";
 import type { GitHubApp } from "../github/github-app.ts";
 
 type Publication = NonNullable<Doc<"tasks">["publication"]>;
@@ -11,9 +11,9 @@ export type Delivered = NonNullable<Publication["delivered"]>;
 export type PublicationTask = {
   taskId: string;
   kind: TaskKind;
-  request: ReviewRequest;
+  request: TaskRequest;
   result: { sha256: string; attempt: string };
-  supersededBy?: { head: string };
+  supersededBy?: { version: string };
 };
 
 export type PublicationLog = (entry: Record<string, unknown>) => void;

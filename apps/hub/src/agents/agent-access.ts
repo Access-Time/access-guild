@@ -1,15 +1,8 @@
-import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import { type AgentRole, type TaskKind, taskKindOf } from "@access-guild/contracts/agent-roles";
 import type { Id } from "../../convex/_generated/dataModel.js";
 import type { DatabaseReader, DatabaseWriter } from "../../convex/_generated/server.js";
-import type { TaskKind } from "../../convex/schema.ts";
 import { refuse } from "../board/refusal.ts";
 import { machineKeyHash } from "./machine-key.ts";
-
-const ROLE_TASK_KINDS: Record<AgentRole, TaskKind> = { reviewer: "review", explainer: "explain" };
-
-export function taskKindOf(role: AgentRole): TaskKind {
-  return ROLE_TASK_KINDS[role];
-}
 
 export type AgentIdentity = { id: Id<"agents">; machine: string; role: AgentRole };
 

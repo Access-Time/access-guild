@@ -11,10 +11,10 @@ import { BoardRefusal } from "@access-guild/agent-worker/board-client";
 import { startAgentWorker } from "@access-guild/agent-worker/board-runtime";
 import type { BoardWorker } from "@access-guild/agent-worker/board-worker";
 import { type BoardFake, startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
-import { reviewRequest } from "@access-guild/agent-worker/testing/review-request";
+import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { until } from "@access-guild/agent-worker/testing/worker-harness";
-import type { ReviewRequest } from "@access-guild/contracts";
 import { parseReviewReport } from "@access-guild/contracts/review-report";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import {
   hubSourceFor,
   type RepositorySourceFor,
@@ -56,16 +56,12 @@ afterEach(async () => {
 
 const PR = 41;
 
-function requestOf(requestId: string): ReviewRequest {
-  const base = reviewRequest({ head: repo.headSha, number: PR });
-  return {
-    ...base,
-    requestId,
-    pullRequest: { ...base.pullRequest, base: { sha: repo.baseSha, ref: "main" } },
-  };
+function requestOf(requestId: string): PullRequestTaskRequest {
+  const request = pullRequestTaskRequest({ head: repo.headSha, baseSha: repo.baseSha, number: PR });
+  return { ...request, requestId };
 }
 
-const automaticId = () => `github:1:pr:${PR}:head:${repo.headSha}:automatic`;
+const automaticId = () => `github:1:pr:${PR}@${repo.headSha}:automatic`;
 
 const localRepository: RepositorySourceFor = () => {
   fixtureGit(repo.dir, "update-ref", `refs/pull/${PR}/head`, repo.headSha);

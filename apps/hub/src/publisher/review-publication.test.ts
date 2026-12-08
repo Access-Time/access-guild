@@ -243,13 +243,13 @@ describe("inline comments refused", () => {
     expect(task.publication).toEqual({
       status: "failed",
       deliveryAttempts: 1,
-      cause: "github",
+      cause: "refused",
       reason: "GitHub refused the review twice (422)",
     });
     expect((await taskEvents(t, taskId)).at(-1)).toEqual({
       type: "publication-failed",
       epoch: 1,
-      data: { cause: "github", reason: "GitHub refused the review twice (422)" },
+      data: { cause: "refused", reason: "GitHub refused the review twice (422)" },
     });
   });
 });
@@ -406,7 +406,7 @@ describe("withheld reviews", () => {
   ] as const)("withholds a stale review when %s", async (_name, change) => {
     const { taskId } = await completedTask(t, "review");
     if (change === "superseded") {
-      await changeTask(t, taskId, { supersededBy: { head: NEW_HEAD } });
+      await changeTask(t, taskId, { supersededBy: { version: NEW_HEAD } });
     }
     if (change === "closed") github.updatePullRequest(REPOSITORY, PR, { state: "closed" });
     if (change === "moved") github.updatePullRequest(REPOSITORY, PR, { headSha: NEW_HEAD });

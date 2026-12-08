@@ -342,7 +342,7 @@ The Convex dashboard of the hub's deployment shows everything the hub does. You 
 - **Data → agents**: the agent registry: machine, role, status and `seenAt`. Use `listMachineKeys` to read it without the hashes.
 - **Files**: the report files. A task's `result.report` points to its file.
 - **Logs**: each function call. The webhook logs one line for each delivery, with its delivery id, outcome and reason. Functions that take a machine key log only the machine name and role.
-- **Schedules**: the scheduled functions that wait, such as lease expiry checks, delivery attempts and delivery guards ([ADR 0003](adr/0003-board-runs-on-convex.md)), and the daily report clean-up.
+- **Schedules**: the scheduled functions that wait, such as lease expiry checks, delivery attempts and delivery guards, and the daily report clean-up.
 
 ## When something goes wrong
 
@@ -353,7 +353,7 @@ The Convex dashboard of the hub's deployment shows everything the hub does. You 
 - **A review or walkthrough was not published:** read the task's `publication` in **Data → tasks** and its last `delivery-ended` event.
   - `pending` with cause `unavailable`: GitHub did not answer. The next delivery attempt follows after 30 seconds, 2, 10 and 30 minutes. After the fifth, the status is `failed`.
   - `pending` with no cause: a delivery attempt is running, or its action crashed. Its delivery guard closes it 2 minutes after its planned start and schedules the next one. The publisher first looks on GitHub for a review it already posted, so it never posts a second one.
-  - `failed` or `withheld`: the publication names the cause (`permission`, `config`, `github`, `unavailable`, `authority`, `report` or `stale`). Nothing delivers it again. There is no manual redelivery yet. Fix the cause, then push a new commit to the PR to get a new review.
+  - `failed` or `withheld`: the publication names the cause (`permission`, `config`, `refused`, `unavailable`, `authority`, `report` or `stale`). Nothing delivers it again. There is no manual redelivery yet. Fix the cause, then push a new commit to the PR to get a new review.
 - **A task failed with `review-incomplete`:** its execution budget ran out. At the deadline the agent stops its attempt. The hub never lets a lease run past the task's deadline, so the lease ends at the deadline and the hub fails the task. A task also fails when its third counted attempt ends as transient. Close and reopen the PR to retry it. An explain task fails the same way, with no marker.
 - **An agent is blocked with "the hub refused this machine's … machine key":** the key is unknown or was revoked, or it is another role's key. Make a new key for this machine and role (Step 5), run `pnpm factory machine-key <role>`, then `pnpm factory up` and `pnpm factory resume`.
 - **An agent is `off`:** `HUB_URL` is not set, or the role has no machine key on this machine. Run `pnpm factory setup`, or `pnpm factory machine-key <role>`.

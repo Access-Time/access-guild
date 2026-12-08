@@ -1,8 +1,8 @@
 import { generateKeyPairSync } from "node:crypto";
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../convex/_generated/api.js";
 import type { Doc, Id } from "../../convex/_generated/dataModel.js";
-import type { TaskKind } from "../../convex/schema.ts";
 import { claimAs, MINUTE } from "../../testing/board.ts";
 import { deliver, deliveryInit, pullRequestEvent, sign } from "../../testing/deliveries.ts";
 import {
@@ -30,7 +30,7 @@ const OPENED: PullRequestFixture = {
   headSha: HEAD,
   baseSha: BASE,
 };
-const REVIEW_KEY = `github:1001:pr:12:head:${HEAD}:automatic`;
+const REVIEW_KEY = `github:1001:pr:12@${HEAD}:automatic`;
 const EXPLAIN_KEY = `${REVIEW_KEY}:explain`;
 
 let github: GitHubDouble;
@@ -55,7 +55,7 @@ function tasksOf(kind: TaskKind): Promise<Doc<"tasks">[]> {
 }
 
 async function taskFor(kind: TaskKind, head: string): Promise<Doc<"tasks"> | undefined> {
-  const tasks = (await tasksOf(kind)).filter((task) => task.head === head);
+  const tasks = (await tasksOf(kind)).filter((task) => task.version === head);
   expect(tasks).toHaveLength(1);
   return tasks[0];
 }
@@ -87,36 +87,36 @@ describe("signed pull request deliveries", () => {
       explainRequestId: EXPLAIN_KEY,
     });
     const request = {
-      schema: "access-guild.review-request/v1",
+      schema: "access-guild.task-request/v1",
       requestId: REVIEW_KEY,
       trigger: { kind: "automatic" },
-      source: {
-        kind: "github-webhook",
-        event: "pull_request",
-        action: "opened",
-        deliveryId: "delivery-1",
-        installationId: 77,
-        receivedAt: expect.any(String),
+      subject: {
+        source: "github-pull-request",
+        webhook: {
+          event: "pull_request",
+          action: "opened",
+          deliveryId: "delivery-1",
+          installationId: 77,
+          receivedAt: expect.any(String),
+        },
+        repository: { id: 1001, fullName: "acme/web", url: "https://github.com/acme/web" },
+        pullRequest: {
+          number: 12,
+          url: "https://github.com/acme/web/pull/12",
+          head: { sha: HEAD, ref: "feature", repositoryFullName: "acme/web" },
+          base: { sha: BASE, ref: "main" },
+          fromFork: false,
+          checkoutRef: "refs/pull/12/head",
+        },
+        requirements: [],
       },
-      repository: { id: 1001, fullName: "acme/web", url: "https://github.com/acme/web" },
-      pullRequest: {
-        number: 12,
-        url: "https://github.com/acme/web/pull/12",
-        head: { sha: HEAD, ref: "feature", repositoryFullName: "acme/web" },
-        base: { sha: BASE, ref: "main" },
-        fromFork: false,
-        checkoutRef: "refs/pull/12/head",
-      },
-      requirements: [],
     };
     expect(review).toMatchObject({
       kind: "review",
       key: REVIEW_KEY,
       request,
-      repository: "acme/web",
-      pr: 12,
-      head: HEAD,
-      trigger: "automatic",
+      subjectKey: "github:1001:pr:12",
+      version: HEAD,
       state: "ready",
       epoch: 0,
       attempts: 0,
@@ -163,8 +163,8 @@ describe("eligibility", () => {
     await deliver(t, pullRequestEvent(OPENED));
 
     const [review] = await tasksOf("review");
-    expect(review?.request.pullRequest.head.sha).toBe(moved);
-    expect(review?.head).toBe(moved);
+    expect(review?.request.subject.pullRequest.head.sha).toBe(moved);
+    expect(review?.version).toBe(moved);
   });
 
   it("ignores a PR that is closed by the time the delivery arrives", async () => {
@@ -200,7 +200,10 @@ describe("eligibility", () => {
 
       expect(response.status).toBe(202);
       const [review] = await tasksOf("review");
-      expect(review?.request).toMatchObject({ requestId: REVIEW_KEY, source: { action } });
+      expect(review?.request).toMatchObject({
+        requestId: REVIEW_KEY,
+        subject: { webhook: { action } },
+      });
     },
   );
 
@@ -262,8 +265,8 @@ describe("eligibility", () => {
 
     expect(response.status).toBe(202);
     const [review] = await tasksOf("review");
-    expect(review?.request.repository).toMatchObject({ id: 1001, fullName: "acme/web" });
-    expect(review?.request.pullRequest).toMatchObject({
+    expect(review?.request.subject.repository).toMatchObject({ id: 1001, fullName: "acme/web" });
+    expect(review?.request.subject.pullRequest).toMatchObject({
       number: 31,
       head: { sha: HEAD, ref: "patch-1", repositoryFullName: "contributor/web" },
       fromFork: true,
@@ -315,14 +318,17 @@ describe("following the latest PR snapshot", () => {
       expect(current?.supersededBy).toBeUndefined();
       expect(obsolete).toMatchObject({
         state: "canceled",
-        supersededBy: { head: NEXT, task: current?._id },
+        supersededBy: { version: NEXT, task: current?._id },
       });
       expect(await eventsOf(obsolete?._id)).toEqual([
         expect.objectContaining({ type: "created" }),
-        expect.objectContaining({ type: "superseded", data: { head: NEXT, task: current?._id } }),
+        expect.objectContaining({
+          type: "superseded",
+          data: { version: NEXT, task: current?._id },
+        }),
         expect.objectContaining({
           type: "canceled",
-          data: { reason: `superseded by head ${NEXT}` },
+          data: { reason: `superseded by version ${NEXT}` },
         }),
       ]);
     },
@@ -393,7 +399,7 @@ describe("following the latest PR snapshot", () => {
       data: {
         attemptId,
         outcome: "lost",
-        cause: `superseded by head ${NEXT}`,
+        cause: `superseded by version ${NEXT}`,
         sessions: [],
       },
     });
@@ -411,7 +417,7 @@ describe("following the latest PR snapshot", () => {
 
       expect(response.status).toBe(202);
       const marked = await taskFor(kind, HEAD);
-      expect(marked).toMatchObject({ state: "completed", supersededBy: { head: NEXT } });
+      expect(marked).toMatchObject({ state: "completed", supersededBy: { version: NEXT } });
       expect((await eventsOf(marked?._id)).map((event) => event.type)).toEqual([
         "created",
         "superseded",
@@ -506,7 +512,7 @@ describe("following the latest PR snapshot", () => {
       const review = await taskFor("review", HEAD);
       await t.run((ctx) =>
         ctx.db.patch(review?._id as Id<"tasks">, {
-          supersededBy: { head: NEXT },
+          supersededBy: { version: NEXT },
           state: "canceled",
         }),
       );
@@ -568,7 +574,7 @@ describe("following the latest PR snapshot", () => {
       taskId: obsolete?._id,
       supersededBy: NEXT,
     });
-    expect(obsolete).toMatchObject({ state: "canceled", supersededBy: { head: NEXT } });
+    expect(obsolete).toMatchObject({ state: "canceled", supersededBy: { version: NEXT } });
     expect(obsolete?.supersededBy?.task).toBeUndefined();
     expect((await taskFor("explain", HEAD))?.state).toBe("canceled");
 
@@ -612,9 +618,9 @@ describe("following the latest PR snapshot", () => {
     for (const kind of ["review", "explain"] as const) {
       const tasks = await tasksOf(kind);
       const open = tasks.filter((task) => ["ready", "claimed"].includes(task.state));
-      expect(open.map((task) => task.head)).toEqual([LATEST]);
+      expect(open.map((task) => task.version)).toEqual([LATEST]);
       for (const task of tasks) {
-        if (task.head !== LATEST) expect(task.supersededBy?.head).toBe(LATEST);
+        if (task.version !== LATEST) expect(task.supersededBy?.version).toBe(LATEST);
       }
     }
   });
@@ -633,7 +639,7 @@ describe("following the latest PR snapshot", () => {
       superseded: expect.arrayContaining([review?._id, explain?._id]),
     });
     for (const task of [review, explain]) {
-      expect(task).toMatchObject({ state: "canceled", supersededBy: { head: NEXT } });
+      expect(task).toMatchObject({ state: "canceled", supersededBy: { version: NEXT } });
       expect(task?.supersededBy?.task).toBeUndefined();
     }
     expect(await tasksOf("review")).toHaveLength(1);
@@ -654,7 +660,7 @@ describe("following the latest PR snapshot", () => {
     const response = await deliver(t, pullRequestEvent(fork, { action: "synchronize" }));
 
     expect(response.status).toBe(202);
-    expect((await taskFor("review", NEXT))?.request.pullRequest).toMatchObject({
+    expect((await taskFor("review", NEXT))?.request.subject.pullRequest).toMatchObject({
       fromFork: true,
       head: { sha: NEXT, repositoryFullName: "contributor/web" },
     });
@@ -673,9 +679,11 @@ describe("following the latest PR snapshot", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       outcome: "ignored",
-      reason: "automatic review of this head was canceled earlier; a new push requests another",
+      reason:
+        "the review task of this head was canceled earlier; a new push requests another; " +
+        "the explain task of this head was canceled earlier; a new push requests another",
     });
-    expect((await taskFor("review", NEXT))?.supersededBy?.head).toBe(HEAD);
+    expect((await taskFor("review", NEXT))?.supersededBy?.version).toBe(HEAD);
     expect((await taskFor("review", HEAD))?.state).toBe("canceled");
   });
 
@@ -713,20 +721,42 @@ describe("review retry", () => {
 
   const keys = async (kind: TaskKind) => (await tasksOf(kind)).map((task) => task.key);
 
-  it("never retries a failed review on its own, and says how to retry", async () => {
+  it.each(["review", "explain"] as const)(
+    "never retries a failed %s task on its own, and says how to retry while the other kind stays admitted",
+    async (kind) => {
+      await deliver(t, pullRequestEvent(OPENED));
+      await fail(kind);
+
+      for (const action of ["opened", "synchronize", "ready_for_review"]) {
+        const response = await deliver(t, pullRequestEvent(OPENED, { action }));
+        expect(response.status).toBe(202);
+        expect(await response.json()).toMatchObject({
+          outcome: "admitted",
+          requestId: REVIEW_KEY,
+          explainRequestId: EXPLAIN_KEY,
+          notes: [
+            `the ${kind} task of this head failed; close and reopen the pull request to retry`,
+          ],
+        });
+      }
+      expect(await keys(kind)).toEqual([kind === "review" ? REVIEW_KEY : EXPLAIN_KEY]);
+    },
+  );
+
+  it("ignores the delivery when every kind's task of this head failed", async () => {
     await deliver(t, pullRequestEvent(OPENED));
     await fail("review");
+    await fail("explain");
 
-    for (const action of ["opened", "synchronize", "ready_for_review"]) {
-      const response = await deliver(t, pullRequestEvent(OPENED, { action }));
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({
-        outcome: "ignored",
-        reason: "automatic review of this head failed; close and reopen the pull request to retry",
-        requestId: REVIEW_KEY,
-      });
-    }
-    expect(await keys("review")).toEqual([REVIEW_KEY]);
+    const response = await deliver(t, pullRequestEvent(OPENED, { action: "synchronize" }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason:
+        "the review task of this head failed; close and reopen the pull request to retry; " +
+        "the explain task of this head failed; close and reopen the pull request to retry",
+    });
   });
 
   it("admits a retry of the failed review with the next retry suffix when the PR is reopened", async () => {
@@ -745,7 +775,7 @@ describe("review retry", () => {
     expect(retry).toMatchObject({
       key: `${REVIEW_KEY}:retry-1`,
       request: { requestId: `${REVIEW_KEY}:retry-1` },
-      head: HEAD,
+      version: HEAD,
       state: "ready",
     });
     expect(await keys("review")).toEqual([REVIEW_KEY, `${REVIEW_KEY}:retry-1`]);
@@ -823,9 +853,9 @@ describe("review retry", () => {
     await deliver(t, pullRequestEvent(OPENED, { action: "synchronize" }));
 
     const retry = (await tasksOf("review")).find((task) => task.retry === 1);
-    expect(retry).toMatchObject({ state: "canceled", supersededBy: { head: "c".repeat(40) } });
+    expect(retry).toMatchObject({ state: "canceled", supersededBy: { version: "c".repeat(40) } });
     const failed = (await tasksOf("review")).find((task) => task.key === REVIEW_KEY);
-    expect(failed).toMatchObject({ state: "failed", supersededBy: { head: "c".repeat(40) } });
+    expect(failed).toMatchObject({ state: "failed", supersededBy: { version: "c".repeat(40) } });
   });
 });
 
@@ -836,8 +866,8 @@ describe("requirement references", () => {
     expect(response.status).toBe(202);
     const [review] = await tasksOf("review");
     const [explain] = await tasksOf("explain");
-    expect(explain?.request.requirements).toEqual(review?.request.requirements);
-    return review?.request.requirements;
+    expect(explain?.request.subject.requirements).toEqual(review?.request.subject.requirements);
+    return review?.request.subject.requirements;
   }
 
   it("keeps issues the PR closes and links it labels as specifications", async () => {
@@ -917,7 +947,9 @@ describe("repository policy and installation access", () => {
     expect(admitted.status).toBe(202);
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ reason: "repository not enabled" });
-    expect((await tasksOf("review")).map((task) => task.repository)).toEqual(["acme/new-service"]);
+    expect(
+      (await tasksOf("review")).map((task) => task.request.subject.repository.fullName),
+    ).toEqual(["acme/new-service"]);
   });
 
   it("rejects an enabled repository the App installation was not granted", async () => {

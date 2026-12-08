@@ -217,7 +217,7 @@ const tasksOfPullRequest = () =>
   t.run((ctx) =>
     ctx.db
       .query("tasks")
-      .withIndex("by_repository_pr_kind", (q) => q.eq("repository", REPOSITORY).eq("pr", PR))
+      .withIndex("by_subjectKey_kind", (q) => q.eq("subjectKey", `github:1:pr:${PR}`))
       .collect(),
   );
 

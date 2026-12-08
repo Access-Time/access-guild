@@ -1,7 +1,7 @@
+import { taskKindOf } from "@access-guild/contracts/agent-roles";
 import type { Doc, Id } from "../../convex/_generated/dataModel.js";
 import type { DatabaseWriter } from "../../convex/_generated/server.js";
 import type { AgentIdentity } from "../agents/agent-access.ts";
-import { taskKindOf } from "../agents/agent-access.ts";
 import { endAttemptRecord, lastAttempt } from "./attempt-history.ts";
 import type { BoardMutation } from "./board-mutation.ts";
 import { type Claim, holdTask } from "./held-task.ts";

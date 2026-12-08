@@ -1,7 +1,5 @@
 import { defineAgentWorker } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
-import type { ReviewRequest } from "@access-guild/contracts";
-import { EXPLAIN_TASK_KIND } from "@access-guild/contracts/pull-request-task";
 import {
   parseWalkthroughReport,
   WALKTHROUGH_REPORT_SCHEMA,
@@ -12,6 +10,7 @@ import {
   descriptionLines,
   requirementSourceLine,
 } from "@access-guild/repository/pull-request-brief";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import { pullRequestTask } from "@access-guild/repository/pull-request-task";
 import {
   type PullRequestFacts,
@@ -28,7 +27,6 @@ export const explainer = defineAgentWorker({
   role: "explainer",
   task: {
     ...pullRequestTask,
-    kind: EXPLAIN_TASK_KIND,
     names: { worker: "explainer", result: "walkthrough", worked: "explained" },
     deadline: { setting: "EXPLAIN_DEADLINE_MINUTES", minutes: 10 },
   },
@@ -44,9 +42,12 @@ export const explainer = defineAgentWorker({
   },
 });
 
-function explainBrief(facts: PullRequestFacts, input: AttemptInput<ReviewRequest>): string {
+function explainBrief(
+  facts: PullRequestFacts,
+  input: AttemptInput<PullRequestTaskRequest>,
+): string {
   const { snapshot, changed, requirements } = facts;
-  const { pullRequest, repository } = input.request;
+  const { pullRequest, repository } = input.request.subject;
   return [
     `Explain attempt ${input.attemptId}: ${repository.fullName} pull request #${pullRequest.number}.`,
     `Head commit ${snapshot.headSha}; target branch ${snapshot.baseRef} at ${snapshot.baseSha}; merge base ${snapshot.mergeBase}.`,

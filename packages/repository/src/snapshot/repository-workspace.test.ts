@@ -11,7 +11,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { REVIEW_REQUEST_SCHEMA, type ReviewRequest } from "@access-guild/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type GitHttpServer, startGitHttpServer } from "../../testing/git-http-server.ts";
 import { changedFiles, fileDiff, type RepositorySnapshot } from "../repository-snapshot.ts";
@@ -20,6 +19,7 @@ import {
   type RepositorySource,
   repositoryWorkspace,
   SNAPSHOT_RETENTION_MS,
+  type SnapshotRequest,
   type SnapshotStore,
   SnapshotUnavailable,
 } from "./repository-workspace.ts";
@@ -99,29 +99,15 @@ beforeEach(async () => {
 
 afterEach(() => server.close());
 
-function request(headSha = repo.headSha): ReviewRequest {
+function subject(headSha = repo.headSha): SnapshotRequest {
   return {
-    schema: REVIEW_REQUEST_SCHEMA,
-    requestId: `github:1001:pr:12:head:${headSha}:automatic`,
-    trigger: { kind: "automatic" },
-    source: {
-      kind: "github-webhook",
-      event: "pull_request",
-      action: "opened",
-      deliveryId: "d-1",
-      installationId: 77,
-      receivedAt: "2026-11-24T10:00:00.000Z",
-    },
-    repository: { id: 1001, fullName: "acme/web", url: "https://github.com/acme/web" },
+    repository: { id: 1001, fullName: "acme/web" },
     pullRequest: {
       number: 12,
-      url: "https://github.com/acme/web/pull/12",
-      head: { sha: headSha, ref: "feature", repositoryFullName: "contributor/web" },
+      head: { sha: headSha },
       base: { sha: repo.baseSha, ref: "main" },
-      fromFork: true,
       checkoutRef: "refs/pull/12/head",
     },
-    requirements: [],
   };
 }
 
@@ -151,10 +137,10 @@ function filesUnder(dir: string): string[] {
 
 const workspace = () => repositoryWorkspace(root, fileStore(root));
 
-const prepare = (attemptId: string, req = request(), from: RepositorySource = source()) =>
+const prepare = (attemptId: string, pinned = subject(), from: RepositorySource = source()) =>
   workspace().prepare({
     attemptId,
-    request: req,
+    subject: pinned,
     source: from,
     signal: AbortSignal.timeout(30_000),
   });
@@ -196,7 +182,7 @@ describe("repository workspace for a review attempt", () => {
     const next = fixtureGit(repo.dir, "rev-parse", "HEAD");
     fixtureGit(repo.dir, "update-ref", "refs/pull/12/head", next);
     fixtureGit(repo.dir, "checkout", "-q", "main");
-    const second = await prepare("review-2-e1-a1", request(next));
+    const second = await prepare("review-2-e1-a1", subject(next));
 
     expect(second.gitDir).toBe(first.gitDir);
     expect(statSync(second.gitDir).ino).toBe(cache.ino);
@@ -213,13 +199,13 @@ describe("repository workspace for a review attempt", () => {
     const pinned = repo.headSha;
     fixtureGit(repo.dir, "update-ref", "refs/pull/12/head", repo.baseSha);
 
-    const snapshot = await prepare("review-1-e1-a1", request(pinned));
+    const snapshot = await prepare("review-1-e1-a1", subject(pinned));
     expect(snapshot.headSha).toBe(pinned);
   });
 
   it("refuses to review a head commit the repository does not have, instead of another commit", async () => {
     const missing = "f".repeat(40);
-    await expect(prepare("review-1-e1-a1", request(missing))).rejects.toBeInstanceOf(
+    await expect(prepare("review-1-e1-a1", subject(missing))).rejects.toBeInstanceOf(
       SnapshotUnavailable,
     );
     expect(await workspace().load("review-1-e1-a1")).toBeNull();
@@ -244,7 +230,7 @@ describe("repository workspace for a review attempt", () => {
         allowHttp: true,
       }),
     };
-    const failure = await prepare("review-1-e1-a1", request(), unreachable).catch(
+    const failure = await prepare("review-1-e1-a1", subject(), unreachable).catch(
       (error: unknown) => error,
     );
 
@@ -270,7 +256,7 @@ describe("repository workspace for a review attempt", () => {
 
   it("asks for a fresh capability once when the remote refuses an expired one", async () => {
     const from = source(["ghs_expired", TOKEN]);
-    const snapshot = await prepare("review-1-e1-a1", request(), from);
+    const snapshot = await prepare("review-1-e1-a1", subject(), from);
 
     expect(snapshot.headSha).toBe(repo.headSha);
     expect(from.asked).toEqual([false, true]);
@@ -278,7 +264,7 @@ describe("repository workspace for a review attempt", () => {
 
   it("reports refused access when even a fresh capability is refused", async () => {
     await expect(
-      prepare("review-1-e1-a1", request(), source(["ghs_revoked"])),
+      prepare("review-1-e1-a1", subject(), source(["ghs_revoked"])),
     ).rejects.toBeInstanceOf(RepositoryAccessRefused);
   });
 

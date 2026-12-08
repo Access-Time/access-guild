@@ -7,10 +7,17 @@ import {
   type Publisher,
   startDelivery as start,
 } from "../src/publisher/delivery-attempts.ts";
+import {
+  publicationCause,
+  supersededBy,
+  taskKind,
+  taskRequest,
+  taskState,
+} from "../src/schema/board.ts";
+import { delivered } from "../src/schema/sources.ts";
 import { internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server.js";
-import { delivered, publicationCause, reviewRequest, taskKind, taskState } from "./schema.ts";
 
 export async function scheduleDelivery(
   scheduler: Scheduler,
@@ -44,10 +51,10 @@ export const startDelivery = internalMutation({
       task: v.object({
         taskId: v.id("tasks"),
         kind: taskKind,
-        request: reviewRequest,
+        request: taskRequest,
         result: v.object({ sha256: v.string(), attempt: v.string() }),
         report: v.id("_storage"),
-        supersededBy: v.optional(v.object({ head: v.string(), task: v.optional(v.id("tasks")) })),
+        supersededBy: v.optional(supersededBy),
       }),
     }),
     v.object({ status: v.literal("skipped"), reason: v.string() }),
@@ -91,8 +98,8 @@ export const reactionTarget = internalQuery({
       taskId: v.id("tasks"),
       kind: taskKind,
       state: taskState,
-      request: reviewRequest,
-      supersededBy: v.optional(v.object({ head: v.string(), task: v.optional(v.id("tasks")) })),
+      request: taskRequest,
+      supersededBy: v.optional(supersededBy),
     }),
     v.null(),
   ),

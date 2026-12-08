@@ -7,9 +7,9 @@
     "node": ">=24"
   },
   "exports": {
-    ".": "./src/review-request.ts",
+    "./task-request": "./src/task-request.ts",
+    "./subjects/github-pull-request": "./src/subjects/github-pull-request.ts",
     "./review-report": "./src/review-report.ts",
-    "./pull-request-task": "./src/pull-request-task.ts",
     "./walkthrough-report": "./src/walkthrough-report.ts",
     "./agent-roles": "./src/agent-roles.ts",
     "./agent-control": "./src/agent-control.ts",

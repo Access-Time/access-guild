@@ -17,9 +17,7 @@ import {
 import { boardSettings, readMachineKey } from "@access-guild/agent-worker/board-access";
 import { type BoardFake, startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
 import { until } from "@access-guild/agent-worker/testing/worker-harness";
-import type { ReviewRequest } from "@access-guild/contracts";
 import { agentStatus } from "@access-guild/contracts/agent-control";
-import { EXPLAIN_TASK_KIND } from "@access-guild/contracts/pull-request-task";
 import {
   parseWalkthroughReport,
   WALKTHROUGH_REPORT_SCHEMA,
@@ -28,6 +26,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { snapshotTools } from "../tools/snapshot-tools.ts";
+import type { PullRequestTaskRequest } from "./pull-request-task.ts";
 import { type PullRequestSubject, pullRequestTask } from "./pull-request-task.ts";
 import { pullRequestWorkspace } from "./pull-request-workspace.ts";
 
@@ -47,10 +46,9 @@ const contract: AgentContract<PullRequestSubject, Note, WalkthroughReport> = {
 
 const task = {
   ...pullRequestTask,
-  kind: EXPLAIN_TASK_KIND,
   names: { worker: "noter", result: "note", worked: "noted" },
   deadline: { setting: "NOTE_DEADLINE_MINUTES", minutes: 7 },
-} satisfies AgentTask<ReviewRequest, PullRequestSubject>;
+} satisfies AgentTask<PullRequestTaskRequest, PullRequestSubject>;
 
 const output = z.object({ note: z.string() }).strict();
 
@@ -58,7 +56,7 @@ const noter = defineAgentWorker({
   role: "explainer",
   task,
   brief: (facts, input) =>
-    `Note pull request #${input.request.pullRequest.number}. Prepared facts: ${String(facts)}.`,
+    `Note pull request #${input.request.subject.pullRequest.number}. Prepared facts: ${String(facts)}.`,
   output,
   result: (answer, { sessions }) => ({ note: answer.note, sessions }),
   contract,
@@ -237,7 +235,7 @@ describe("an agent worker on the hub", () => {
     });
     expect(eve.sessions).toEqual(["ses_1"]);
     expect(eve.messages.map((message) => message.message)).toEqual([
-      `Note pull request #${fake.task(id).request.pullRequest.number}. Prepared facts: undefined.`,
+      `Note pull request #${fake.task(id).request.subject.pullRequest.number}. Prepared facts: undefined.`,
     ]);
     expect(existsSync(join(eveRoot, "attempts"))).toBe(false);
   }, 30_000);

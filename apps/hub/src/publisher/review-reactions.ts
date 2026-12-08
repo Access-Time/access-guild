@@ -1,4 +1,4 @@
-import type { ReviewRequest } from "@access-guild/contracts";
+import type { GitHubPullRequest } from "@access-guild/contracts/subjects/github-pull-request";
 import type { Doc } from "../../convex/_generated/dataModel.js";
 import type { GitHubApp, ReactionContent } from "../github/github-app.ts";
 import type { GitHubSession, PublicationLog } from "./publication-target.ts";
@@ -20,7 +20,7 @@ const REVIEW_REACTIONS: readonly ReactionContent[] = [
 
 const REACTION_PERMISSIONS = { pull_requests: "write" } as const;
 
-type PullRequestOf = Pick<ReviewRequest, "repository" | "pullRequest">;
+type PullRequestOf = Pick<GitHubPullRequest, "repository" | "pullRequest">;
 
 export type ReviewReactionTrigger = "claimed" | "failed";
 
@@ -58,10 +58,10 @@ export async function reactToReviewTask(
     return;
   }
   try {
-    const session = await reactionSession(github(), task.request);
+    const session = await reactionSession(github(), task.request.subject);
     await changeReactions(
       session,
-      task.request,
+      task.request.subject,
       trigger === "claimed"
         ? { remove: REVIEW_REACTIONS, add: REVIEWING_REACTION }
         : { remove: [REVIEWING_REACTION] },

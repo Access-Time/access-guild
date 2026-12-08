@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { ReviewRequest } from "@access-guild/contracts";
 import { REVIEW_REPORT_SCHEMA, type ReviewReport } from "@access-guild/contracts/review-report";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
 import {
   WALKTHROUGH_REPORT_SCHEMA,
   type WalkthroughReport,
@@ -8,18 +8,18 @@ import {
 import type { Id } from "../convex/_generated/dataModel.js";
 import type { HubTest } from "./hub.ts";
 
-export type ReportBound = { taskId: Id<"tasks">; attemptId: string; request: ReviewRequest };
+export type ReportBound = { taskId: Id<"tasks">; attemptId: string; request: TaskRequest };
 
-function bindingOf({ taskId, attemptId, request }: ReportBound) {
+function bindingOf({ taskId, attemptId, request: { requestId, subject } }: ReportBound) {
   return {
     taskId,
     attemptId,
-    requestId: request.requestId,
-    repository: { id: request.repository.id, fullName: request.repository.fullName },
+    requestId,
+    repository: { id: subject.repository.id, fullName: subject.repository.fullName },
     pullRequest: {
-      number: request.pullRequest.number,
-      headSha: request.pullRequest.head.sha,
-      baseSha: request.pullRequest.base.sha,
+      number: subject.pullRequest.number,
+      headSha: subject.pullRequest.head.sha,
+      baseSha: subject.pullRequest.base.sha,
     },
   };
 }

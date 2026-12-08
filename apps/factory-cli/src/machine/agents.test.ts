@@ -1,9 +1,19 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { AGENT_ROLES } from "@access-guild/contracts/agent-roles";
 import { describe, expect, it } from "vitest";
 import { AGENTS } from "./agents.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
+
+describe("the agent registry", () => {
+  it("has one role for each folder in agents/, so a new agent needs only its ROLE_TASK_KINDS entry", () => {
+    const folders = readdirSync(resolve(ROOT, "agents"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+    expect([...AGENT_ROLES].sort()).toEqual(folders.sort());
+  });
+});
 
 function dockerignoreRules(dockerfile: string): string[] {
   return readFileSync(resolve(ROOT, `${dockerfile}.dockerignore`), "utf8")

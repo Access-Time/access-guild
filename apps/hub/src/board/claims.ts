@@ -1,7 +1,8 @@
+import { taskKindOf } from "@access-guild/contracts/agent-roles";
 import type { Doc, Id } from "../../convex/_generated/dataModel.js";
 import type { DatabaseReader } from "../../convex/_generated/server.js";
 import type { AgentIdentity } from "../agents/agent-access.ts";
-import { checkTaskRole, taskKindOf } from "../agents/agent-access.ts";
+import { checkTaskRole } from "../agents/agent-access.ts";
 import type { BoardMutation } from "./board-mutation.ts";
 import {
   type Budget,

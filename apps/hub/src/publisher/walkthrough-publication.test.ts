@@ -151,7 +151,7 @@ describe("publishing a completed explain task", () => {
 
   it("withholds a walkthrough of a superseded task", async () => {
     const { taskId } = await completedTask(t, "explain");
-    await changeTask(t, taskId, { supersededBy: { head: NEW_HEAD } });
+    await changeTask(t, taskId, { supersededBy: { version: NEW_HEAD } });
 
     await runDue(t);
 

@@ -1,9 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { ReviewRequest } from "@access-guild/contracts";
-import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import { type AgentRole, taskKindOf } from "@access-guild/contracts/agent-roles";
 import type { RefusalCode } from "@access-guild/contracts/refusal";
-import type { ReportBinding } from "@access-guild/contracts/report-binding";
+import {
+  type ReportBinding,
+  sameBinding,
+  taskBinding,
+} from "@access-guild/contracts/report-binding";
 import { type ReviewReport, reviewReport } from "@access-guild/contracts/review-report";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
 import { walkthroughReport } from "@access-guild/contracts/walkthrough-report";
 import {
   type AttemptOutcome,
@@ -17,13 +21,12 @@ import {
   type TaskKind,
   type TaskState,
 } from "../src/board/board-client.ts";
-import { reviewRequest } from "./review-request.ts";
+import { pullRequestTaskRequest } from "./pull-request-task-request.ts";
 
 const MINUTE = 60_000;
 const DEADLINE_BOUNDS = { name: "deadlineMs", min: MINUTE, max: 120 * MINUTE };
 const LEASE_BOUNDS = { name: "leaseMs", min: 30_000, max: 30 * MINUTE };
 const MAX_REPORT_BYTES = 10 * 1024 * 1024;
-const ROLE_KINDS: Record<AgentRole, TaskKind> = { reviewer: "review", explainer: "explain" };
 
 export type FakeTaskEventType =
   | "created"
@@ -47,7 +50,7 @@ export interface FakeTaskEvent {
 export interface FakeTask {
   id: string;
   kind: TaskKind;
-  request: ReviewRequest;
+  request: TaskRequest;
   state: TaskState;
   claim?: { agent: string; until: number; epoch: number };
   epoch: number;
@@ -80,7 +83,7 @@ export interface BoardFake {
   machineKey(machine: string, role: AgentRole): string;
   revoke(machineKey: string): void;
   client(machineKey: string): BoardClient;
-  admit(kind: TaskKind, request?: ReviewRequest): string;
+  admit(kind: TaskKind, request?: TaskRequest): string;
   cancel(taskId: string): void;
   task(taskId: string): FakeTask;
   events(taskId: string): FakeTaskEvent[];
@@ -171,7 +174,7 @@ export function startBoardFake(): BoardFake {
   }
 
   function checkRole(agent: FakeAgent, kind: TaskKind): void {
-    if (ROLE_KINDS[agent.role] !== kind) {
+    if (taskKindOf(agent.role) !== kind) {
       refuse("role-refused", `the ${agent.role} role does not work ${kind} tasks`);
     }
   }
@@ -394,7 +397,7 @@ export function startBoardFake(): BoardFake {
           let next: string | null;
           try {
             const agent = access(machineKey);
-            const kind = ROLE_KINDS[agent.role];
+            const kind = taskKindOf(agent.role);
             next =
               [...tasks.values()].find((task) => task.kind === kind && task.state === "ready")
                 ?.id ?? null;
@@ -595,7 +598,7 @@ export function startBoardFake(): BoardFake {
       notify();
     },
     client,
-    admit(kind, request = reviewRequest({ kind })) {
+    admit(kind, request = pullRequestTaskRequest({ kind })) {
       sequence += 1;
       const id = `task_${sequence}`;
       tasks.set(id, {
@@ -644,17 +647,7 @@ function sessionsOf(file: Uint8Array | undefined): string[] {
 }
 
 function bindingMatches(binding: ReportBinding, task: FakeTask, attemptId: string): boolean {
-  const { request } = task;
-  return (
-    binding.taskId === task.id &&
-    binding.attemptId === attemptId &&
-    binding.requestId === request.requestId &&
-    binding.repository.id === request.repository.id &&
-    binding.repository.fullName === request.repository.fullName &&
-    binding.pullRequest.number === request.pullRequest.number &&
-    binding.pullRequest.headSha === request.pullRequest.head.sha &&
-    binding.pullRequest.baseSha === request.pullRequest.base.sha
-  );
+  return sameBinding(binding, { ...taskBinding(task.id, task.request), attemptId });
 }
 
 function reviewSummaryOf(report: ReviewReport) {

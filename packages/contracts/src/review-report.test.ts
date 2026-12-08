@@ -7,7 +7,7 @@ const report: ReviewReport = {
   binding: {
     taskId: "812",
     attemptId: "review-812-e1",
-    requestId: `github:1:pr:2:head:${HEAD}:automatic`,
+    requestId: `github:1:pr:2@${HEAD}:automatic`,
     repository: { id: 1, fullName: "acme/web" },
     pullRequest: { number: 2, headSha: HEAD, baseSha: "b".repeat(40) },
   },

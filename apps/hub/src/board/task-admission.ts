@@ -1,0 +1,88 @@
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
+import type { Doc, Id } from "../../convex/_generated/dataModel.js";
+import type { DatabaseReader, DatabaseWriter } from "../../convex/_generated/server.js";
+import { type SubjectVersion, subjectIdentity } from "./subject-identity.ts";
+
+export type TaskRequestDraft = Omit<TaskRequest, "requestId">;
+
+export interface AdmittedTask {
+  task: Id<"tasks">;
+  key: string;
+  state: Doc<"tasks">["state"];
+  otherVersions: Id<"tasks">[];
+}
+
+const MAX_ATTEMPTS = 3;
+
+export function taskKey(request: TaskRequestDraft, kind: TaskKind, retry: number): string {
+  const { subjectKey, version } = subjectIdentity(request.subject);
+  const automatic = `${subjectKey}@${version}:${request.trigger.kind}`;
+  const key = kind === "review" ? automatic : `${automatic}:${kind}`;
+  return retry === 0 ? key : `${key}:retry-${retry}`;
+}
+
+export function subjectTasks(db: DatabaseReader, kind: TaskKind, subjectKey: string) {
+  return db
+    .query("tasks")
+    .withIndex("by_subjectKey_kind", (q) => q.eq("subjectKey", subjectKey).eq("kind", kind))
+    .collect();
+}
+
+function awaitsSupersession(task: Doc<"tasks">, version: string): boolean {
+  return (
+    task.version !== version &&
+    (task.supersededBy === undefined || task.state === "ready" || task.state === "claimed")
+  );
+}
+
+export async function otherVersionTasks(
+  db: DatabaseReader,
+  kind: TaskKind,
+  of: SubjectVersion,
+): Promise<Id<"tasks">[]> {
+  return (await subjectTasks(db, kind, of.subjectKey))
+    .filter((task) => awaitsSupersession(task, of.version))
+    .map((task) => task._id);
+}
+
+export async function admitTask(
+  db: DatabaseWriter,
+  { kind, request, now }: { kind: TaskKind; request: TaskRequestDraft; now: number },
+): Promise<AdmittedTask> {
+  const identity = subjectIdentity(request.subject);
+  const tasks = await subjectTasks(db, kind, identity.subjectKey);
+  const latest = tasks
+    .filter((task) => task.version === identity.version)
+    .sort((left, right) => (right.retry ?? 0) - (left.retry ?? 0))[0];
+  const retryNow = latest?.state === "failed" && identity.asksRetry;
+  const retry = latest === undefined ? 0 : (latest.retry ?? 0) + (retryNow ? 1 : 0);
+  const key = taskKey(request, kind, retry);
+  const existing = await db
+    .query("tasks")
+    .withIndex("by_key", (q) => q.eq("key", key))
+    .unique();
+  const otherVersions = tasks
+    .filter((other) => awaitsSupersession(other, identity.version))
+    .map((other) => other._id);
+  if (existing !== null) return { task: existing._id, key, state: existing.state, otherVersions };
+  const id = await db.insert("tasks", {
+    kind,
+    key,
+    request: { ...request, requestId: key },
+    subjectKey: identity.subjectKey,
+    version: identity.version,
+    ...(retry === 0 ? {} : { retry }),
+    state: "ready",
+    epoch: 0,
+    attempts: 0,
+    budget: { counted: 0, maxAttempts: MAX_ATTEMPTS, releasedMs: 0 },
+  });
+  await db.insert("taskEvents", {
+    task: id,
+    type: "created",
+    at: now,
+    data: { key, deliveryId: identity.deliveryId },
+  });
+  return { task: id, key, state: "ready", otherVersions };
+}

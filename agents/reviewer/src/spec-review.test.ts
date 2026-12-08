@@ -11,10 +11,11 @@ import {
 } from "@access-guild/agent-runtime/testing/scripted-eve";
 import { agentAttempt } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
-import { reviewRequest } from "@access-guild/agent-worker/testing/review-request";
-import type { RequirementReference, ReviewRequest } from "@access-guild/contracts";
+import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
+import type { RequirementReference } from "@access-guild/contracts/subjects/github-pull-request";
 import { type PublicPage, SourceUnavailable } from "@access-guild/repository/public-page";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import type { GitHubReader, RepositorySource } from "@access-guild/repository/repository-workspace";
 import { snapshotTools } from "@access-guild/repository/snapshot-tools";
 import {
@@ -58,17 +59,13 @@ afterEach(async () => {
 function requestWith(
   fixture: FixtureRepository,
   requirements: RequirementReference[],
-): ReviewRequest {
-  const base = reviewRequest({ head: fixture.headSha, number: 12 });
-  return {
-    ...base,
-    pullRequest: {
-      ...base.pullRequest,
-      base: { sha: fixture.baseSha, ref: "main" },
-      checkoutRef: "refs/pull/12/head",
-    },
+): PullRequestTaskRequest {
+  return pullRequestTaskRequest({
+    head: fixture.headSha,
+    baseSha: fixture.baseSha,
+    number: 12,
     requirements,
-  };
+  });
 }
 
 const ISSUE_7: RequirementReference = {
@@ -180,12 +177,16 @@ async function analyze(
   fixture: FixtureRepository,
   script: (message: ScriptedMessage) => ScriptedTurn,
   options: {
-    request?: ReviewRequest;
+    request?: PullRequestTaskRequest;
     github?: GitHubReader;
     pages?: Record<string, PublicPage | SourceUnavailable>;
     attemptId?: string;
   } = {},
-): Promise<{ result: ReviewReportFields; input: AttemptInput<ReviewRequest>; recorded: string[] }> {
+): Promise<{
+  result: ReviewReportFields;
+  input: AttemptInput<PullRequestTaskRequest>;
+  recorded: string[];
+}> {
   eve ??= await startScriptedEve(snapshotTools(root), "reviewer", script);
   const analysis = agentAttempt(reviewer, {
     sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "reviewer" }),
@@ -201,7 +202,7 @@ async function analyze(
     }),
   });
   const recorded: string[] = [];
-  const input: AttemptInput<ReviewRequest> = {
+  const input: AttemptInput<PullRequestTaskRequest> = {
     request: options.request ?? requestWith(fixture, [ISSUE_7]),
     taskId: "812",
     epoch: 1,
@@ -212,7 +213,7 @@ async function analyze(
   return { result: await analysis(input), input, recorded };
 }
 
-function accepted(result: ReviewReportFields, input: AttemptInput<ReviewRequest>) {
+function accepted(result: ReviewReportFields, input: AttemptInput<PullRequestTaskRequest>) {
   const { request } = input;
   return parseReviewReport({
     schema: REVIEW_REPORT_SCHEMA,
@@ -220,11 +221,14 @@ function accepted(result: ReviewReportFields, input: AttemptInput<ReviewRequest>
       taskId: input.taskId,
       attemptId: input.attemptId,
       requestId: request.requestId,
-      repository: { id: request.repository.id, fullName: request.repository.fullName },
+      repository: {
+        id: request.subject.repository.id,
+        fullName: request.subject.repository.fullName,
+      },
       pullRequest: {
-        number: request.pullRequest.number,
-        headSha: request.pullRequest.head.sha,
-        baseSha: request.pullRequest.base.sha,
+        number: request.subject.pullRequest.number,
+        headSha: request.subject.pullRequest.head.sha,
+        baseSha: request.subject.pullRequest.base.sha,
       },
     },
     ...result,
