@@ -192,6 +192,14 @@ function safeText(text: string): string {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+const MERGE_ADVICE = [
+  "do not merge",
+  "do not merge yet",
+  "merge with care",
+  "safe to merge; read the notes",
+  "safe to merge",
+];
+
 function headline(report: ReviewReport): string {
   const blocking = report.findings.filter((finding) => finding.severity === "blocking");
   const notes = report.findings.filter((finding) => finding.severity !== "blocking");
@@ -363,8 +371,8 @@ export function renderReview(
     return [
       `<!-- ${context.marker} -->`,
       headline(report),
-      `### Confidence ${report.confidence.score}/5`,
-      ...(report.summary ? [`<sub>${safeInline(report.summary)}</sub>`] : []),
+      `### Merge confidence ${report.confidence.score}/5: ${MERGE_ADVICE[report.confidence.score - 1] ?? ""}`,
+      ...(report.summary ? ["", safeInline(report.summary)] : []),
       "",
       ...(cut
         ? [

@@ -355,7 +355,7 @@ Do this once, when you move a factory that ran on the Vercel bridge and Vercel B
 
 The Convex dashboard of the hub's deployment shows everything the hub does. You need no other tool.
 
-- **Data → tasks**: each task's kind, state, claim, execution budget, failure, result summary (verdict, confidence and finding counts for a review) and publication status.
+- **Data → tasks**: each task's kind, state, claim, execution budget, failure, result summary (verdict, merge confidence and finding counts for a review) and publication status.
 - **Data → taskEvents**: the history of each task, in order. Filter by `task`. An `attempt-ended` event holds the attempt's outcome, cause and Eve session ids.
 - **Data → publications**: one lock row for each delivery attempt, with its status and end time.
 - **Data → agents**: the agent registry: machine, role, status and `seenAt`. Use `listMachineKeys` to read it without the hashes.

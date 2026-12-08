@@ -40,7 +40,7 @@ async function boundTo(t: HubTest, started: Started) {
 const FAIL_SUMMARY = {
   kind: "review" as const,
   verdict: "FAIL" as const,
-  confidence: 4,
+  confidence: 2,
   findings: [
     { severity: "blocking", count: 1 },
     { severity: "note", count: 2 },
@@ -146,7 +146,7 @@ describe("complete", () => {
       epoch: started.epoch,
       review: {
         verdict: "FAIL",
-        confidence: 4,
+        confidence: 2,
         findings: [
           { severity: "blocking", count: 1 },
           { severity: "note", count: 2 },

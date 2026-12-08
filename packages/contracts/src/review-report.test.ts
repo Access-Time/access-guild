@@ -12,7 +12,7 @@ const report: ReviewReport = {
     pullRequest: { number: 2, headSha: HEAD, baseSha: "b".repeat(40) },
   },
   verdict: "FAIL",
-  confidence: { score: 4, rationale: "The defect is visible in the diff and its caller." },
+  confidence: { score: 2, rationale: "The defect is visible in the diff and its caller." },
   explanation: "Adds a refund path; the amount is not validated before the charge is reversed.",
   coverage: { standards: "performed", spec: "unavailable" },
   findings: [

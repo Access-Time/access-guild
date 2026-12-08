@@ -2,7 +2,7 @@ import type { ReviewReportFields } from "../src/report-checks.ts";
 
 export const failingReview: ReviewReportFields = {
   verdict: "FAIL",
-  confidence: { score: 4, rationale: "The defect is visible in the diff." },
+  confidence: { score: 2, rationale: "The defect is visible in the diff." },
   explanation: "Adds a refund path without validating the amount.",
   coverage: { standards: "performed", spec: "unavailable" },
   findings: [

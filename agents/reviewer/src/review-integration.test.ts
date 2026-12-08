@@ -87,7 +87,7 @@ const reading = [
 const review = {
   depth: "full",
   verdict: "FAIL",
-  confidence: { score: 4, rationale: "The float conversion is in the diff." },
+  confidence: { score: 2, rationale: "The float conversion is in the diff." },
   explanation: "Refunds now take float dollars; the money rule is relaxed to allow it.",
   findings: [
     {
@@ -153,7 +153,7 @@ describe("a review task through the hub, the reviewer's analysis and its snapsho
     expect(task.state).toBe("completed");
     expect(task.result?.review).toEqual({
       verdict: "FAIL",
-      confidence: 4,
+      confidence: 2,
       findings: [{ severity: "blocking", count: 1 }],
     });
     const report = reportOf(id);

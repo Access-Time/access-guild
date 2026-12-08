@@ -133,7 +133,7 @@ describe("the review body", () => {
     expect(body.length).toBeLessThanOrEqual(60_000);
     expect(body).toContain(`<!-- ${marker} -->`);
     expect(body).toContain("## ❌ Failed: Long finding 0");
-    expect(body).toContain("### Confidence 4/5");
+    expect(body).toContain("### Merge confidence 2/5: do not merge yet");
     expect(body).toContain("_No linked spec: general review._");
     expect(body).toContain("- Generated files.");
     expect(body).not.toContain("Long finding 199");
@@ -209,15 +209,30 @@ describe("the review body", () => {
     );
   });
 
-  it("shows the review's summary under the confidence", async () => {
+  it("shows the review's summary as plain text under the merge confidence", async () => {
     const { body } = await publishedReview((report) => ({
       ...report,
       summary: "A zero refund reaches the payment provider.",
     }));
 
     expect(body).toContain(
-      "### Confidence 4/5\n<sub>A zero refund reaches the payment provider.</sub>",
+      "### Merge confidence 2/5: do not merge yet\n\nA zero refund reaches the payment provider.\n",
     );
+    expect(body).not.toContain("<sub>");
+  });
+
+  it.each([
+    [1, "do not merge"],
+    [3, "merge with care"],
+    [4, "safe to merge; read the notes"],
+    [5, "safe to merge"],
+  ])("says what a merge confidence of %i means", async (score, advice) => {
+    const { body } = await publishedReview((report) => ({
+      ...report,
+      confidence: { ...report.confidence, score },
+    }));
+
+    expect(body).toContain(`### Merge confidence ${score}/5: ${advice}\n`);
   });
 
   it("names the one note of an approval in its headline", async () => {

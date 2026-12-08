@@ -29,7 +29,7 @@ export function failingReviewReport(bound: ReportBound): ReviewReport {
     schema: REVIEW_REPORT_SCHEMA,
     binding: bindingOf(bound),
     verdict: "FAIL",
-    confidence: { score: 4, rationale: "The defect is visible in the diff and its caller." },
+    confidence: { score: 2, rationale: "The defect is visible in the diff and its caller." },
     explanation: "Adds a refund guard; a zero amount still reaches the payment provider.",
     coverage: { standards: "performed", spec: "unavailable" },
     findings: [

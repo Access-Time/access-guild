@@ -115,7 +115,7 @@ const throughHub =
 const review = {
   depth: "full",
   verdict: "FAIL",
-  confidence: { score: 4, rationale: "The float conversion is in the diff." },
+  confidence: { score: 2, rationale: "The float conversion is in the diff." },
   explanation: "Refunds now take float dollars; the money rule is relaxed to allow it.",
   findings: [
     {
