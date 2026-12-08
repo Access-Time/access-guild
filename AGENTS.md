@@ -12,5 +12,5 @@ Read the [README](README.md) first: what the factory is, how its parts fit toget
 
 - Never read, print, log or commit `.state/` contents or `.env` values, except non-secret settings.
 - Never print a machine key or the Convex deploy key. Never send them to Board, logs or evidence. Never give the deploy key to an agent.
-- Do not deploy the hub, set its environment variables, run its operator functions on a hosted deployment, register or install the GitHub App or write to the hosted Board unless the operator explicitly asks.
+- A push to `master` deploys the hub. Do not push or merge to `master`, deploy the hub, set its environment variables, run its operator functions on a hosted deployment, register or install the GitHub App or write to the hosted Board unless the operator explicitly asks.
 - Do not add placeholder services or packages for future roles or integrations.

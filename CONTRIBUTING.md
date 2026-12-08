@@ -153,4 +153,4 @@ Say in the pull request which acceptance runs you did and which you could not do
 
 Small pull requests are easier to review. Use a draft pull request when you want feedback before the work is complete.
 
-Deployments of the hub, changes to its environment variables or machine keys, GitHub App changes and writes to the hosted Board are maintainer tasks.
+A merge to `master` deploys the hub: the `Deploy hub` workflow runs CI again, then deploys the functions to the hub's production deployment. Manual deployments of the hub, changes to its environment variables or machine keys, GitHub App changes and writes to the hosted Board are maintainer tasks.

@@ -94,7 +94,7 @@ The Convex deployment in `apps/hub`. It admits events from event sources as task
 _Avoid_: Bridge (the Vercel project it replaced), backend, server
 
 **Hub operator**:
-A person with access to the hub's Convex deployment, through the dashboard or a deploy key. Only a hub operator deploys the hub, sets its environment variables and makes, lists or revokes machine keys.
+A person with access to the hub's Convex deployment, through the dashboard or a deploy key. Only a hub operator deploys the hub (by hand, or by a push to `master`, which runs the `Deploy hub` workflow), sets its environment variables and makes, lists or revokes machine keys.
 
 **Admission**:
 The hub turning a genuine, eligible event into tasks, such as a pull request event into a review task and an explain task. Each kind is admitted on its own and succeeds only when Board has that kind's task. A failed admission is reported to the sender, which can redeliver the event. Nothing is queued anywhere else.

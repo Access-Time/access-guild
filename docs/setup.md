@@ -159,7 +159,7 @@ The hub is the Convex project in `apps/hub`. You deploy it and set its environme
    chmod 600 ~/.access-guild/convex-deploy-key
    ```
 
-The deploy key can change the whole deployment. Keep it only with the hub operator. Never give it to an agent machine.
+The deploy key can change the whole deployment. Keep it only with the hub operator and, for automatic deploys, in a GitHub Actions secret (see [Deploy on push to master](#deploy-on-push-to-master)). Never give it to an agent machine.
 
 ### Deploy the functions
 
@@ -170,6 +170,16 @@ pnpm factory hub-deploy
 `hub-deploy` reads `~/.access-guild/convex-deploy-key` (or `--deploy-key-file`). The key must have mode 600.
 
 Check: the dashboard's **Functions** page lists the hub's modules, such as `board`, `agents` and `publisher`. **Schedules → Cron Jobs** lists "delete unused report files".
+
+### Deploy on push to master
+
+The `Deploy hub` workflow (`.github/workflows/deploy-hub.yml`) deploys the hub on each push to `master`. You can also start it by hand from the **Actions** tab. It runs the CI jobs first and deploys only when they pass. Only one deploy runs at a time.
+
+1. In the repository on GitHub, open **Settings → Environments** and make an environment named `hub`.
+2. Under **Deployment branches and tags**, allow only `master`.
+3. Add an environment secret named `CONVEX_DEPLOY_KEY`. Its value is the production deploy key from the previous section.
+
+The workflow gives the key only to its deploy step. It fails and names the secret when the secret is missing. The workflow does not set the hub's environment variables. Use `hub-env` for them.
 
 ### Set the environment variables
 
@@ -314,7 +324,7 @@ Pause the agents before an update. The pause is kept across restarts and reboots
 
 `pnpm factory status` shows each agent's state: `starting`, `running`, `paused`, `draining`, `blocked` (with the reasons), or `off` (no hub URL, or no machine key for that role). An agent that cannot read its intent file stays paused and names the problem.
 
-To update the hub, run `pnpm factory hub-deploy` again. Tasks, events and machine keys stay.
+To update the hub, merge to `master`, or run `pnpm factory hub-deploy` again. Tasks, events and machine keys stay.
 
 ## Cut over from the Vercel bridge
 
