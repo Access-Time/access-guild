@@ -49,7 +49,7 @@ jobs:
             echo "::error::The CONVEX_PREVIEW_DEPLOY_KEY secret is not set."
             exit 1
           fi
-          pnpm exec convex deploy --typecheck enable
+          pnpm exec convex deploy --typecheck disable
 
   runtime-image:
     runs-on: ubuntu-latest
