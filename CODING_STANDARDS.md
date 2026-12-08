@@ -34,8 +34,9 @@ Rules a reviewer checks and tools cannot. Biome, TypeScript and CI enforce forma
   - Provider logins: the model API, outside this project. Agents get only the client key it issued.
   - GitHub App credentials: the hub, as its environment variables. No machine holds them.
   - The Convex deploy key: the hub operator, and the `CONVEX_DEPLOY_KEY` secret of this repository's `hub` GitHub environment for the `Deploy hub` workflow. It never goes to an agent.
+  - The Convex preview deploy key: the hub operator, and the `CONVEX_PREVIEW_DEPLOY_KEY` repository secret for CI's `hub-preview` job. It makes only preview deployments, never the production one.
   - A machine key: its machine and its role. Only that role's container mounts it.
-- Read secret files when they are used. Do not copy them into environment variables, config objects or errors. There are two exceptions: the hub's environment variables, and the Convex deploy key, which `hub-deploy` and `hub-env` give only to the Convex CLI child as `CONVEX_DEPLOY_KEY`. The `Deploy hub` workflow gives it only to its deploy step.
+- Read secret files when they are used. Do not copy them into environment variables, config objects or errors. There are two exceptions: the hub's environment variables, and the Convex deploy key, which `hub-deploy` and `hub-env` give only to the Convex CLI child as `CONVEX_DEPLOY_KEY`. The `Deploy hub` workflow gives it only to its deploy step, and CI's `hub-preview` job gives the preview deploy key only to its deploy step.
 - A repository access grant reaches git only in one child process's `GIT_CONFIG_*` environment. It never goes into arguments, remote URLs or files, and git's output is redacted.
 - Fail closed. Name the unusable credential, never its value.
 

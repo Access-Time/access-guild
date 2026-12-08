@@ -181,6 +181,15 @@ The `Deploy hub` workflow (`.github/workflows/deploy-hub.yml`) deploys the hub o
 
 The workflow gives the key only to its deploy step. It fails and names the secret when the secret is missing. The workflow does not set the hub's environment variables. Use `hub-env` for them.
 
+### Preview deployments for pull requests
+
+CI's `hub-preview` job deploys the hub to a Convex preview deployment for each pull request from a branch of this repository. The preview deployment is named after the branch. The job proves that the hub typechecks, bundles and pushes. GitHub gives no secrets to pull requests from forks, so the job does not run for them. Preview deployments need a Convex plan that has them.
+
+1. In the Convex dashboard, open the project's **Settings → Deploy Keys** and generate a preview deploy key.
+2. In the repository on GitHub, open **Settings → Secrets and variables → Actions** and add a repository secret named `CONVEX_PREVIEW_DEPLOY_KEY` with that key.
+
+A preview deployment has no GitHub App variables, so it answers no webhooks. Convex deletes preview deployments after some days.
+
 ### Set the environment variables
 
 ```sh

@@ -26,6 +26,31 @@ jobs:
           git add --intent-to-add apps/hub/convex/_generated
           git diff --exit-code -- apps/hub/convex/_generated
 
+  hub-preview:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    concurrency:
+      group: hub-preview-${{ github.head_ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Deploy the hub to a preview deployment
+        working-directory: apps/hub
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_PREVIEW_DEPLOY_KEY }}
+        run: |
+          if [ -z "$CONVEX_DEPLOY_KEY" ]; then
+            echo "::error::The CONVEX_PREVIEW_DEPLOY_KEY secret is not set."
+            exit 1
+          fi
+          pnpm exec convex deploy --typecheck enable
+
   runtime-image:
     runs-on: ubuntu-latest
     steps:
