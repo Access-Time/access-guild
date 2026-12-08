@@ -1,0 +1,25 @@
+{
+  "name": "@access-guild/rehearsal",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@access-guild/agent-runtime": "workspace:*",
+    "@access-guild/agent-worker": "workspace:*",
+    "@access-guild/contracts": "workspace:*",
+    "@access-guild/explainer": "workspace:*",
+    "@access-guild/hub": "workspace:*",
+    "@access-guild/repository": "workspace:*",
+    "@access-guild/reviewer": "workspace:*",
+    "convex": "1.51.1",
+    "convex-test": "0.0.76",
+    "vite": "8.3.8"
+  }
+}

@@ -11,6 +11,6 @@ Read the [README](README.md) first: what the factory is, how its parts fit toget
 ## Hard rules
 
 - Never read, print, log or commit `.state/` contents or `.env` values, except non-secret settings.
-- Never print an agent key, session token, pairing code or `AGENT_ADMIN_SECRET`. Never send the admin secret to an agent, Board, logs or evidence.
-- Do not register or install the GitHub App, link or deploy the bridge, set its Vercel variables or write to the hosted Board unless the operator explicitly asks.
+- Never print a machine key or the Convex deploy key. Never send them to Board, logs or evidence. Never give the deploy key to an agent.
+- A push to `master` deploys the hub. Do not push or merge to `master`, deploy the hub, set its environment variables, run its operator functions on a hosted deployment, register or install the GitHub App or write to the hosted Board unless the operator explicitly asks.
 - Do not add placeholder services or packages for future roles or integrations.

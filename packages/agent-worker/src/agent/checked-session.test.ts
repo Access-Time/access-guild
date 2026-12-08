@@ -8,10 +8,10 @@ import {
   type ScriptedTurn,
   startScriptedEve,
 } from "@access-guild/agent-runtime/testing/scripted-eve";
-import type { ReviewRequest } from "@access-guild/contracts";
+import type { TaskRequest } from "@access-guild/contracts/task-request";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { reviewRequest } from "../../testing/review-request.ts";
+import { pullRequestTaskRequest } from "../../testing/pull-request-task-request.ts";
 import { type AttemptInput, AttemptStopped } from "../board/attempt.ts";
 import { AnalysisError, checkedSession } from "./checked-session.ts";
 
@@ -27,10 +27,11 @@ afterEach(async () => {
 });
 
 const attemptInput = (
-  more: Partial<AttemptInput<ReviewRequest>> = {},
-): AttemptInput<ReviewRequest> => ({
-  request: reviewRequest(),
+  more: Partial<AttemptInput<TaskRequest>> = {},
+): AttemptInput<TaskRequest> => ({
+  request: pullRequestTaskRequest(),
   taskId: "812",
+  epoch: 1,
   attemptId: "review-812-e1-a1",
   signal: AbortSignal.timeout(30_000),
   recordSession: () => {},
@@ -47,7 +48,7 @@ async function startEve(
 
 function session(
   scripted: ScriptedEve,
-  input: AttemptInput<ReviewRequest> = attemptInput(),
+  input: AttemptInput<TaskRequest> = attemptInput(),
   keyFile = scripted.keyFile,
   more: { check?: (output: z.infer<typeof report>) => string[]; bind?: () => unknown } = {},
 ) {

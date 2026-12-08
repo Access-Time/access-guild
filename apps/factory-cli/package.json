@@ -13,11 +13,14 @@
   "dependencies": {
     "@access-guild/agent-runtime": "workspace:*",
     "@access-guild/contracts": "workspace:*",
+    "@access-guild/hub": "workspace:*",
     "@commander-js/extra-typings": "15.1.0",
     "commander": "15.1.0",
+    "convex": "1.51.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@access-guild/bridge": "workspace:*"
+    "@access-guild/repository": "workspace:*",
+    "vite": "8.3.8"
   }
 }

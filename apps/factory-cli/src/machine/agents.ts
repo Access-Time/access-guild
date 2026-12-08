@@ -1,50 +1,45 @@
 import { DEFAULT_MODEL } from "@access-guild/agent-runtime/model-api";
-import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-pairing";
+import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-roles";
 
-interface AgentSpec {
-  defaultModel: string;
-  defaultPort: string;
-  workspacePackages: readonly string[];
+export interface WorkspacePackage {
+  dir: string;
+  sources: string;
 }
 
-const WORKSPACE_PACKAGES = ["contracts", "agent-runtime", "agent-worker", "repository"];
-
-const SPECS: Record<AgentRole, AgentSpec> = {
-  reviewer: {
-    defaultModel: DEFAULT_MODEL,
-    defaultPort: "3002",
-    workspacePackages: WORKSPACE_PACKAGES,
-  },
-  explainer: {
-    defaultModel: DEFAULT_MODEL,
-    defaultPort: "3003",
-    workspacePackages: WORKSPACE_PACKAGES,
-  },
-};
-
-export interface Agent extends AgentSpec {
+export interface Agent {
   role: AgentRole;
   service: string;
   image: string;
   dockerfile: string;
   eveKeyFile: string;
+  machineKeyFile: string;
   controlDir: string;
   modelSetting: string;
-  portSetting: string;
+  defaultModel: string;
+  workspacePackages: readonly WorkspacePackage[];
 }
+
+const WORKSPACE_PACKAGES: readonly WorkspacePackage[] = [
+  ...["contracts", "agent-runtime", "agent-worker", "repository"].map((name) => ({
+    dir: `packages/${name}`,
+    sources: "src",
+  })),
+  { dir: "apps/hub", sources: "convex/_generated" },
+];
 
 function agentFor(role: AgentRole): Agent {
   const setting = role.toUpperCase();
   return {
-    ...SPECS[role],
     role,
     service: role,
     image: `access-guild/${role}:local`,
     dockerfile: `agents/${role}/Dockerfile`,
     eveKeyFile: `${role}/eve-key`,
+    machineKeyFile: `${role}/machine-key`,
     controlDir: `${role}/control`,
     modelSetting: `${setting}_MODEL`,
-    portSetting: `${setting}_PORT`,
+    defaultModel: DEFAULT_MODEL,
+    workspacePackages: WORKSPACE_PACKAGES,
   };
 }
 

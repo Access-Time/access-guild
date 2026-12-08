@@ -1,10 +1,3 @@
-import {
-  admitPullRequestTask,
-  reviewRequest,
-} from "@access-guild/agent-worker/testing/review-request";
-import type { ReviewRequest } from "@access-guild/contracts";
-import { REVIEW_TASK_KIND } from "@access-guild/contracts/pull-request-task";
-import type { Board } from "@vercel/board";
 import type { ReviewReportFields } from "../src/report-checks.ts";
 
 export const failingReview: ReviewReportFields = {
@@ -25,9 +18,3 @@ export const failingReview: ReviewReportFields = {
   sessions: ["ses_review_1"],
   inspection: { files: ["src/payments.py"], gaps: [] },
 };
-
-export const admitReviewTask = (
-  producer: Board,
-  request: ReviewRequest = reviewRequest(),
-  channel = "review",
-) => admitPullRequestTask(producer, REVIEW_TASK_KIND, request, channel);

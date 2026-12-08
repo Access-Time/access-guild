@@ -9,13 +9,14 @@ import { DockerCommandFailed } from "../docker/process.ts";
 import { AGENTS, type Agent } from "../machine/agents.ts";
 import {
   agentModel,
-  agentPort,
   type ComposeSettings,
-  checkAgentsStartable,
   checkSecretAccess,
   currentHost,
+  hasMachineKey,
+  startableAgents,
 } from "../machine/state.ts";
-import { EveClient } from "./eve-client.ts";
+import { eveBecomesReady, eveHealth } from "./agent-eve.ts";
+import { lifecycleReport, modelReport } from "./agent-report.ts";
 
 const COMPOSE_PROJECT = "access-guild-factory";
 const MODEL_LABEL = "io.access-guild.model";
@@ -28,8 +29,18 @@ export type AgentObservation =
   | { kind: "unknown"; reason: string }
   | { kind: "reporting"; status: AgentStatus };
 
-export function agentUrl(settings: ComposeSettings, agent: Agent): string {
-  return `http://127.0.0.1:${agentPort(settings, agent)}`;
+export async function agentStatusReport(
+  docker: DockerClient,
+  settings: ComposeSettings,
+  agent: Agent,
+): Promise<string> {
+  if (!hasMachineKey(settings.FACTORY_STATE_DIR, agent.role)) {
+    return `${agent.role}: off (no machine key; run \`pnpm factory machine-key ${agent.role}\`)`;
+  }
+  const health = eveHealth(docker, agent);
+  const lifecycle = lifecycleReport(observeAgent(docker, agent));
+  const model = modelReport(agentModel(settings, agent), runningModel(docker, agent));
+  return `${agent.role} health: ${health ?? "unreachable"}; ${lifecycle}; ${model}`;
 }
 
 export function execNodeInAgent<T>(
@@ -140,10 +151,10 @@ export async function waitForStatus(
 }
 
 export type StartOutcome =
-  | { agent: Agent; kind: "ready"; status: AgentStatus; model: string; url: string }
+  | { agent: Agent; kind: "ready"; status: AgentStatus; model: string }
   | { agent: Agent; kind: "blocked"; status: AgentStatus }
   | { agent: Agent; kind: "model-mismatch"; selected: string; running: string | null | undefined }
-  | { agent: Agent; kind: "eve-not-ready"; url: string; waitedMs: number }
+  | { agent: Agent; kind: "eve-not-ready"; waitedMs: number }
   | { agent: Agent; kind: "stopped-while-waiting"; last: AgentStatus | undefined }
   | { agent: Agent; kind: "no-lifecycle" }
   | { agent: Agent; kind: "timed-out"; last: AgentObservation; waitedMs: number };
@@ -163,11 +174,15 @@ export async function startAgents(
   settings: ComposeSettings,
   options: StartOptions = {},
 ): Promise<StartOutcome[]> {
-  checkAgentsStartable(settings);
+  const startable = new Set(startableAgents(settings).map((agent) => agent.role));
+  const agents = (options.agents ?? AGENTS).filter((agent) => startable.has(agent.role));
   checkSecretAccess(settings, currentHost());
-  await docker.compose.up({ recreate: options.recreate ?? false });
+  await docker.compose.up({
+    services: agents.map((agent) => agent.service),
+    recreate: options.recreate ?? false,
+  });
   const outcomes: StartOutcome[] = [];
-  for (const agent of options.agents ?? AGENTS) {
+  for (const agent of agents) {
     outcomes.push(await startedAgent(docker, settings, agent, options));
   }
   return outcomes;
@@ -179,10 +194,9 @@ async function startedAgent(
   agent: Agent,
   wait: StartOptions,
 ): Promise<StartOutcome> {
-  const url = agentUrl(settings, agent);
   const readyMs = wait.readyMs ?? DEFAULT_READY_MS;
-  if (!(await new EveClient(url, undefined).becomesReady(readyMs))) {
-    return { agent, kind: "eve-not-ready", url, waitedMs: readyMs };
+  if (!(await eveBecomesReady(docker, agent, readyMs))) {
+    return { agent, kind: "eve-not-ready", waitedMs: readyMs };
   }
   const selected = agentModel(settings, agent);
   const running = runningModel(docker, agent);
@@ -200,5 +214,5 @@ async function startedAgent(
     return { agent, kind: "timed-out", last: result.last, waitedMs: statusWait.timeoutMs };
   }
   if (result.status.state === "blocked") return { agent, kind: "blocked", status: result.status };
-  return { agent, kind: "ready", status: result.status, model: selected, url };
+  return { agent, kind: "ready", status: result.status, model: selected };
 }

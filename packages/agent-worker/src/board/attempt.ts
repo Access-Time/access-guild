@@ -1,6 +1,9 @@
+import type { BoardRefusal } from "./board-client.ts";
+
 export interface AttemptInput<Request> {
   request: Request;
   taskId: string;
+  epoch: number;
   attemptId: string;
   signal: AbortSignal;
   recordSession(sessionId: string): void;
@@ -8,13 +11,11 @@ export interface AttemptInput<Request> {
 
 export type RunAttempt<Request, Output> = (input: AttemptInput<Request>) => Promise<Output>;
 
-export const PAIR_AGAIN_INSTRUCTION = "Pair this machine again with `pnpm factory setup`.";
-
 export function fixThenResume(fix: string): string {
   return `Fix it (${fix}), then run \`pnpm factory resume\`.`;
 }
 
-export type AttemptErrorKind = "auth" | "config" | "access-refused" | "needs-input";
+export type AttemptErrorKind = "auth" | "config" | "access-refused";
 
 export class AttemptError extends Error {
   readonly kind: AttemptErrorKind;
@@ -35,12 +36,16 @@ export class ModelCallFailed extends Error {
   }
 }
 
-export class AttemptStopped extends Error {
-  readonly why: "claim-lost" | "deadline" | "stopping";
+export type StopCause = "claim-lost" | "deadline" | "stopping" | "refused";
 
-  constructor(why: "claim-lost" | "deadline" | "stopping", message: string) {
+export class AttemptStopped extends Error {
+  readonly why: StopCause;
+  readonly refusal: BoardRefusal | undefined;
+
+  constructor(why: StopCause, message: string, refusal?: BoardRefusal) {
     super(message);
     this.name = "AttemptStopped";
     this.why = why;
+    this.refusal = refusal;
   }
 }

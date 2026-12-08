@@ -1,20 +1,28 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  type BoardClient,
+  BoardRefusal,
+  type RepositoryGrant,
+} from "@access-guild/agent-worker/board-client";
+import { type BoardFake, startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SourceUnavailable } from "../requirements/public-page.ts";
-import { bridgeRepositorySource, RepositoryAccessUnconfigured } from "./repository-access.ts";
+import { hubRepositorySource } from "./repository-access.ts";
 import { RepositoryAccessRefused } from "./repository-workspace.ts";
 
-const SESSION_TOKEN = "session-token-for-tests-0123456789abcdef";
 const HEAD = "a".repeat(40);
 let server: Server;
 let url: string;
-let answers: { status: number; body: unknown }[];
 let routes: Record<string, { status: number; body: unknown }>;
 let seen: { path: string; authorization: string; body: string }[];
+let fake: BoardFake;
+let machineKey: string;
+let board: BoardClient;
+let taskId: string;
+let epoch: number;
 
 beforeEach(async () => {
-  answers = [];
   routes = {};
   seen = [];
   server = createServer(async (req, res) => {
@@ -52,137 +60,150 @@ beforeEach(async () => {
       );
       return;
     }
-    const answer = answers.shift() ?? { status: 500, body: {} };
-    res.writeHead(answer.status, { "content-type": "application/json" });
-    res.end(JSON.stringify(answer.body));
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end("{}");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  fake = startBoardFake();
+  machineKey = fake.machineKey("reviewer-machine", "reviewer");
+  board = fake.client(machineKey);
+  taskId = fake.admit("review");
+  const claim = await board.claim({ taskId, leaseMs: 300_000, deadlineMs: 20 * 60_000 });
+  if (claim.status !== "claimed") throw new Error(`the fake answered ${claim.status}`);
+  epoch = claim.epoch;
 });
 
-afterEach(() => new Promise<void>((resolve) => server.close(() => resolve())));
-
-const grant = (token: string, permissions: Record<string, string> = { contents: "read" }) => ({
-  status: 200,
-  body: {
-    token,
-    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-    repository: { id: 1001, fullName: "acme/web", cloneUrl: "https://github.com/acme/web.git" },
-    permissions,
-    apiUrl: url,
-  },
+afterEach(async () => {
+  vi.restoreAllMocks();
+  fake.close();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-const source = (overrides: Partial<Parameters<typeof bridgeRepositorySource>[0]> = {}) =>
-  bridgeRepositorySource({
-    bridgeUrl: `${url}/api/github/repository-access`,
-    sessionToken: async () => SESSION_TOKEN,
-    taskId: "812",
+const grantOf = (
+  token: string,
+  permissions: Record<string, "read"> = { contents: "read" },
+): RepositoryGrant => ({
+  token,
+  expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  repository: { id: 1001, fullName: "acme/web", cloneUrl: "https://github.com/acme/web.git" },
+  permissions,
+  apiUrl: url,
+});
+
+const grants = (token: string, permissions?: Record<string, "read">) =>
+  fake.grantRepositoryAccess(() => grantOf(token, permissions));
+
+const OTHER_REPOSITORY = {
+  id: 9,
+  fullName: "acme/other",
+  cloneUrl: "https://github.com/acme/other.git",
+};
+
+const refuses = (code: BoardRefusal["code"], reason: string) =>
+  fake.grantRepositoryAccess(() => {
+    throw new BoardRefusal(code, reason);
+  });
+
+const source = () =>
+  hubRepositorySource({
+    board,
+    task: { taskId, epoch },
     repository: { id: 1001, fullName: "acme/web" },
     headSha: HEAD,
     signal: AbortSignal.timeout(5_000),
-    ...overrides,
   });
 
-describe("repository access from the bridge", () => {
-  it("asks the bridge for the task's repository with the reviewer's session token and returns its remote", async () => {
-    answers.push(grant("ghs_one"));
+const failureOf = (from = source()) =>
+  from.remote({ refresh: false }).catch((error: unknown) => error);
+
+describe("repository access from the hub", () => {
+  it("asks the hub's repositoryAccess for the held task and epoch and returns the granted remote", async () => {
+    grants("ghs_one");
     const remote = await source().remote({ refresh: false });
 
     expect(remote).toEqual({ url: "https://github.com/acme/web.git", token: "ghs_one" });
-    expect(seen[0]).toMatchObject({
-      path: "/api/github/repository-access",
-      authorization: `Bearer ${SESSION_TOKEN}`,
-      body: JSON.stringify({ taskId: "812" }),
-    });
+    expect(fake.calls("repositoryAccess").map((call) => call.input)).toEqual([{ taskId, epoch }]);
+  });
+
+  it("asks the hub again only for a refreshed remote", async () => {
+    grants("ghs_one");
+    const from = source();
+    await from.remote({ refresh: false });
+    await from.remote({ refresh: false });
+    grants("ghs_two");
+
+    expect(await from.remote({ refresh: true })).toMatchObject({ token: "ghs_two" });
+    expect(fake.calls("repositoryAccess")).toHaveLength(2);
   });
 
   it("refuses a grant for another repository than the task's", async () => {
-    answers.push({
-      ...grant("ghs_other"),
-      body: {
-        ...grant("ghs_other").body,
-        repository: {
-          id: 9,
-          fullName: "acme/other",
-          cloneUrl: "https://github.com/acme/other.git",
-        },
-      },
-    });
-    await expect(source().remote({ refresh: false })).rejects.toThrow(/another repository/);
+    fake.grantRepositoryAccess(() => ({ ...grantOf("ghs_other"), repository: OTHER_REPOSITORY }));
+    const refused = await failureOf();
+    expect(refused).toBeInstanceOf(RepositoryAccessRefused);
+    expect((refused as Error).message).toMatch(/another repository/);
   });
 
-  it("reports a session the bridge rejects or a missing setting as unconfigured access, naming the fix", async () => {
-    answers.push({
-      status: 401,
-      body: { outcome: "rejected", reason: "missing or wrong session token" },
-    });
-    const rejected = await source()
-      .remote({ refresh: false })
-      .catch((error: unknown) => error);
-    expect(rejected).toBeInstanceOf(RepositoryAccessUnconfigured);
-    expect((rejected as Error).message).toMatch(/session.*pnpm factory setup/);
-    expect((rejected as Error).message).not.toContain(SESSION_TOKEN);
-
-    answers.push({
-      status: 500,
-      body: { outcome: "failed", reason: "bridge misconfigured: AGENT_ADMIN_SECRET is unset" },
-    });
-    const misconfigured = await source()
-      .remote({ refresh: false })
-      .catch((error: unknown) => error);
-    expect(misconfigured).toBeInstanceOf(RepositoryAccessUnconfigured);
-    expect((misconfigured as Error).message).toMatch(/bridge misconfigured.*AGENT_ADMIN_SECRET/);
-
-    await expect(source({ bridgeUrl: "" }).remote({ refresh: false })).rejects.toBeInstanceOf(
-      RepositoryAccessUnconfigured,
-    );
-    await expect(
-      source({
-        sessionToken: async () => {
-          throw new Error("Reviewer agent key is missing.");
-        },
-      }).remote({ refresh: false }),
-    ).rejects.toThrow(
-      expect.objectContaining({
-        name: "RepositoryAccessUnconfigured",
-        message: "Reviewer agent key is missing.",
-      }),
-    );
+  it("reports the hub's repository-refused as refused repository access, with the hub's reason", async () => {
+    refuses("repository-refused", "the App installation lacks Contents read");
+    const refused = await failureOf();
+    expect(refused).toBeInstanceOf(RepositoryAccessRefused);
+    expect((refused as Error).message).toBe("the App installation lacks Contents read");
   });
 
-  it("reports the bridge refusing this task's repository as refused access, with its reason", async () => {
-    for (const [status, reason] of [
-      [403, "the App installation lacks Contents read"],
-      [403, "acme/web is not an enabled repository"],
-      [
-        403,
-        "the App installation cannot reach the repository (not installed, uninstalled or not selected)",
-      ],
-      [403, "not a review task this bridge admitted"],
-      [404, "no such review task"],
-    ] as const) {
-      answers.push({ status, body: { outcome: "rejected", reason } });
-      const refused = await source()
-        .remote({ refresh: false })
-        .catch((error: unknown) => error);
-      expect(refused).toBeInstanceOf(RepositoryAccessRefused);
-      expect((refused as Error).message).toContain(reason);
+  it.each([
+    ["hub-misconfigured", "GITHUB_APP_PRIVATE_KEY is not set"],
+    ["github-unavailable", "GitHub did not answer"],
+  ] as const)("passes the hub's %s refusal to the worker unchanged", async (code, reason) => {
+    refuses(code, reason);
+    const refused = await failureOf();
+    expect(refused).toBeInstanceOf(BoardRefusal);
+    expect(refused).toMatchObject({ code, reason });
+  });
+
+  it("passes claim-lost to the worker when the task is no longer held", async () => {
+    grants("ghs_late");
+    fake.cancel(taskId);
+    expect(await failureOf()).toMatchObject({ name: "BoardRefusal", code: "claim-lost" });
+  });
+
+  it("passes key-refused to the worker when the machine key is revoked", async () => {
+    grants("ghs_revoked");
+    fake.revoke(machineKey);
+    expect(await failureOf()).toMatchObject({ name: "BoardRefusal", code: "key-refused" });
+  });
+
+  it("passes a hub that did not answer to the worker as a transient error", async () => {
+    grants("ghs_lost");
+    fake.fault("repositoryAccess", "unreachable");
+    const lost = await failureOf();
+    expect(lost).toBeInstanceOf(Error);
+    expect(lost).not.toBeInstanceOf(RepositoryAccessRefused);
+    expect(lost).not.toBeInstanceOf(BoardRefusal);
+  });
+
+  it("never logs the granted token or puts it in an error", async () => {
+    const output = vi.fn();
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation(output);
     }
-  });
+    const token = "ghs_secret_token_for_tests_0123456789";
+    grants(token, { contents: "read", issues: "read", checks: "read" });
+    routes["/repos/acme/web/issues/404"] = { status: 404, body: { message: "Not Found" } };
+    const from = source();
+    await from.remote({ refresh: false });
+    const missing = await from.github?.issue(404).catch((error: unknown) => error);
+    await from.ci?.();
+    fake.grantRepositoryAccess(() => ({ ...grantOf(token), repository: OTHER_REPOSITORY }));
+    const refused = await from.remote({ refresh: true }).catch((error: unknown) => error);
 
-  it("treats an unavailable bridge or a task no longer held as transient", async () => {
-    answers.push({ status: 503, body: { outcome: "failed", reason: "GitHub unavailable" } });
-    const unavailable = await source()
-      .remote({ refresh: false })
-      .catch((error: unknown) => error);
-    expect(unavailable).toBeInstanceOf(Error);
-    expect(unavailable).not.toBeInstanceOf(RepositoryAccessRefused);
-    expect(unavailable).not.toBeInstanceOf(RepositoryAccessUnconfigured);
+    expect(String((missing as Error).message)).not.toContain(token);
+    expect(String((refused as Error).message)).not.toContain(token);
+    expect(JSON.stringify(output.mock.calls)).not.toContain(token);
   });
 
   it("reads existing CI results with the granted capability when the installation allows it", async () => {
-    answers.push(grant("ghs_ci", { contents: "read", checks: "read", statuses: "read" }));
+    grants("ghs_ci", { contents: "read", checks: "read", statuses: "read" });
     const from = source();
     await from.remote({ refresh: false });
     const { ci } = (await from.ci?.()) ?? { ci: null };
@@ -202,7 +223,7 @@ describe("repository access from the bridge", () => {
   });
 
   it("says why CI results are unavailable when the installation cannot read checks", async () => {
-    answers.push(grant("ghs_noci"));
+    grants("ghs_noci");
     const from = source();
     await from.remote({ refresh: false });
     const result = await from.ci?.();
@@ -221,7 +242,7 @@ describe("requirement sources read with the repository access grant", () => {
   };
 
   it("reads an issue with its comments, the PR description and a file at a ref, all with the grant's token", async () => {
-    answers.push(grant("ghs_req", { contents: "read", issues: "read", pull_requests: "read" }));
+    grants("ghs_req", { contents: "read", issues: "read", pull_requests: "read" });
     routes["/repos/acme/web/issues/7"] = { status: 200, body: ISSUE };
     routes["/repos/acme/web/issues/7/comments?per_page=30"] = {
       status: 200,
@@ -269,11 +290,11 @@ describe("requirement sources read with the repository access grant", () => {
     const reads = seen.filter((call) => call.path.startsWith("/repos/"));
     expect(reads).toHaveLength(4);
     expect(reads.every((call) => call.authorization === "Bearer ghs_req")).toBe(true);
-    expect(seen.filter((call) => call.path === "/api/github/repository-access")).toHaveLength(1);
+    expect(fake.calls("repositoryAccess")).toHaveLength(1);
   });
 
   it("says a source is unavailable when the installation does not grant its read, without asking GitHub", async () => {
-    answers.push(grant("ghs_min"));
+    grants("ghs_min");
     const github = source().github;
     await expect(github?.issue(7)).rejects.toThrow(/Issues read/);
     await expect(github?.pullRequest(12)).rejects.toThrow(/Pull requests read/);
@@ -281,7 +302,7 @@ describe("requirement sources read with the repository access grant", () => {
   });
 
   it("says a missing issue or file is unavailable, and a directory is not a requirement file", async () => {
-    answers.push(grant("ghs_req", { contents: "read", issues: "read" }));
+    grants("ghs_req", { contents: "read", issues: "read" });
     routes["/repos/acme/web/issues/404"] = { status: 404, body: { message: "Not Found" } };
     routes["/repos/acme/web/contents/docs?ref=main"] = { status: 200, body: [{ type: "file" }] };
     const github = source().github;

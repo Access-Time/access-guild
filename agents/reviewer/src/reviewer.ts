@@ -1,12 +1,9 @@
 import { defineAgentWorker } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
-import type { ReviewRequest } from "@access-guild/contracts";
-import { REVIEW_TASK_KIND } from "@access-guild/contracts/pull-request-task";
+import type { CompletionSummary } from "@access-guild/agent-worker/board-client";
 import {
-  formatReviewResult,
   parseReviewReport,
   REVIEW_REPORT_SCHEMA,
-  REVIEW_RESULT_SCHEMA,
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
 import { type ProjectRule, projectRules } from "@access-guild/repository/project-rules";
@@ -15,6 +12,7 @@ import {
   descriptionLines,
   requirementSourceLine,
 } from "@access-guild/repository/pull-request-brief";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import { pullRequestTask } from "@access-guild/repository/pull-request-task";
 import { pullRequestWorkspace } from "@access-guild/repository/pull-request-workspace";
 import {
@@ -38,14 +36,7 @@ export const reviewer = defineAgentWorker({
   role: "reviewer",
   task: {
     ...pullRequestTask,
-    kind: REVIEW_TASK_KIND,
-    names: {
-      worker: "reviewer",
-      result: "report",
-      subject: "change",
-      worked: "reviewed",
-      snapshot: "PR snapshot",
-    },
+    names: { worker: "reviewer", result: "report", worked: "reviewed" },
     deadline: { setting: "REVIEW_DEADLINE_MINUTES", minutes: 20 },
   },
   workspace: reviewWorkspace,
@@ -57,50 +48,35 @@ export const reviewer = defineAgentWorker({
   contract: {
     bind: (fields, binding) =>
       parseReviewReport({ schema: REVIEW_REPORT_SCHEMA, binding, ...fields }),
-    parse: parseReviewReport,
-    summary: reportSummary,
     outcome: (report) => report.verdict,
-    completion: (report, stored) =>
-      formatReviewResult({
-        schema: REVIEW_RESULT_SCHEMA,
-        attemptId: report.binding.attemptId,
-        verdict: report.verdict,
-        report: stored,
-      }),
+    completion: reviewCompletion,
   },
 });
 
-function reportSummary(report: ReviewReport): string {
-  const { binding, coverage } = report;
-  const blocking = report.findings.filter((finding) => finding.severity === "blocking").length;
-  const lines = [
-    `Review report for ${binding.repository.fullName}#${binding.pullRequest.number} at ${binding.pullRequest.headSha} (${binding.attemptId}).`,
-    "",
-    `Verdict: ${report.verdict}. Confidence ${report.confidence.score}/5: ${report.confidence.rationale}`,
-    `Coverage: standards ${coverage.standards}, spec ${coverage.spec}. Findings: ${report.findings.length} (${blocking} blocking).`,
-    "",
-    report.explanation,
-  ];
-  if (report.limitations.length > 0) {
-    lines.push("", "Limitations:", ...report.limitations.map((limit) => `- ${limit}`));
+function reviewCompletion(report: ReviewReport): CompletionSummary {
+  const counts = new Map<string, number>();
+  for (const { severity } of report.findings) {
+    counts.set(severity, (counts.get(severity) ?? 0) + 1);
   }
-  if (report.sessions.length > 0) lines.push("", `Eve sessions: ${report.sessions.join(", ")}`);
-  lines.push("", "The full structured report is attached as review-report.json.");
-  const text = lines.join("\n");
-  return text.length > 9_000 ? `${text.slice(0, 8_900)}\n…(see the attached report)` : text;
+  return {
+    kind: "review",
+    verdict: report.verdict,
+    confidence: report.confidence.score,
+    findings: Array.from(counts, ([severity, count]) => ({ severity, count })),
+  };
 }
 
-function unreviewable(request: ReviewRequest, reason: string): ReviewReportFields {
+function unreviewable(request: PullRequestTaskRequest, reason: string): ReviewReportFields {
   return {
     verdict: "INCOMPLETE",
     confidence: {
       score: 1,
       rationale: "No code was inspected, so there is no basis for confidence in the change.",
     },
-    explanation: `The pinned snapshot of ${request.repository.fullName}#${request.pullRequest.number} could not be obtained, so the change was not reviewed.`,
+    explanation: `The pinned snapshot of ${request.subject.repository.fullName}#${request.subject.pullRequest.number} could not be obtained, so the change was not reviewed.`,
     coverage: {
       standards: "not-performed",
-      spec: request.requirements.length === 0 ? "unavailable" : "not-performed",
+      spec: request.subject.requirements.length === 0 ? "unavailable" : "not-performed",
     },
     findings: [],
     limitations: [reason.slice(0, 1000)],
@@ -113,10 +89,10 @@ const describeRule = (rule: ProjectRule) =>
 
 function reviewBrief(
   facts: ReviewFacts,
-  { request, attemptId }: AttemptInput<ReviewRequest>,
+  { request, attemptId }: AttemptInput<PullRequestTaskRequest>,
 ): string {
   const { snapshot, changed, rules, requirements } = facts;
-  const { pullRequest, repository } = request;
+  const { pullRequest, repository } = request.subject;
   return [
     `Review attempt ${attemptId}: ${repository.fullName} pull request #${pullRequest.number}.`,
     `Head commit ${snapshot.headSha}; target branch ${snapshot.baseRef} at ${snapshot.baseSha}; merge base ${snapshot.mergeBase}.`,

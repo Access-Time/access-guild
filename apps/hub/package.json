@@ -1,0 +1,32 @@
+{
+  "name": "@access-guild/hub",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./api": "./convex/_generated/api.js",
+    "./repository-policy": "./src/github/repository-policy.ts",
+    "./testing/hub": "./testing/hub.ts",
+    "./testing/github-double": "./testing/github-double.ts",
+    "./testing/github-environment": "./testing/github-environment.ts",
+    "./testing/deliveries": "./testing/deliveries.ts",
+    "./testing/board": "./testing/board.ts"
+  },
+  "scripts": {
+    "codegen": "convex codegen --system-udfs --typecheck disable",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@access-guild/contracts": "workspace:*",
+    "convex": "1.51.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "convex-test": "0.0.76",
+    "vite": "8.3.8"
+  }
+}

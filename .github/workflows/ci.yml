@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [master]
+  workflow_call:
 
 permissions:
   contents: read
@@ -19,6 +20,36 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm validate
+      - name: Hub generated code is current
+        run: |
+          pnpm --filter @access-guild/hub codegen
+          git add --intent-to-add apps/hub/convex/_generated
+          git diff --exit-code -- apps/hub/convex/_generated
+
+  hub-preview:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    concurrency:
+      group: hub-preview-${{ github.head_ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Deploy the hub to a preview deployment
+        working-directory: apps/hub
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_PREVIEW_DEPLOY_KEY }}
+        run: |
+          if [ -z "$CONVEX_DEPLOY_KEY" ]; then
+            echo "::error::The CONVEX_PREVIEW_DEPLOY_KEY secret is not set."
+            exit 1
+          fi
+          pnpm exec convex deploy --typecheck disable
 
   runtime-image:
     runs-on: ubuntu-latest
@@ -38,10 +69,19 @@ jobs:
           REVIEWER_MODEL: ci-model
           EXPLAINER_MODEL: ci-model
         run: docker compose config --format json | jq -r -f .github/checks/compose-hardening.jq
-      - name: Build reviewer image
-        run: docker build -f agents/reviewer/Dockerfile --build-arg AGENT_MODEL=ci-model -t access-guild/reviewer:ci .
-      - name: Build explainer image
-        run: docker build -f agents/explainer/Dockerfile --build-arg AGENT_MODEL=ci-model -t access-guild/explainer:ci .
+      - name: Every agent in agents/ has its service
+        env:
+          FACTORY_STATE_DIR: /tmp/factory-state
+          MODEL_API_URL: https://models.example.test/v1
+          REVIEWER_MODEL: ci-model
+          EXPLAINER_MODEL: ci-model
+        run: docker compose config --format json | jq -r --argjson roles "$(ls -1 agents | jq -R . | jq -cs .)" -f .github/checks/agent-services.jq
+      - name: Build every agent image
+        run: |
+          for dockerfile in agents/*/Dockerfile; do
+            role=$(basename "$(dirname "$dockerfile")")
+            docker build -f "$dockerfile" --build-arg AGENT_MODEL=ci-model -t "access-guild/$role:ci" .
+          done
       - name: Reviewer image refuses root uid/gid
         run: |
           for ids in "0 1000" "1000 0" "00 1000"; do

@@ -5,38 +5,51 @@ Terms the code and docs use. Each entry is here because the word is easy to read
 ## Tasks
 
 **Task board**:
-Vercel Board. It holds the tasks, claims, results and publication records. Agents claim their own work from it. Short form: Board.
+The hub's typed tables for pull request tasks (`review` and `explain`), their claims, results and publication status, the agent registry and the task events. Agents claim their own work from it. Short form: Board. It replaced Vercel Board, whose data stays as a read-only archive.
 _Avoid_: Coordinator, queue
 
 **Event source**:
-A place where work starts and where its result goes back, such as GitHub. The bridge turns its events into tasks.
+A place where work starts and where its result goes back, such as GitHub. The hub turns its events into tasks.
 _Avoid_: Integration (for a source)
 
 **Task type**:
-What a Board worker needs from its agent: the task kind (the `kind` label and the prefix of its records, such as `review-attempt`), the request, the result contract and the words its replies use. Recovery reads records already on Board, so a task type's kind and words never change once its tasks exist.
+What a Board worker needs from its agent: the task kind, how to read the request from a claim, the result, the completion summary and the words its log lines use.
 
 **Agent worker definition**:
-One agent's work in one object, made with `defineAgentWorker`: its role, task, optional workspace, brief, output schema, checks, result and contract. The shared Board worker code runs every definition the same way: claim, prepare the workspace, one Eve session, corrections, bind and complete.
+One agent's work in one object, made with `defineAgentWorker`: its role, task, optional workspace, brief, output schema, checks, result and contract. The shared Board worker code runs every definition the same way: claim, prepare the workspace, one Eve session, corrections, bind, store the report and complete.
 
 **Attempt**:
 One run of a task under a valid claim, in a fresh Eve session. An attempt is never continued. After a crash, restart or lost lease, the next claim starts a new attempt. A review attempt is the reviewer's kind of attempt.
 _Avoid_: Resume (that word names the end of a pause), rerun
 
 **Execution budget**:
-The limits on one task: a deadline (20 minutes by default) and two transient retries, across all its attempts. Time while the model API cannot serve the model does not count. A spent budget fails the task.
+The limits on one task, kept on the task across all its attempts and machines. Each agent sets its deadline (`REVIEW_DEADLINE_MINUTES`, default 20; `EXPLAIN_DEADLINE_MINUTES`, default 10), and the first claim fixes it. The deadline runs from the first claim. Time the task waits after a release or a lease expiry does not count. At most three attempts count (one and two transient retries). An attempt ended by a paused release, such as a pause `--now`, a halt or a model API outage, does not count. A spent budget fails the task.
 _Avoid_: Job timeout
+
+**Lease**:
+How long a claim holds a task before it runs out, 300 seconds by default. The agent renews it every third of the lease. The hub never lets a lease run past the task's deadline. When a lease runs out, the task goes back to `ready`, or fails when its execution budget is spent.
+
+**Epoch**:
+The number of one claim of a task. Each claim gets a new epoch. Every call on a held task names it, so a call from an older claim is refused as `claim-lost`. Attempt numbers count across epochs.
+
+**Task event**:
+One entry in a task's append-only log on Board, such as `claimed`, `attempt-started`, `attempt-ended`, `released`, `lease-expired`, `completed` or `published`. The hub writes it in the same transaction as the change it records. It holds each attempt's history: start, end, cause and Eve sessions.
 
 ## Review
 
 **Review task**:
-A Board task to review one fixed PR head. It completes when the reviewer's report is accepted, also when the verdict is FAIL. Publication to GitHub is tracked apart from completion.
+A Board task (`kind=review`) to review one fixed PR head. It completes when the reviewer's report is accepted, also when the verdict is FAIL. Publication to GitHub is tracked apart from completion.
 _Avoid_: Review job
 
-**Review request**:
-The versioned record a review task carries: repository, PR, pinned head and base, trigger and requirement references. Its request id is the task's idempotency key: one review per PR head. An explain task carries the same record, with its own request id.
+**Task request**:
+The versioned record each task carries (`task-request/v1`): its request id, its trigger and its subject. The request id is the task's idempotency key: one task of each kind for each subject version. The review and explain tasks of one PR head carry the same subject, with their own request ids.
+_Avoid_: Review request
+
+**Subject**:
+What a task works on, as its event source describes it. The `source` field names its shape. The only subject is `github-pull-request`: the repository, the PR, its pinned head and base, the webhook delivery and the requirement references. The hub keys its tasks by the subject's key (`github:<repository id>:pr:<number>`) and version (the head SHA). A new event source adds one subject shape in `packages/contracts/src/subjects/`, its validators in `apps/hub/src/schema/`, one entry in `apps/hub/src/schema/sources.ts` and one case in `subjectIdentity`.
 
 **Explain task**:
-A Board task (`kind=explain`) to write the walkthrough of one fixed PR head. The bridge admits it next to the review task, in the same channel. The explainer agent works it and returns a walkthrough report (`walkthrough-report/v1`). It never blocks or waits for the review.
+A Board task (`kind=explain`) to write the walkthrough of one fixed PR head. The hub admits it next to the review task, on its own. The explainer agent works it and returns a walkthrough report (`walkthrough-report/v1`). It never blocks or waits for the review.
 
 **Repository snapshot**:
 The exact base and head commits one attempt reads, pinned by SHA. Reads go through git's object store. Nothing is checked out or run, and a missing head is never replaced by another commit. The agent removes its pins and attempt records after 7 days.
@@ -64,68 +77,63 @@ A message the reviewer's code sends back to the review session when the agent's 
 _Avoid_: Retry (that word names a new attempt)
 
 **Walkthrough**:
-The explainer agent's account of a change for people, from the explain task. It sees the diff but not the findings, and judges nothing. The bridge posts it as one PR comment and updates that comment for each new head.
+The explainer agent's account of a change for people, from the explain task. It sees the diff but not the findings, and judges nothing. The hub's publisher keeps one walkthrough comment for each PR, and updates that comment for each new head.
 
 **Superseded review task**:
-A review or explain task whose head is no longer the PR's head. The bridge labels and cancels it unless it already completed. Its result is never published as the current review.
+A review or explain task whose subject version is no longer the current one, such as a head that is no longer the PR's head. The hub marks it with the newer version (`supersededBy`) and cancels it unless it already completed. Its result is never published as the current review or walkthrough.
 _Avoid_: Stale task
 
 **Review retry**:
 A new task for a head whose last task of the same kind failed. Closing and reopening the PR is the only way to ask for one. It retries only the kind that failed. Nothing retries a failed task on its own.
 _Avoid_: Rerun
 
-## Bridge
+## Hub
 
-**Bridge**:
-The Vercel project in `apps/bridge`. It admits events from event sources as tasks, serves the Board gateway, pairs agents, gives agents access to a task's source and publishes results back to the source.
+**Hub**:
+The Convex deployment in `apps/hub`. It admits events from event sources as tasks, supersedes tasks of older heads, keeps Board and the agent registry, checks agent access, gives repository access grants and publishes accepted results back to the source. It holds the GitHub App credentials as environment variables.
+_Avoid_: Bridge (the Vercel project it replaced), backend, server
+
+**Hub operator**:
+A person with access to the hub's Convex deployment, through the dashboard or a deploy key. Only a hub operator deploys the hub (by hand, or by a push to `master`, which runs the `Deploy hub` workflow), sets its environment variables and makes, lists or revokes machine keys.
 
 **Admission**:
-The bridge turning a genuine, eligible event into a task, such as a pull request event into a review task. It succeeds only when Board confirms the task. A failed admission is reported to the sender, which can redeliver the event. Nothing is queued locally.
+The hub turning a genuine, eligible event into tasks, such as a pull request event into a review task and an explain task. Each kind is admitted on its own and succeeds only when Board has that kind's task. A failed admission is reported to the sender, which can redeliver the event. Nothing is queued anywhere else.
 _Avoid_: Enqueue
 
-**Board gateway**:
-The bridge route through which agents reach Board. It holds the Board credential, fixes the agent's identity and allows only the agent's own task work.
-_Avoid_: Board proxy
-
-**Bridge producer**:
-The actor the bridge writes tasks as (`<principal>+bridge`). Agents accept tasks only from it.
-
 **Repository access grant**:
-A short-lived, read-only token for the repository of the task an agent holds, such as a GitHub App installation token. It stays in the agent's memory and never goes into Board, the model's context, reports, logs or files.
+A short-lived, read-only token for the repository of the task an agent holds under a valid lease, such as a GitHub App installation token. The hub gives it to the agent only. It stays in the agent's memory and never goes into Board, the model's context, reports, logs or files.
 _Avoid_: Source credential
 
+**Publisher**:
+The hub's code that delivers an accepted result to the task's event source: the review from a review task and the walkthrough comment from an explain task. It starts as soon as the task completes. Each kind is published on its own.
+
 **Publication status**:
-The delivery state of an accepted result: `pending`, `published`, `withheld` (the result gives no right to publish, cannot be read, or no longer matches the source, for example because the PR head moved) or `failed` (needs the operator). The bridge records it on the task. It is separate from task completion and from the verdict.
+The delivery state of an accepted result: `pending`, `published`, `withheld` (the result gives no right to publish, cannot be read, or no longer matches the source, for example because the PR head moved) or `failed` (needs the operator). The hub records it on the task. It is separate from task completion and from the verdict.
 
 **Delivery attempt**:
-One try to publish one accepted result back to the task's event source, such as a review on the GitHub PR. Its first publication record is its lock, so two runs never deliver the same attempt. It is not an Attempt: it publishes a result and never runs the task again.
+One try to publish one accepted result back to the task's event source, such as a review on the GitHub PR. The hub writes its lock row before it publishes, so two runs never deliver the same attempt. When the source does not answer, the next delivery attempt follows after 30 seconds, 2, 10 and 30 minutes. A publication gets at most five, then it is `failed`. It is not an Attempt: it publishes a result and never runs the task again.
 _Avoid_: Republish
 
-**Publication watcher**:
-The bridge's handler that Board wakes when a task completes. It starts a delivery attempt for the accepted result. It writes publication records as the publisher actor (`<principal>+publisher`), and the bridge trusts only that actor's records. When the event source does not answer, the watcher throws and Board runs it again after a wait. A publication gets at most five delivery attempts in all, then it is `failed`. Nothing else retries a publication: the bridge has no schedule. Register the watcher again with `POST /api/board/watchers` after the watcher set changes.
+**Delivery guard**:
+A check the hub schedules 2 minutes after each delivery attempt's planned start. When that delivery attempt never ended, for example because its action crashed, the guard closes it as `unavailable` and schedules the next one.
 
 **Publication marker**:
-A hidden identity in what the bridge publishes to the event source (task, attempt and report digest), such as the body of a GitHub review. The bridge uses it to find a result it already published instead of publishing it again.
+A hidden identity in what the hub publishes to the event source. A review carries the task, attempt and report digest, so the publisher finds a review it already posted instead of posting it again. The walkthrough comment carries the repository and PR, so the publisher finds and updates its own comment.
 
-## Pairing
+## Agent access
 
-**Trusted machine**:
-A machine that holds the agent admin secret (`AGENT_ADMIN_SECRET`). Only a trusted machine makes pairing codes and revokes machines.
+**Agent access**:
+The check every hub function an agent calls runs first. It finds the agent by its machine key, refuses a missing, unknown or revoked key, and allows only task work whose kind fits the key's role: `reviewer` for `review`, `explainer` for `explain`.
 
-**Pairing code**:
-A one-use code, valid for 10 minutes, that lets one named machine register its agent key.
-_Avoid_: Invite token
+**Machine key**:
+A secret (`agm_…`) that lets one agent role on one named machine call the hub. A hub operator makes it in the Convex dashboard. The hub shows it once and keeps only its hash. A machine that runs the reviewer and the explainer has two machine keys. Revoking one stops only that agent.
+_Avoid_: Agent key, session token, API key
 
-**Agent key**:
-A machine's own Ed25519 private key. It never leaves the machine. The agent registry holds only its public half.
-_Avoid_: Reviewer key, machine secret
+**Machine key file**:
+Where a machine keeps one role's machine key: `<state dir>/<role>/machine-key`, mode 0400, written by `pnpm factory machine-key <role>`. Only that role's container mounts it, as `/run/secrets/<role>_machine_key`. A machine runs only the agents that have one.
 
 **Agent registry**:
-The private Board channel (default `agents`) where the bridge records each paired machine. The bridge trusts only records its own `registry` actor wrote.
-
-**Session token**:
-A 15-minute token the bridge gives a paired machine for one role after the machine signs a challenge with its agent key.
-_Avoid_: Board token
+The hub's table of machine keys: machine name, role, the key's hash, status and when it was made and last seen. Only hub code writes it.
 
 ## Runtime and proof
 
@@ -159,7 +167,7 @@ To finish the held task and then claim nothing more. While it drains, the agent 
 To give up the held task at once, so that another machine can claim it.
 
 **Halt**:
-The agent's work stops by itself on a failure it cannot fix, such as a refused agent key. The agent becomes `blocked` with the reason, and a resume starts it again.
+The agent's work stops by itself on a failure it cannot fix, such as a refused or revoked machine key. The agent becomes `blocked` with the reason, and a resume starts it again.
 
 **Rehearsal**:
-A test that runs built parts against local doubles, such as the bridge's built Vercel functions with a local Board and a GitHub double. It proves the parts agree. It does not prove hosted behavior.
+A test that runs real parts together against local doubles, such as the real hub functions in an in-memory Convex runtime with the real reviewer and explainer, scripted Eve sessions and a GitHub double (`packages/rehearsal`). It proves the parts agree. It does not prove hosted behavior.

@@ -1,4 +1,4 @@
-import type { RequirementReference } from "@access-guild/contracts";
+import type { RequirementReference } from "@access-guild/contracts/subjects/github-pull-request";
 import { describe, expect, it } from "vitest";
 import type { GitHubReader } from "../snapshot/repository-workspace.ts";
 import { type PublicPage, SourceUnavailable } from "./public-page.ts";
@@ -43,7 +43,7 @@ const retrieve = (
 ) => {
   const fetched: string[] = [];
   const result = retrieveRequirements({
-    request: { requirements, pullRequest: { number: 12 } },
+    subject: { requirements, pullRequest: { number: 12 } },
     github,
     fetchPage: async (url) => {
       fetched.push(url);

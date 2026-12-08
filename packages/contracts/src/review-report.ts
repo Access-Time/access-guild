@@ -301,30 +301,3 @@ export type ReviewContradiction = z.infer<typeof reviewContradiction>;
 export function parseReviewReport(value: unknown): ReviewReport {
   return reviewReport.parse(value);
 }
-
-export const REVIEW_RESULT_SCHEMA = "access-guild.review-result/v1";
-
-export const reviewResult = z
-  .object({
-    schema: z.literal(REVIEW_RESULT_SCHEMA),
-    attemptId: text(128),
-    verdict: z.enum(["PASS", "FAIL", "INCOMPLETE"]),
-    report: z
-      .object({
-        message: text(100),
-        attachment: text(200),
-        sha256: z.string().regex(/^[0-9a-f]{64}$/),
-      })
-      .strict(),
-  })
-  .strict();
-
-export type ReviewResult = z.infer<typeof reviewResult>;
-
-export function formatReviewResult(result: ReviewResult): string {
-  return JSON.stringify(reviewResult.parse(result));
-}
-
-export function parseReviewResult(result: string): ReviewResult {
-  return reviewResult.parse(JSON.parse(result));
-}

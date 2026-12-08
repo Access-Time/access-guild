@@ -3,26 +3,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceUnavailable } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
+import { BoardRefusal } from "@access-guild/agent-worker/board-client";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
-import { reviewRequest } from "@access-guild/agent-worker/testing/review-request";
-import type { ReviewRequest } from "@access-guild/contracts";
+import { startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
+import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { describe, expect, it } from "vitest";
 import {
   createFixtureRepository,
   type FixtureRepository,
 } from "../../testing/fixture-repository.ts";
-import { RepositoryAccessUnconfigured } from "../snapshot/repository-access.ts";
 import {
   RepositoryAccessRefused,
   type RepositorySource,
 } from "../snapshot/repository-workspace.ts";
+import type { PullRequestTaskRequest } from "./pull-request-task.ts";
 import { pullRequestWorkspace } from "./pull-request-workspace.ts";
 
 const workspace = pullRequestWorkspace({ setting: "TEST_WORKSPACE_DIR", dir: "/var/lib/test" });
 
-const attemptInput = (request: ReviewRequest = reviewRequest()): AttemptInput<ReviewRequest> => ({
+const attemptInput = (
+  request: PullRequestTaskRequest = pullRequestTaskRequest(),
+): AttemptInput<PullRequestTaskRequest> => ({
   request,
   taskId: "812",
+  epoch: 1,
   attemptId: "review-812-e1-a1",
   signal: AbortSignal.timeout(30_000),
   recordSession: () => {},
@@ -36,16 +40,11 @@ const failing = (error: Error): RepositorySource => ({
   },
 });
 
-function fixtureRequest(fixture: FixtureRepository, head = fixture.headSha): ReviewRequest {
-  const base = reviewRequest({ head, number: 12 });
-  return {
-    ...base,
-    pullRequest: {
-      ...base.pullRequest,
-      base: { sha: fixture.baseSha, ref: "main" },
-      checkoutRef: "refs/pull/12/head",
-    },
-  };
+function fixtureRequest(
+  fixture: FixtureRepository,
+  head = fixture.headSha,
+): PullRequestTaskRequest {
+  return pullRequestTaskRequest({ head, baseSha: fixture.baseSha, number: 12 });
 }
 
 const localSource = (fixture: FixtureRepository): RepositorySource => ({
@@ -59,29 +58,55 @@ describe("the pull request workspace", () => {
     expect(workspace.dir({ TEST_WORKSPACE_DIR: "/data/repos" })).toBe("/data/repos");
   });
 
-  it("stops for the operator only when repository access is not set up, and fails just the task when it is refused", async () => {
-    for (const [error, kind, message] of [
-      [
-        new RepositoryAccessUnconfigured("BRIDGE_URL is not set"),
-        "config",
-        /^Repository access is not set up: BRIDGE_URL is not set$/,
-      ],
-      [
-        new RepositoryAccessRefused(
-          "bridge refused repository access (403: acme/web is not an enabled repository)",
-        ),
-        "access-refused",
-        /^Repository access refused: .*acme\/web is not an enabled repository/,
-      ],
-    ] as const) {
+  it("fails just the task when repository access is refused", async () => {
+    const failure = await workspace
+      .at({
+        root: root(),
+        sourceFor: () =>
+          failing(new RepositoryAccessRefused("acme/web is not an enabled repository")),
+      })
+      .prepare(attemptInput())
+      .catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(AnalysisError);
+    expect(failure).toMatchObject({ kind: "access-refused" });
+    expect((failure as Error).message).toBe(
+      "Repository access refused: acme/web is not an enabled repository",
+    );
+  });
+
+  it("leaves a hub refusal to the worker unchanged", async () => {
+    const refusal = new BoardRefusal("hub-misconfigured", "GITHUB_APP_ID is not set");
+    const failure = await workspace
+      .at({ root: root(), sourceFor: () => failing(refusal) })
+      .prepare(attemptInput())
+      .catch((e: unknown) => e);
+
+    expect(failure).toBe(refusal);
+  });
+
+  it("opens on the agent's Board client and asks the hub for the attempt's task and epoch", async () => {
+    const fake = startBoardFake();
+    try {
+      const board = fake.client(fake.machineKey("reviewer-machine", "reviewer"));
+      const taskId = fake.admit("review");
+      const claim = await board.claim({ taskId, leaseMs: 300_000, deadlineMs: 20 * 60_000 });
+      if (claim.status !== "claimed") throw new Error(`the fake answered ${claim.status}`);
+
       const failure = await workspace
-        .at({ root: root(), sourceFor: () => failing(error) })
-        .prepare(attemptInput())
+        .open({ TEST_WORKSPACE_DIR: root() }, { role: "reviewer", board })
+        .prepare({ ...attemptInput(), taskId, epoch: claim.epoch })
         .catch((e: unknown) => e);
 
-      expect(failure).toBeInstanceOf(AnalysisError);
-      expect(failure).toMatchObject({ kind });
-      expect((failure as Error).message).toMatch(message);
+      expect(fake.calls("repositoryAccess").map((call) => call.input)).toEqual([
+        { taskId, epoch: claim.epoch },
+      ]);
+      expect(failure).toMatchObject({
+        kind: "access-refused",
+        message: "Repository access refused: the fake grants no repository access",
+      });
+    } finally {
+      fake.close();
     }
   });
 

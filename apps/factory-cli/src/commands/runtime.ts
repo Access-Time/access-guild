@@ -2,7 +2,6 @@ import { join, resolve } from "node:path";
 import type { Command } from "@commander-js/extra-typings";
 import { AGENTS, agentOf } from "../machine/agents.ts";
 import {
-  agentModel,
   bootstrapState,
   checkSecretAccess,
   configureModelApi,
@@ -10,17 +9,19 @@ import {
   MODEL_KEY_FILE,
   readComposeSettings,
 } from "../machine/state.ts";
-import { agentUrl, observeAgent, runningModel } from "../runtime/agent-container.ts";
+import { agentStatusReport } from "../runtime/agent-container.ts";
 import { pauseAgents, resumeAgents } from "../runtime/agent-control.ts";
-import {
-  controlReport,
-  controlSucceeded,
-  lifecycleReport,
-  modelReport,
-} from "../runtime/agent-report.ts";
-import { EveClient } from "../runtime/eve-client.ts";
+import { controlReport, controlSucceeded } from "../runtime/agent-report.ts";
 import { verify } from "../verify/verify.ts";
-import { docker, ENV_FILE, ROOT, reportOutcome, settings, startAllAgents } from "./context.ts";
+import {
+  docker,
+  ENV_FILE,
+  keyedAgents,
+  ROOT,
+  reportOutcome,
+  settings,
+  startAllAgents,
+} from "./context.ts";
 import { agentRole, perAgentValue, secondsOption } from "./options.ts";
 
 export function addRuntimeCommands(program: Command): void {
@@ -29,7 +30,6 @@ export function addRuntimeCommands(program: Command): void {
     .summary("provision local credentials and Compose settings")
     .description("Provision local credentials and Compose settings (idempotent).")
     .option("--model <role=id>", "the model an agent uses; repeat for each agent", perAgentValue)
-    .option("--port <role=n>", "an agent's local port; repeat for each agent", perAgentValue)
     .option("--state-dir <dir>", "where credentials live; default: .state")
     .action((options) => {
       const previous = readComposeSettings(ENV_FILE);
@@ -39,7 +39,6 @@ export function addRuntimeCommands(program: Command): void {
         ),
         envFile: ENV_FILE,
         ...(options.model ? { models: options.model } : {}),
-        ...(options.port ? { ports: options.port } : {}),
       });
       checkSecretAccess(result.settings, currentHost());
       console.log(
@@ -78,9 +77,9 @@ export function addRuntimeCommands(program: Command): void {
 
   program
     .command("up")
-    .summary("build and start the agents")
+    .summary("build and start the agents that have a machine key")
     .description(
-      "Build and start every agent, wait until each is ready. Needs `pnpm factory setup` (or `model-api` and a paired machine) first.",
+      "Builds and starts each agent that has a machine key, and waits until each is ready. Refuses when HUB_URL is not set or no agent has a machine key. Needs `pnpm factory setup` (or `model-api`, `setup --hub-url` and `machine-key`) first.",
     )
     .action(async () => {
       reportOutcome(await startAllAgents());
@@ -93,12 +92,7 @@ export function addRuntimeCommands(program: Command): void {
     .action(async () => {
       const current = settings();
       console.log(docker.compose.statusTable());
-      for (const agent of AGENTS) {
-        const health = await new EveClient(agentUrl(current, agent), undefined).health();
-        const lifecycle = lifecycleReport(observeAgent(docker, agent));
-        const model = modelReport(agentModel(current, agent), runningModel(docker, agent));
-        console.log(`${agent.role} health: ${health ?? "unreachable"}; ${lifecycle}; ${model}`);
-      }
+      for (const agent of AGENTS) console.log(await agentStatusReport(docker, current, agent));
     });
 
   program
@@ -153,12 +147,13 @@ export function addRuntimeCommands(program: Command): void {
     .command("verify")
     .summary("check that each running agent works on this machine")
     .description(
-      "Checks this machine's setup for each running agent: the image matches the selected model, the lifecycle is not blocked, the model API refuses bad keys and serves the selected model to this machine's key, and one authenticated Eve turn runs through it. Checks of the code itself are tests, not part of this command.",
+      "Checks this machine's setup for each agent that has a machine key: the image matches the selected model, the lifecycle is not blocked, the model API refuses bad keys and serves the selected model to this machine's key, and one authenticated Eve turn runs through it. Checks of the code itself are tests, not part of this command.",
     )
     .option("--agent <role>", "check only this agent", agentRole)
     .action(async (options) => {
-      const ok = await verify(docker, settings(), {
-        agents: options.agent ? [agentOf(options.agent)] : AGENTS,
+      const current = settings();
+      const ok = await verify(docker, current, {
+        agents: options.agent ? [agentOf(options.agent)] : keyedAgents(current),
         say: console.log,
       });
       reportOutcome(ok);

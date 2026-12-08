@@ -11,13 +11,12 @@ import {
 import { agentAttempt } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
-import { reviewRequest } from "@access-guild/agent-worker/testing/review-request";
-import type { ReviewRequest } from "@access-guild/contracts";
-import { EXPLAIN_TASK_KIND } from "@access-guild/contracts/pull-request-task";
+import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import {
   parseWalkthroughReport,
   WALKTHROUGH_REPORT_SCHEMA,
 } from "@access-guild/contracts/walkthrough-report";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import type { RepositorySource } from "@access-guild/repository/repository-workspace";
 import { snapshotTools } from "@access-guild/repository/snapshot-tools";
 import {
@@ -52,16 +51,13 @@ afterEach(async () => {
   eve = undefined;
 });
 
-function requestFor(fixture: FixtureRepository): ReviewRequest {
-  const base = reviewRequest({ head: fixture.headSha, number: 12, kind: EXPLAIN_TASK_KIND });
-  return {
-    ...base,
-    pullRequest: {
-      ...base.pullRequest,
-      base: { sha: fixture.baseSha, ref: "main" },
-      checkoutRef: "refs/pull/12/head",
-    },
-  };
+function requestFor(fixture: FixtureRepository): PullRequestTaskRequest {
+  return pullRequestTaskRequest({
+    head: fixture.headSha,
+    baseSha: fixture.baseSha,
+    number: 12,
+    kind: "explain",
+  });
 }
 
 const localSource = (fixture: FixtureRepository): RepositorySource => ({
@@ -80,10 +76,10 @@ const readDiffs = (paths: string[] = MATERIAL_DIFFS) => [
 
 async function explain(
   script: (message: ScriptedMessage) => ScriptedTurn,
-  options: { request?: ReviewRequest; source?: RepositorySource } = {},
+  options: { request?: PullRequestTaskRequest; source?: RepositorySource } = {},
 ): Promise<{
   result: WalkthroughReportFields;
-  input: AttemptInput<ReviewRequest>;
+  input: AttemptInput<PullRequestTaskRequest>;
   recorded: string[];
 }> {
   eve ??= await startScriptedEve(snapshotTools(root), "explainer", script);
@@ -92,9 +88,10 @@ async function explain(
     workspace: explainWorkspace.at({ root, sourceFor: () => options.source ?? localSource(repo) }),
   });
   const recorded: string[] = [];
-  const input: AttemptInput<ReviewRequest> = {
+  const input: AttemptInput<PullRequestTaskRequest> = {
     request: options.request ?? requestFor(repo),
     taskId: "812",
+    epoch: 1,
     attemptId: "explain-812-e1-a1",
     signal: AbortSignal.timeout(30_000),
     recordSession: (sessionId) => recorded.push(sessionId),
@@ -102,18 +99,21 @@ async function explain(
   return { result: await analysis(input), input, recorded };
 }
 
-const accepted = (result: WalkthroughReportFields, input: AttemptInput<ReviewRequest>) =>
+const accepted = (result: WalkthroughReportFields, input: AttemptInput<PullRequestTaskRequest>) =>
   parseWalkthroughReport({
     schema: WALKTHROUGH_REPORT_SCHEMA,
     binding: {
       taskId: input.taskId,
       attemptId: input.attemptId,
       requestId: input.request.requestId,
-      repository: { id: input.request.repository.id, fullName: input.request.repository.fullName },
+      repository: {
+        id: input.request.subject.repository.id,
+        fullName: input.request.subject.repository.fullName,
+      },
       pullRequest: {
-        number: input.request.pullRequest.number,
-        headSha: input.request.pullRequest.head.sha,
-        baseSha: input.request.pullRequest.base.sha,
+        number: input.request.subject.pullRequest.number,
+        headSha: input.request.subject.pullRequest.head.sha,
+        baseSha: input.request.subject.pullRequest.base.sha,
       },
     },
     ...result,
@@ -229,12 +229,11 @@ describe("explain analysis", () => {
 
   it("fails just the task, without a session, when the pinned head cannot be obtained", async () => {
     const request = requestFor(repo);
+    const { subject } = request;
+    const head = { ...subject.pullRequest.head, sha: "f".repeat(40) };
     const missing = {
       ...request,
-      pullRequest: {
-        ...request.pullRequest,
-        head: { ...request.pullRequest.head, sha: "f".repeat(40) },
-      },
+      subject: { ...subject, pullRequest: { ...subject.pullRequest, head } },
     };
     const failure = await explain(() => ({ result: walkthrough }), { request: missing }).catch(
       (error: unknown) => error,

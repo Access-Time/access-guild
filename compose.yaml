@@ -1,9 +1,10 @@
 # Self-hosted factory runtime: one Eve agent service per role (agents/<role>).
-# Run `pnpm factory setup` (it bootstraps, sets the model API and pairs this machine with the
-# bridge), or start with `pnpm factory up` once it has.
+# Run `pnpm factory setup` (it bootstraps, sets the model API and the hub URL, and stores a machine
+# key for each role this machine runs), or start with `pnpm factory up` once it has.
 # The model API runs outside this project; agents get only its URL and this machine's client key.
 # Plain `docker compose up` skips the factory's env-override, secret-access and volume-ownership checks.
-# The bridge is deployed separately to Vercel and is intentionally absent here.
+# The hub is a Convex deployment, deployed separately (`pnpm factory hub-deploy`), and is absent here.
+# Agents publish no ports: `pnpm factory` reaches each agent's Eve server with `docker compose exec`.
 name: access-guild-factory
 
 x-agent: &agent
@@ -26,11 +27,9 @@ x-agent-build-args: &agent-build-args
 x-agent-environment: &agent-environment # OpenAI-compatible model API and this machine's client key (set by `pnpm factory model-api`).
   MODEL_API_URL: ${MODEL_API_URL:-}
   MODEL_KEY_FILE: /run/secrets/model_key
-  # Repository access, the Board gateway and agent pairing, all from this one bridge URL (set
-  # by `pnpm factory setup`). Agents hold no Board credential: they reach Board through the
-  # bridge's Board gateway with session tokens this machine's paired agent key signs for.
-  BRIDGE_URL: ${BRIDGE_URL:-}
-  AGENT_KEY_FILE: /run/secrets/agent_key
+  # Board and repository access, both through the hub (set by `pnpm factory setup`). Each agent
+  # reads its own role's machine key from its secret, /run/secrets/<role>_machine_key.
+  HUB_URL: ${HUB_URL:-}
 
 services:
   reviewer:
@@ -47,18 +46,12 @@ services:
     tmpfs:
       - /tmp
       - /app/agents/reviewer/.eve/.workflow-data:uid=${FACTORY_UID:-1000},gid=${FACTORY_GID:-1000},mode=0700
-    # Loopback only: the operator API is never exposed beyond this host.
-    ports:
-      - "127.0.0.1:${REVIEWER_PORT:-3002}:3000"
     environment:
       <<: *agent-environment
       EVE_KEY_FILE: /run/secrets/reviewer_eve_key
-      # Board review work (set by `pnpm factory board-setup`); no channel leaves the worker off.
-      BOARD_CHANNEL: ${BOARD_CHANNEL:-}
-      BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
       # Review deadline: execution budget per review task, across its attempts and retries.
       REVIEW_DEADLINE_MINUTES: ${REVIEW_DEADLINE_MINUTES:-20}
-    secrets: [model_key, agent_key, reviewer_eve_key]
+    secrets: [model_key, reviewer_machine_key, reviewer_eve_key]
     volumes:
       - reviewer-repos:/var/lib/reviewer/repos
       # The operator's pause or resume (`pnpm factory pause` / `resume`), kept across restarts.
@@ -79,17 +72,12 @@ services:
     tmpfs:
       - /tmp
       - /app/agents/explainer/.eve/.workflow-data:uid=${FACTORY_UID:-1000},gid=${FACTORY_GID:-1000},mode=0700
-    ports:
-      - "127.0.0.1:${EXPLAINER_PORT:-3003}:3000"
     environment:
       <<: *agent-environment
       EVE_KEY_FILE: /run/secrets/explainer_eve_key
-      # Explain tasks share the review channel and its trusted producer with review tasks.
-      BOARD_CHANNEL: ${BOARD_CHANNEL:-}
-      BOARD_TRUSTED_PRODUCER: ${BOARD_TRUSTED_PRODUCER:-}
       # Explain deadline: execution budget per explain task, across its attempts and retries.
       EXPLAIN_DEADLINE_MINUTES: ${EXPLAIN_DEADLINE_MINUTES:-10}
-    secrets: [model_key, agent_key, explainer_eve_key]
+    secrets: [model_key, explainer_machine_key, explainer_eve_key]
     volumes:
       - explainer-repos:/var/lib/explainer/repos
       - ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/explainer/control:/run/control:ro
@@ -101,10 +89,12 @@ secrets:
   # Client key the model API issued for this machine (empty until `pnpm factory model-api`).
   model_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/model-key
-  # This machine's agent key (Ed25519 private key), paired with the bridge: it signs for
-  # session tokens and never leaves the machine (empty until `pnpm factory setup` pairs it).
-  agent_key:
-    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/agent-key
+  # Each role's machine key, made in the hub's Convex dashboard for this machine and role
+  # (empty until `pnpm factory machine-key <role>`; `pnpm factory up` starts only keyed agents).
+  reviewer_machine_key:
+    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/machine-key
+  explainer_machine_key:
+    file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/explainer/machine-key
   reviewer_eve_key:
     file: ${FACTORY_STATE_DIR:?run pnpm factory bootstrap}/reviewer/eve-key
   explainer_eve_key:

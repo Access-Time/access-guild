@@ -15,7 +15,10 @@ export class DockerCommandFailed extends Error {
 
 export interface DockerProcess {
   run(args: readonly string[], input?: string): string;
-  tryRun(args: readonly string[]): {
+  tryRun(
+    args: readonly string[],
+    input?: string,
+  ): {
     ok: boolean;
     stdout: string;
     stderr: string;
@@ -41,8 +44,8 @@ export function dockerProcess(cwd: string): DockerProcess {
       if (result.status !== 0) throw new DockerCommandFailed(args, result.status, result.stderr);
       return result.stdout;
     },
-    tryRun(args) {
-      const result = spawnDocker(args);
+    tryRun(args, input) {
+      const result = spawnDocker(args, input);
       return {
         ok: !result.error && result.status === 0,
         stdout: result.stdout ?? "",

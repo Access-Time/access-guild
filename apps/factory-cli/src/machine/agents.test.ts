@@ -1,9 +1,19 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { AGENT_ROLES } from "@access-guild/contracts/agent-roles";
 import { describe, expect, it } from "vitest";
 import { AGENTS } from "./agents.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
+
+describe("the agent registry", () => {
+  it("has one role for each folder in agents/, so a new agent needs only its ROLE_TASK_KINDS entry", () => {
+    const folders = readdirSync(resolve(ROOT, "agents"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+    expect([...AGENT_ROLES].sort()).toEqual(folders.sort());
+  });
+});
 
 function dockerignoreRules(dockerfile: string): string[] {
   return readFileSync(resolve(ROOT, `${dockerfile}.dockerignore`), "utf8")
@@ -18,7 +28,9 @@ describe.each(AGENTS.map((agent) => [agent.role, agent] as const))(
     const rules = dockerignoreRules(agent.dockerfile);
     const sourceDirs = [
       `agents/${agent.role}/src`,
-      ...agent.workspacePackages.map((name) => `packages/${name}/src`),
+      ...agent.workspacePackages
+        .filter(({ sources }) => sources === "src")
+        .map(({ dir, sources }) => `${dir}/${sources}`),
     ];
 
     it("excludes everything first, so state, env and other files never enter it", () => {
@@ -34,9 +46,9 @@ describe.each(AGENTS.map((agent) => [agent.role, agent] as const))(
           `!agents/${agent.role}/package.json`,
           `!agents/${agent.role}/agent/**`,
           `!agents/${agent.role}/src/**`,
-          ...agent.workspacePackages.flatMap((name) => [
-            `!packages/${name}/package.json`,
-            `!packages/${name}/src/**`,
+          ...agent.workspacePackages.flatMap(({ dir, sources }) => [
+            `!${dir}/package.json`,
+            `!${dir}/${sources}/**`,
           ]),
         ].sort(),
       );

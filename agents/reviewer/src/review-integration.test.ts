@@ -7,16 +7,16 @@ import {
   startScriptedEve,
 } from "@access-guild/agent-runtime/testing/scripted-eve";
 import { agentAttempt, agentTaskType } from "@access-guild/agent-worker";
-import { agentCredential } from "@access-guild/agent-worker/board-access";
+import { BoardRefusal } from "@access-guild/agent-worker/board-client";
 import { startAgentWorker } from "@access-guild/agent-worker/board-runtime";
 import type { BoardWorker } from "@access-guild/agent-worker/board-worker";
-import { type AgentBoard, startAgentBoard } from "@access-guild/agent-worker/testing/agent-board";
-import { reviewRequest } from "@access-guild/agent-worker/testing/review-request";
+import { type BoardFake, startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
+import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { until } from "@access-guild/agent-worker/testing/worker-harness";
-import type { ReviewRequest } from "@access-guild/contracts";
-import { parseReviewReport, parseReviewResult } from "@access-guild/contracts/review-report";
+import { parseReviewReport } from "@access-guild/contracts/review-report";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import {
-  bridgeSourceFor,
+  hubSourceFor,
   type RepositorySourceFor,
 } from "@access-guild/repository/pull-request-workspace";
 import { snapshotTools } from "@access-guild/repository/snapshot-tools";
@@ -26,11 +26,12 @@ import {
   fixtureGit,
 } from "@access-guild/repository/testing/fixture-repository";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { admitReviewTask, failingReview } from "../testing/worker-harness.ts";
+import { failingReview } from "../testing/worker-harness.ts";
 import type { ReviewReportFields } from "./report-checks.ts";
 import { reviewer, reviewWorkspace } from "./reviewer.ts";
 
-let board: AgentBoard;
+let fake: BoardFake;
+let machineKey: string;
 let eve: ScriptedEve | undefined;
 let worker: BoardWorker | undefined;
 let root: string;
@@ -38,7 +39,8 @@ let repo: FixtureRepository;
 let logs: string[];
 
 beforeEach(async () => {
-  board = await startAgentBoard({ role: "reviewer" });
+  fake = startBoardFake();
+  machineKey = fake.machineKey("reviewer-machine", "reviewer");
   root = mkdtempSync(join(tmpdir(), "review-integration-"));
   repo = createFixtureRepository();
   logs = [];
@@ -49,21 +51,17 @@ afterEach(async () => {
   worker = undefined;
   await eve?.close();
   eve = undefined;
-  await board.close();
+  fake.close();
 });
 
 const PR = 41;
 
-function requestOf(requestId: string): ReviewRequest {
-  const base = reviewRequest({ head: repo.headSha, number: PR });
-  return {
-    ...base,
-    requestId,
-    pullRequest: { ...base.pullRequest, base: { sha: repo.baseSha, ref: "main" } },
-  };
+function requestOf(requestId: string): PullRequestTaskRequest {
+  const request = pullRequestTaskRequest({ head: repo.headSha, baseSha: repo.baseSha, number: PR });
+  return { ...request, requestId };
 }
 
-const automaticId = () => `github:1:pr:${PR}:head:${repo.headSha}:automatic`;
+const automaticId = () => `github:1:pr:${PR}@${repo.headSha}:automatic`;
 
 const localRepository: RepositorySourceFor = () => {
   fixtureGit(repo.dir, "update-ref", `refs/pull/${PR}/head`, repo.headSha);
@@ -118,15 +116,13 @@ async function startReviewer(sourceFor?: RepositorySourceFor) {
     result: review,
   }));
   worker = startAgentWorker({
-    board: board.agent,
-    channel: "review",
-    trustedProducer: board.trustedProducer,
+    board: fake.client(machineKey),
     type: agentTaskType(reviewer),
     run: agentAttempt(reviewer, {
       sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "reviewer" }),
       workspace: reviewWorkspace.at({
         root,
-        sourceFor: sourceFor ?? bridgeSourceFor({}, agentCredential(board.settings, "reviewer")),
+        sourceFor: sourceFor ?? hubSourceFor(fake.client(machineKey)),
       }),
     }),
     log: (line) => logs.push(line),
@@ -134,25 +130,33 @@ async function startReviewer(sourceFor?: RepositorySourceFor) {
   });
 }
 
-const taskOf = async (id: string) => (await board.bridge.thread(id)).message.task;
+const settled = (id: string, ...states: string[]) =>
+  until(
+    () => fake.task(id),
+    (task) => states.includes(task.state),
+    20_000,
+  );
 
-describe("a review task through the Board gateway, the reviewer's analysis and its snapshot tools, with scripted model turns", () => {
+const reportOf = (id: string) =>
+  parseReviewReport(
+    JSON.parse(new TextDecoder().decode(fake.report(fake.task(id).result?.report ?? ""))),
+  );
+
+describe("a review task through the hub, the reviewer's analysis and its snapshot tools, with scripted model turns", () => {
   it("completes the task with the report the analysis made of the PR snapshot, from the tools' real read log", async () => {
     const requestId = automaticId();
     const request = requestOf(requestId);
     await startReviewer(localRepository);
-    const { id } = await admitReviewTask(board.bridge, request);
+    const id = fake.admit("review", request);
 
-    const task = await until(
-      () => taskOf(id),
-      (state) => state?.state === "completed" || state?.state === "failed",
-      20_000,
-    );
-    expect(task?.state).toBe("completed");
-    const result = parseReviewResult(task?.result ?? "");
-    const report = parseReviewReport(
-      JSON.parse(await (await board.bridge.download(result.report.attachment)).text()),
-    );
+    const task = await settled(id, "completed", "failed");
+    expect(task.state).toBe("completed");
+    expect(task.result?.review).toEqual({
+      verdict: "FAIL",
+      confidence: 4,
+      findings: [{ severity: "blocking", count: 1 }],
+    });
+    const report = reportOf(id);
     expect(report.binding).toMatchObject({
       taskId: id,
       requestId,
@@ -166,28 +170,39 @@ describe("a review task through the Board gateway, the reviewer's analysis and i
     expect(report.ruleChanges?.[0]).toMatchObject({ path: "CODING_STANDARDS.md" });
   }, 30_000);
 
-  it("fails the task as a configuration problem when repository access has no BRIDGE_URL, before any model turn", async () => {
-    const bridged = requestOf(automaticId());
+  it("fails just the task when the hub refuses repository access, before any model turn", async () => {
     await startReviewer();
-    const { id } = await admitReviewTask(board.bridge, bridged);
+    const id = fake.admit("review", requestOf(automaticId()));
 
-    const task = await until(
-      () => taskOf(id),
-      (state) => state?.state === "failed",
-      20_000,
+    const task = await settled(id, "failed");
+    expect(task.failure?.reason).toBe(
+      "access-refused: Repository access refused: the fake grants no repository access",
     );
-    expect(task?.reason).toMatch(/^config: Repository access is not set up: BRIDGE_URL/);
+    expect(fake.calls("repositoryAccess").map((call) => call.input)).toEqual([
+      { taskId: id, epoch: 1 },
+    ]);
     expect(eve?.sessions).toEqual([]);
+    expect(logs.join("\n")).not.toMatch(/halted: /);
+  }, 30_000);
+
+  it("halts with the hub's reason when the hub is misconfigured, before any model turn", async () => {
+    fake.grantRepositoryAccess(() => {
+      throw new BoardRefusal("hub-misconfigured", "GITHUB_APP_PRIVATE_KEY is not set");
+    });
+    await startReviewer();
+    fake.admit("review", requestOf(automaticId()));
+
     const log = await until(
       async () => logs.join("\n"),
       (text) => /halted: /.test(text),
-      5_000,
+      10_000,
     );
-    expect(log).toMatch(/halted: .*pnpm factory setup/);
+    expect(log).toMatch(/halted: .*GITHUB_APP_PRIVATE_KEY is not set/);
+    expect(eve?.sessions).toEqual([]);
   }, 30_000);
 });
 
-describe("review tasks on Board", () => {
+describe("review tasks on the hub", () => {
   it("completes the task for a FAIL verdict as for the PASS of a general review", async () => {
     const general: ReviewReportFields = {
       ...failingReview,
@@ -195,13 +210,11 @@ describe("review tasks on Board", () => {
       findings: [],
       coverage: { standards: "performed", spec: "unavailable" },
     };
-    const first = await admitReviewTask(board.bridge);
-    const second = await admitReviewTask(board.bridge);
+    const first = fake.admit("review");
+    const second = fake.admit("review");
     const results = [failingReview, general];
     worker = startAgentWorker({
-      board: board.agent,
-      channel: "review",
-      trustedProducer: board.trustedProducer,
+      board: fake.client(machineKey),
       type: agentTaskType(reviewer),
       run: async () => results.shift() ?? general,
       log: (line) => logs.push(line),
@@ -209,12 +222,8 @@ describe("review tasks on Board", () => {
     });
 
     const verdicts = [];
-    for (const { id } of [first, second]) {
-      const task = await until(
-        () => taskOf(id),
-        (state) => state?.state === "completed",
-      );
-      verdicts.push(parseReviewResult(task?.result ?? "").verdict);
+    for (const id of [first, second]) {
+      verdicts.push((await settled(id, "completed")).result?.review?.verdict);
     }
     expect(verdicts).toEqual(["FAIL", "PASS"]);
   });

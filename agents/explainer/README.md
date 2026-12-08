@@ -1,6 +1,6 @@
 # Explainer
 
-The explainer explains pull requests to the people who review them. For each PR head, it writes one walkthrough: what changed and why, how it works, and the risks. Then the bridge posts the walkthrough as one PR comment.
+The explainer explains pull requests to the people who review them. For each PR head, it writes one walkthrough: what changed and why, how it works, and the risks. Then the hub posts the walkthrough as one PR comment.
 
 The explainer does not judge the change. It gives no verdict and lists no defects. The [reviewer](../reviewer/README.md) does the review in its own task.
 
@@ -12,26 +12,23 @@ The explainer only reads. It never runs, builds or installs the code it explains
 sequenceDiagram
     autonumber
     participant GH as GitHub
-    participant B as Bridge
-    participant BD as Board
+    participant H as Hub (Board)
     participant E as Explainer
     participant M as Model API
 
-    GH->>B: PR opened (signed webhook)
-    B->>BD: Create review task and explain task for the PR head
-    E->>B: Claim the next explain task (Board gateway)
-    B->>BD: Claim as the explainer
-    E->>B: Ask for repository access
-    B-->>E: Read-only token for this repository
+    GH->>H: PR opened (signed webhook)
+    H->>H: Create the review task and the explain task for the PR head
+    H-->>E: An explain task is ready (subscription)
+    E->>H: Claim it, start an attempt (machine key)
+    E->>H: Ask for repository access
+    H-->>E: Read-only token for this repository
     E->>GH: Fetch the PR head and target branch
     E->>M: One explain session (one agent)
-    E->>B: Store walkthrough, complete task
-    B->>BD: Complete task
-    BD-->>B: Watcher wake-up
-    B->>GH: Walkthrough comment
+    E->>H: Upload the walkthrough report file, complete the task
+    H->>GH: Make or update the walkthrough comment
 ```
 
-The bridge puts both tasks in the review channel. The explainer claims only `kind=explain` tasks. The reviewer claims only `kind=review` tasks.
+The hub admits each kind on its own. The explainer's machine key works only `explain` tasks. The reviewer's machine key works only `review` tasks.
 
 ## What the explainer does
 
@@ -40,7 +37,7 @@ The bridge puts both tasks in the review channel. The explainer claims only `kin
 3. It gets the PR description and the requirement sources that the PR links. This step is the same as in the reviewer. The model never fetches.
 4. It opens one Eve session with the `explainer` agent. The agent has no subagents. The session must return a walkthrough in a fixed schema: `changed`, `works` and an optional `risks`.
 5. The code checks the walkthrough. It never rewrites it.
-6. The code binds the walkthrough to the task, the attempt and the snapshot, and stores it as `walkthrough-report/v1`.
+6. The code binds the walkthrough to the task, the attempt and the snapshot. It uploads it to the hub as one `walkthrough-report/v1` file and completes the task.
 
 The walkthrough has three parts:
 
@@ -69,19 +66,19 @@ The explainer works in its own task and never sees the reviewer's findings. So t
 
 ## Settings
 
-| Setting                    | Use                                                               |
-| -------------------------- | ----------------------------------------------------------------- |
-| `BOARD_CHANNEL`            | The review channel. The reviewer uses the same channel.           |
-| `BOARD_TRUSTED_PRODUCER`   | The bridge producer actor. The reviewer trusts the same actor.    |
-| `EXPLAIN_DEADLINE_MINUTES` | The execution budget of one explain task. The default is 10.      |
-| `EXPLAINER_MODEL`          | The model. It is set at build time.                               |
-| `EXPLAIN_WORKSPACE_DIR`    | Repository caches and attempt records. The default is the volume. |
+| Setting                    | Use                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------- |
+| `HUB_URL`                  | The hub's deployment URL. Without it, the explainer is `off`.                                     |
+| `MACHINE_KEY_FILE`         | The explainer's machine key file. The default is the secret `/run/secrets/explainer_machine_key`. |
+| `EXPLAIN_DEADLINE_MINUTES` | The deadline of one explain task's execution budget, 1 to 120. The default is 10.                 |
+| `EXPLAINER_MODEL`          | The model. It is set at build time.                                                               |
+| `EXPLAIN_WORKSPACE_DIR`    | Repository caches and attempt records. The default is the volume.                                 |
 
-The explainer has its own Eve operator key, its own control folder and its own workspace volume. It shares the model API client key and the machine's agent key with the reviewer.
+The explainer has its own machine key, its own Eve operator key, its own control folder and its own workspace volume. It shares only the model API client key with the reviewer.
 
 ## Access
 
-The explainer holds one secret for the bridge: its machine's agent key. The machine pairs one key for both roles. With the key, the explainer gets short-lived session tokens for the `explainer` role. With those, it reaches Board through the bridge's Board gateway as `<bridge principal>+explainer`, and it gets a short-lived read-only token for the repository of the explain task it holds. It has no Board, Vercel or GitHub App credential.
+The explainer holds one secret for the hub: the explainer machine key of its machine (see [machine keys](../../README.md#machine-keys)). A machine that runs both agents has two machine keys, and each container mounts only its own. The explainer sends its key with each call to the hub. With it, the explainer claims and works only `explain` tasks, and gets a short-lived read-only token for the repository of the explain task it holds. Revoking the reviewer's key does not stop the explainer. It has no Convex deploy key and no GitHub App credential.
 
 ## Where the code is
 
@@ -91,7 +88,6 @@ The explainer holds one secret for the bridge: its machine's agent key. The mach
 | `src/explainer.ts`          | The agent worker definition: task words, workspace, brief, walkthrough and contract |
 | `src/walkthrough-checks.ts` | The diff-read check that sends corrections, and the fields that only code adds      |
 | `src/explain-tools.ts`      | The read-only snapshot tools of the agent                                           |
-| `testing/`                  | The records golden file                                                             |
 | `Dockerfile`                | The explainer image                                                                 |
 
 The shared code is in `packages/agent-runtime`, `packages/agent-worker` and `packages/repository`. See the [reviewer](../reviewer/README.md#where-the-code-is).

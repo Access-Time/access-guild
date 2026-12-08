@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatWalkthroughResult,
   parseWalkthroughReport,
-  parseWalkthroughResult,
   WALKTHROUGH_REPORT_SCHEMA,
-  WALKTHROUGH_RESULT_SCHEMA,
   type WalkthroughReport,
 } from "./walkthrough-report.ts";
 
@@ -14,7 +11,7 @@ const report: WalkthroughReport = {
   binding: {
     taskId: "813",
     attemptId: "explain-813-e1-a1",
-    requestId: `github:1:pr:2:head:${HEAD}:automatic:explain`,
+    requestId: `github:1:pr:2@${HEAD}:automatic:explain`,
     repository: { id: 1, fullName: "acme/web" },
     pullRequest: { number: 2, headSha: HEAD, baseSha: "b".repeat(40) },
   },
@@ -43,14 +40,5 @@ describe("walkthrough report accepted on an explain task", () => {
   it("rejects a report without its binding", () => {
     const { binding: _, ...unbound } = report;
     expect(() => parseWalkthroughReport(unbound)).toThrow();
-  });
-
-  it("round-trips the completion result that names the stored report", () => {
-    const result = {
-      schema: WALKTHROUGH_RESULT_SCHEMA,
-      attemptId: report.binding.attemptId,
-      report: { message: "msg_1", attachment: "att_1", sha256: "c".repeat(64) },
-    } as const;
-    expect(parseWalkthroughResult(formatWalkthroughResult(result))).toEqual(result);
   });
 });

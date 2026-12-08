@@ -7,7 +7,6 @@
     "node": ">=24"
   },
   "exports": {
-    "./agent-session": "./src/agent-session.ts",
     "./bearer-auth": "./src/bearer-auth.ts",
     "./credentials": "./src/credentials.ts",
     "./eve-session": "./src/eve-session.ts",

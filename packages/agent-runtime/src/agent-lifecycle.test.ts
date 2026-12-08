@@ -350,11 +350,11 @@ describe("agent lifecycle", () => {
     const halting = haltingRun();
     await drainingAfterPause(halting.run);
 
-    halting.halt("config failure: Board gateway rejected this machine's session token (401)");
+    halting.halt("the hub refuses the reviewer machine key: revoked machine key (key-refused)");
     await expect.poll(() => recorded().state).toBe("paused");
     expect(recorded()).toMatchObject({
       intentAt: "t1",
-      problems: ["config failure: Board gateway rejected this machine's session token (401)"],
+      problems: ["the hub refuses the reviewer machine key: revoked machine key (key-refused)"],
     });
     expect(events).toEqual(["start", "drain", "stop"]);
   });

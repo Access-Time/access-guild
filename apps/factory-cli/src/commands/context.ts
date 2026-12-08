@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
 import { dockerClient } from "../docker/client.ts";
-import { AGENTS } from "../machine/agents.ts";
-import { type ComposeSettings, loadComposeSettings } from "../machine/state.ts";
+import { AGENTS, type Agent } from "../machine/agents.ts";
+import { type ComposeSettings, hasMachineKey, loadComposeSettings } from "../machine/state.ts";
 import { agentRunning, startAgents } from "../runtime/agent-container.ts";
 import { allReady, startReport } from "../runtime/agent-report.ts";
+import { verify } from "../verify/verify.ts";
 
 export const ROOT = resolve(import.meta.dirname, "../../../..");
 export const ENV_FILE = resolve(ROOT, ".env");
@@ -27,4 +28,13 @@ export async function startAllAgents(options: { recreate?: boolean } = {}): Prom
   const outcomes = await startAgents(docker, settings(), options);
   for (const outcome of outcomes) console.log(startReport(outcome));
   return allReady(outcomes);
+}
+
+export function keyedAgents(current: ComposeSettings = settings()): Agent[] {
+  return AGENTS.filter((agent) => hasMachineKey(current.FACTORY_STATE_DIR, agent.role));
+}
+
+export function verifyKeyedAgents(): Promise<boolean> {
+  const current = settings();
+  return verify(docker, current, { agents: keyedAgents(current), say: console.log });
 }

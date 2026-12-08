@@ -7,23 +7,15 @@ import {
   startScriptedEve,
 } from "@access-guild/agent-runtime/testing/scripted-eve";
 import { agentAttempt, agentTaskType } from "@access-guild/agent-worker";
-import { agentCredential } from "@access-guild/agent-worker/board-access";
 import { startAgentWorker } from "@access-guild/agent-worker/board-runtime";
 import type { BoardWorker } from "@access-guild/agent-worker/board-worker";
-import { type AgentBoard, startAgentBoard } from "@access-guild/agent-worker/testing/agent-board";
-import {
-  admitPullRequestTask,
-  reviewRequest,
-} from "@access-guild/agent-worker/testing/review-request";
+import { type BoardFake, startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
+import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { until } from "@access-guild/agent-worker/testing/worker-harness";
-import type { ReviewRequest } from "@access-guild/contracts";
-import { EXPLAIN_TASK_KIND, REVIEW_TASK_KIND } from "@access-guild/contracts/pull-request-task";
+import { parseWalkthroughReport } from "@access-guild/contracts/walkthrough-report";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import {
-  parseWalkthroughReport,
-  parseWalkthroughResult,
-} from "@access-guild/contracts/walkthrough-report";
-import {
-  bridgeSourceFor,
+  hubSourceFor,
   type RepositorySourceFor,
 } from "@access-guild/repository/pull-request-workspace";
 import { snapshotTools } from "@access-guild/repository/snapshot-tools";
@@ -35,7 +27,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { explainer, explainWorkspace } from "./explainer.ts";
 
-let board: AgentBoard;
+let fake: BoardFake;
+let machineKey: string;
 let eve: ScriptedEve | undefined;
 let worker: BoardWorker | undefined;
 let root: string;
@@ -43,7 +36,8 @@ let repo: FixtureRepository;
 let logs: string[];
 
 beforeEach(async () => {
-  board = await startAgentBoard({ role: "explainer" });
+  fake = startBoardFake();
+  machineKey = fake.machineKey("explainer-machine", "explainer");
   root = mkdtempSync(join(tmpdir(), "explain-integration-"));
   repo = createFixtureRepository();
   logs = [];
@@ -54,17 +48,13 @@ afterEach(async () => {
   worker = undefined;
   await eve?.close();
   eve = undefined;
-  await board.close();
+  fake.close();
 });
 
 const PR = 41;
 
-function requestOf(kind: string): ReviewRequest {
-  const base = reviewRequest({ head: repo.headSha, number: PR, kind });
-  return {
-    ...base,
-    pullRequest: { ...base.pullRequest, base: { sha: repo.baseSha, ref: "main" } },
-  };
+function requestOf(kind: string): PullRequestTaskRequest {
+  return pullRequestTaskRequest({ head: repo.headSha, baseSha: repo.baseSha, number: PR, kind });
 }
 
 const localRepository: RepositorySourceFor = () => {
@@ -94,15 +84,13 @@ async function startExplainer(sourceFor?: RepositorySourceFor) {
     result: walkthrough,
   }));
   worker = startAgentWorker({
-    board: board.agent,
-    channel: "review",
-    trustedProducer: board.trustedProducer,
+    board: fake.client(machineKey),
     type: agentTaskType(explainer),
     run: agentAttempt(explainer, {
       sessions: eveSessions({ baseUrl: eve.url, keyFile: eve.keyFile, agent: "explainer" }),
       workspace: explainWorkspace.at({
         root,
-        sourceFor: sourceFor ?? bridgeSourceFor({}, agentCredential(board.settings, "explainer")),
+        sourceFor: sourceFor ?? hubSourceFor(fake.client(machineKey)),
       }),
     }),
     log: (line) => logs.push(line),
@@ -110,35 +98,30 @@ async function startExplainer(sourceFor?: RepositorySourceFor) {
   });
 }
 
-const taskOf = async (id: string) => (await board.bridge.thread(id)).message.task;
+const settled = (id: string, ...states: string[]) =>
+  until(
+    () => fake.task(id),
+    (task) => states.includes(task.state),
+    20_000,
+  );
 
-describe("an explain task through the Board gateway, the explainer's analysis and its snapshot tools, with scripted model turns", () => {
+describe("an explain task through the hub, the explainer's analysis and its snapshot tools, with scripted model turns", () => {
   it("completes the task with the walkthrough of the PR's snapshot", async () => {
-    const request = requestOf(EXPLAIN_TASK_KIND);
+    const request = requestOf("explain");
     await startExplainer(localRepository);
-    const { id } = await admitPullRequestTask(board.bridge, EXPLAIN_TASK_KIND, request);
+    const id = fake.admit("explain", request);
 
-    const task = await until(
-      () => taskOf(id),
-      (state) => state?.state === "completed" || state?.state === "failed",
-      20_000,
-    );
-    expect(task?.state).toBe("completed");
-    const result = parseWalkthroughResult(task?.result ?? "");
-    expect(result.attemptId).toBe(`explain-${id}-e1-a1`);
-    const stored = (await board.bridge.thread(id)).replies.find(
-      (reply) => reply.id === result.report.message,
-    );
-    expect(stored?.attachments.map((attachment) => attachment.name)).toEqual([
-      "explain-walkthrough.json",
-    ]);
+    const task = await settled(id, "completed", "failed");
+    expect(task.state).toBe("completed");
+    expect(task.result?.attempt).toBe(`explain-${id}-e1-a1`);
+    expect(task.result?.review).toBeUndefined();
     const report = parseWalkthroughReport(
-      JSON.parse(await (await board.bridge.download(result.report.attachment)).text()),
+      JSON.parse(new TextDecoder().decode(fake.report(task.result?.report ?? ""))),
     );
     expect(report.binding).toMatchObject({
       taskId: id,
       requestId: request.requestId,
-      attemptId: result.attemptId,
+      attemptId: task.result?.attempt,
       pullRequest: { number: PR, headSha: repo.headSha, baseSha: repo.baseSha },
     });
     expect(report.walkthrough).toEqual(walkthrough);
@@ -146,49 +129,24 @@ describe("an explain task through the Board gateway, the explainer's analysis an
     expect(report.externalEvidence).toEqual([]);
   }, 30_000);
 
-  it("leaves review tasks in the same channel to the reviewer", async () => {
+  it("leaves review tasks to the reviewer", async () => {
     await startExplainer(localRepository);
-    const review = await admitPullRequestTask(
-      board.bridge,
-      REVIEW_TASK_KIND,
-      requestOf(REVIEW_TASK_KIND),
-    );
-    const explain = await admitPullRequestTask(
-      board.bridge,
-      EXPLAIN_TASK_KIND,
-      requestOf(EXPLAIN_TASK_KIND),
-    );
+    const review = fake.admit("review", requestOf("review"));
+    const explain = fake.admit("explain", requestOf("explain"));
 
-    await until(
-      () => taskOf(explain.id),
-      (state) => state?.state === "completed",
-      20_000,
-    );
-    const untouched = await taskOf(review.id);
-    expect(untouched?.state).toBe("ready");
-    expect(untouched?.epoch).toBe(0);
+    await settled(explain, "completed");
+    expect(fake.task(review)).toMatchObject({ state: "ready", epoch: 0 });
   }, 30_000);
 
-  it("reads the PR through the bridge, and fails as configuration without BRIDGE_URL", async () => {
+  it("fails just the task when the hub refuses repository access, before any model turn", async () => {
     await startExplainer();
-    const { id } = await admitPullRequestTask(
-      board.bridge,
-      EXPLAIN_TASK_KIND,
-      requestOf(EXPLAIN_TASK_KIND),
-    );
+    const id = fake.admit("explain", requestOf("explain"));
 
-    const task = await until(
-      () => taskOf(id),
-      (state) => state?.state === "failed",
-      20_000,
+    const task = await settled(id, "failed");
+    expect(task.failure?.reason).toBe(
+      "access-refused: Repository access refused: the fake grants no repository access",
     );
-    expect(task?.reason).toMatch(/^config: Repository access is not set up: BRIDGE_URL/);
     expect(eve?.sessions).toEqual([]);
-    const log = await until(
-      async () => logs.join("\n"),
-      (text) => /halted: /.test(text),
-      5_000,
-    );
-    expect(log).toMatch(/halted: .*pnpm factory setup/);
+    expect(logs.join("\n")).not.toMatch(/halted: /);
   }, 30_000);
 });

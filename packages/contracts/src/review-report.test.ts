@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  formatReviewResult,
-  parseReviewReport,
-  parseReviewResult,
-  REVIEW_REPORT_SCHEMA,
-  REVIEW_RESULT_SCHEMA,
-  type ReviewReport,
-} from "./review-report.ts";
+import { parseReviewReport, REVIEW_REPORT_SCHEMA, type ReviewReport } from "./review-report.ts";
 
 const HEAD = "a".repeat(40);
 const report: ReviewReport = {
@@ -14,7 +7,7 @@ const report: ReviewReport = {
   binding: {
     taskId: "812",
     attemptId: "review-812-e1",
-    requestId: `github:1:pr:2:head:${HEAD}:automatic`,
+    requestId: `github:1:pr:2@${HEAD}:automatic`,
     repository: { id: 1, fullName: "acme/web" },
     pullRequest: { number: 2, headSha: HEAD, baseSha: "b".repeat(40) },
   },
@@ -209,23 +202,6 @@ describe("review report accepted on a review task", () => {
         binding: { ...report.binding, pullRequest: { number: 2, headSha: "abc", baseSha: HEAD } },
       }),
     ).toThrow();
-  });
-});
-
-describe("review result naming the accepted report", () => {
-  const result = {
-    schema: REVIEW_RESULT_SCHEMA,
-    attemptId: "review-812-e1",
-    verdict: "FAIL",
-    report: { message: "820", attachment: "att_1", sha256: "c".repeat(64) },
-  } as const;
-
-  it("reads back what the reviewer completed the task with", () => {
-    expect(parseReviewResult(formatReviewResult(result))).toEqual(result);
-  });
-
-  it("refuses a completion result that names no accepted report", () => {
-    expect(() => parseReviewResult("looks good to me")).toThrow();
   });
 });
 

@@ -5,9 +5,9 @@ import {
   WorkspaceUnavailable,
 } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
-import type { AgentCredential } from "@access-guild/agent-worker/board-access";
+import type { BoardClient } from "@access-guild/agent-worker/board-client";
+import type { AgentAccess } from "@access-guild/agent-worker/board-runtime";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
-import type { ReviewRequest } from "@access-guild/contracts";
 import { type ChangedFile, changedFiles, type RepositorySnapshot } from "../repository-snapshot.ts";
 import { type PublicPageFetch, publicPageFetcher } from "../requirements/public-page.ts";
 import {
@@ -15,8 +15,7 @@ import {
   retrieveRequirements,
 } from "../requirements/requirement-sources.ts";
 import { attemptWorkspace, requirementStore } from "../snapshot/attempt-workspace.ts";
-import { bridgeRepositorySource } from "../snapshot/bridge-source.ts";
-import { RepositoryAccessUnconfigured } from "../snapshot/repository-access.ts";
+import { hubRepositorySource } from "../snapshot/repository-access.ts";
 import {
   RepositoryAccessRefused,
   type RepositorySource,
@@ -24,6 +23,7 @@ import {
   SnapshotUnavailable,
   type SweepResult,
 } from "../snapshot/repository-workspace.ts";
+import type { PullRequestTaskRequest } from "./pull-request-task.ts";
 
 export interface PullRequestFacts {
   snapshot: RepositorySnapshot;
@@ -31,7 +31,7 @@ export interface PullRequestFacts {
   requirements: RetrievedRequirements;
 }
 
-export type RepositorySourceFor = (input: AttemptInput<ReviewRequest>) => RepositorySource;
+export type RepositorySourceFor = (input: AttemptInput<PullRequestTaskRequest>) => RepositorySource;
 
 export interface WorkspaceDir {
   setting: string;
@@ -44,9 +44,9 @@ export interface PullRequestWorkspaceAt {
   fetchPage?: PublicPageFetch;
 }
 
-export interface PullRequestWorkspace<Facts> extends AgentWorkspace<ReviewRequest, Facts> {
+export interface PullRequestWorkspace<Facts> extends AgentWorkspace<PullRequestTaskRequest, Facts> {
   dir(env?: NodeJS.ProcessEnv): string;
-  at(options: PullRequestWorkspaceAt): OpenWorkspace<ReviewRequest, Facts>;
+  at(options: PullRequestWorkspaceAt): OpenWorkspace<PullRequestTaskRequest, Facts>;
   sweep(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string>;
 }
 
@@ -63,7 +63,7 @@ export function pullRequestWorkspace<Facts>(
     const workspace = attemptWorkspace(root);
     const reads = readLog(root);
     return {
-      async prepare(input: AttemptInput<ReviewRequest>) {
+      async prepare(input: AttemptInput<PullRequestTaskRequest>) {
         const source = sourceFor(input);
         const snapshot = await prepareSnapshot(workspace, input, source);
         const changed = await changedFiles(snapshot);
@@ -76,7 +76,8 @@ export function pullRequestWorkspace<Facts>(
   return {
     dir,
     at,
-    open: (env, credential) => at({ root: dir(env), sourceFor: bridgeSourceFor(env, credential) }),
+    open: (env: NodeJS.ProcessEnv, { board }: AgentAccess) =>
+      at({ root: dir(env), sourceFor: hubSourceFor(board) }),
     sweep: async (env, signal) => sweepSummary(await attemptWorkspace(dir(env)).sweep({ signal })),
   };
 }
@@ -86,37 +87,29 @@ function sweepSummary({ attemptFiles, pins, caches, failures }: SweepResult): st
   return failures.length === 0 ? done : `${done}; could not sweep ${failures.join("; ")}`;
 }
 
-export function bridgeSourceFor(
-  env: NodeJS.ProcessEnv,
-  credential: AgentCredential,
-): RepositorySourceFor {
-  return ({ request, taskId, signal }) =>
-    bridgeRepositorySource({
-      bridgeUrl: env.BRIDGE_URL?.trim() ?? "",
-      credential,
-      taskId,
-      repository: { id: request.repository.id, fullName: request.repository.fullName },
-      headSha: request.pullRequest.head.sha,
+export function hubSourceFor(board: Pick<BoardClient, "repositoryAccess">): RepositorySourceFor {
+  return ({ request, taskId, epoch, signal }) =>
+    hubRepositorySource({
+      board,
+      task: { taskId, epoch },
+      repository: {
+        id: request.subject.repository.id,
+        fullName: request.subject.repository.fullName,
+      },
+      headSha: request.subject.pullRequest.head.sha,
       signal,
     });
 }
 
 async function prepareSnapshot(
   workspace: RepositoryWorkspace,
-  input: AttemptInput<ReviewRequest>,
+  input: AttemptInput<PullRequestTaskRequest>,
   source: RepositorySource,
 ): Promise<RepositorySnapshot> {
   const { attemptId, request, signal } = input;
   try {
-    return await workspace.prepare({ attemptId, request, source, signal });
+    return await workspace.prepare({ attemptId, subject: request.subject, source, signal });
   } catch (error) {
-    if (error instanceof RepositoryAccessUnconfigured) {
-      throw new AnalysisError(
-        "config",
-        `Repository access is not set up: ${error.message}`,
-        "`pnpm factory setup`",
-      );
-    }
     if (error instanceof RepositoryAccessRefused) {
       throw new AnalysisError("access-refused", `Repository access refused: ${error.message}`);
     }
@@ -132,12 +125,12 @@ async function prepareSnapshot(
 
 async function retrieveAttemptRequirements(
   workspace: RepositoryWorkspace,
-  input: AttemptInput<ReviewRequest>,
+  input: AttemptInput<PullRequestTaskRequest>,
   source: RepositorySource,
   fetchPage: PublicPageFetch,
 ): Promise<RetrievedRequirements> {
   const requirements = await retrieveRequirements({
-    request: input.request,
+    subject: input.request.subject,
     ...(source.github ? { github: source.github } : {}),
     fetchPage,
     signal: input.signal,

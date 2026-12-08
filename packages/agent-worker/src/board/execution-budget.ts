@@ -1,18 +1,30 @@
-import { BoardError, type ClaimedTask } from "@vercel/board";
 import { AttemptError, AttemptStopped, fixThenResume, ModelCallFailed } from "./attempt.ts";
-import { keepClaim, stillOwner } from "./claims.ts";
-import { storedResultProblem } from "./recovery.ts";
-import { accept, block, complete, feedEnd, recordSettled } from "./settlement.ts";
-import { type AttemptRun, type Budget, releasedMs } from "./task-records.ts";
+import { type HeldTask, refusalOf } from "./board-client.ts";
+import { keepClaim } from "./claims.ts";
+import { storeAndComplete } from "./settlement.ts";
 import type { Binding, Subject } from "./task-type.ts";
 import {
+  type ClaimedTask,
   type Consideration,
   errorText,
   issues,
   pause,
-  REASON_MAX,
   type WorkerContext,
 } from "./worker-context.ts";
+
+const REASON_MAX = 1_000;
+const SETTLED_REFUSALS = [
+  "key-refused",
+  "role-refused",
+  "hub-misconfigured",
+  "claim-lost",
+  "budget-spent",
+] as const;
+
+interface OpenAttempt {
+  attemptId: string;
+  sessions: string[];
+}
 
 const stopOf = (signal: AbortSignal) =>
   signal.reason instanceof AttemptStopped
@@ -24,299 +36,158 @@ export async function execute<Request, S extends Subject, Output, Result>(
   claim: ClaimedTask,
   request: Request,
 ): Promise<Consideration> {
-  const {
-    board,
-    channel,
-    type,
-    records,
-    deadlineMs,
-    maxAttempts,
-    retryDelayMs,
-    releasedBackoffMs,
-    unreadable,
-    log,
-    modelReady,
-    halt,
-    leaseSeconds,
-  } = worker;
-  const runAttempt = worker.run;
+  const { board, type, log } = worker;
   const { kind, names } = type;
-  const taskId = claim.task.id;
-  const actor = claim.task.task?.claim?.actor ?? "";
+  const { taskId, epoch } = claim;
+  const held: HeldTask = { taskId, epoch };
   const subject = type.subject(taskId, request);
-  const snapshot = type.snapshot(subject);
-  log(`task ${taskId} claimed (epoch ${claim.epoch}, lease until ${claim.until})`);
-  let history: Awaited<ReturnType<typeof records.readAttemptHistory>>;
-  try {
-    history = await records.readAttemptHistory(board, channel, taskId, actor);
-  } catch (error) {
-    unreadable.set(taskId, Date.now() + releasedBackoffMs);
-    await claim.release().catch(() => {});
-    throw error;
-  }
-  if (history.attempts.length === 0 && history.previousBudget) {
-    log(
-      `task ${taskId} new execution budget: the previous one ended with ${history.previousBudget.endedBy}`,
-    );
-  }
-  const claimedAt = Date.now();
-  const budgetStartedAt = history.startedAt ?? claimedAt;
-  const deadlineAt =
-    budgetStartedAt + deadlineMs + releasedMs(history.released, budgetStartedAt, claimedAt);
-  const budget: Budget = {
-    budgetStartedAt: new Date(budgetStartedAt).toISOString(),
-    deadlineAt: new Date(deadlineAt).toISOString(),
-    maxAttempts,
-  };
-  const attempts = history.attempts;
-  const counted = () => attempts.filter((run) => run.outcome !== "model-unavailable").length;
-  const kept = keepClaim(worker, claim, deadlineAt);
+  log(
+    `task ${taskId} claimed (epoch ${epoch}, lease until ${new Date(claim.until).toISOString()}, deadline ${new Date(claim.deadlineAt).toISOString()})`,
+  );
+  const kept = keepClaim(worker, claim);
   const { signal } = kept.abort;
-  worker.hold({ abort: kept.abort, claim });
+  worker.hold(kept.abort);
+  let open: OpenAttempt | null = null;
 
-  const lost = (attemptId: string): Consideration => {
-    const reason = errorText(signal.reason);
-    log(`task ${taskId} ${attemptId} stopped (${reason}); nothing accepted`);
-    return { outcome: "claim-lost", attemptId, reason };
-  };
-  const asOwner = async <T>(write: () => Promise<T>): Promise<T | null> => {
-    try {
-      return await write();
-    } catch (error) {
-      if (!(error instanceof BoardError && error.code === "claim_lost")) throw error;
-      kept.abort.abort(new AttemptStopped("claim-lost", `claim lost: ${error.message}`));
-      return null;
-    }
-  };
   const release = async (reason: string): Promise<Consideration> => {
-    if (counted() > 0) {
-      try {
-        if (await stillOwner(claim, asOwner, leaseSeconds)) {
-          await board.reply(taskId, {
-            text: records.releasedRecord(reason, new Date().toISOString()),
-            noSync: true,
-          });
-        }
-      } catch (error) {
-        log(`task ${taskId} release not recorded: ${errorText(error)}`);
-      }
-    }
-    await claim.release().catch(() => {});
+    await board.release({ ...held, cause: "paused", reason: reason.slice(0, REASON_MAX) });
     log(`task ${taskId} released, for any ${names.worker} to take: ${reason}`);
     return { outcome: "released", reason };
   };
-  const exhaust = async (cause: string, reason: string): Promise<Consideration> => {
-    const at = attempts.at(-1)?.attemptId ?? `${kind}-${taskId}`;
-    if (!(await stillOwner(claim, asOwner, leaseSeconds))) return lost(at);
-    const evidence = records.incompleteEvidence(
-      subject,
-      reason,
-      cause,
-      budget,
-      attempts,
-      await feedEnd(worker),
-    );
-    await board.reply(taskId, { text: evidence, noSync: true });
-    if (!(await asOwner(() => claim.fail(reason.slice(0, REASON_MAX))))) return lost(at);
-    await recordSettled(worker, taskId, records.settledRecord("failed", at, claim));
-    log(`task ${taskId} failed: ${reason}`);
-    return { outcome: "failed", reason };
+  const endOpen = async (outcome: "transient" | "released" | "failed", cause: string) => {
+    if (!open) return;
+    const { attemptId, sessions } = open;
+    open = null;
+    await board.endAttempt({ ...held, attemptId, outcome, cause, sessions });
+    log(`task ${taskId} ${attemptId} ended ${outcome}: ${cause}`);
   };
-  const endAttempt = async (run: AttemptRun, next: string): Promise<boolean> => {
-    if (!(await stillOwner(claim, asOwner, leaseSeconds))) return false;
-    await board.reply(taskId, { text: records.attemptEnd(run, next), noSync: true });
-    log(`task ${taskId} ${run.attemptId} ended: ${run.cause}`);
-    return true;
+  const settleRefusal = (error: unknown): Consideration | null => {
+    const refusal = refusalOf(error);
+    if (!refusal) return null;
+    if (refusal.code === "claim-lost") return lost(refusal.reason);
+    if (refusal.code === "budget-spent") {
+      log(`task ${taskId} stopped: ${refusal.reason}; the hub failed the task`);
+      return { outcome: "failed", reason: refusal.reason };
+    }
+    worker.haltOnRefusal(refusal);
+    return { outcome: "halted", reason: refusal.message };
   };
-  const deadlinePassed = (run: AttemptRun, cause: string) => {
-    run.outcome = "deadline";
-    run.cause = cause;
-    return endAttempt(run, "No retry left.");
+  const lost = (reason: string): Consideration => {
+    const attemptId = open?.attemptId ?? null;
+    log(`task ${taskId} ${attemptId ?? "claim"} stopped (${reason}); nothing accepted`);
+    return { outcome: "claim-lost", attemptId, reason };
+  };
+  const stopped = async (): Promise<Consideration> => {
+    const stop = stopOf(signal);
+    if (stop.why === "claim-lost") return lost(stop.message);
+    if (stop.why === "refused" && stop.refusal) {
+      return settleRefusal(stop.refusal) ?? lost(stop.message);
+    }
+    if (stop.why === "deadline") {
+      const reason = `${kind} deadline passed; the hub fails the task at its deadline`;
+      log(`task ${taskId} stopped: ${reason}`);
+      return { outcome: "failed", reason };
+    }
+    await endOpen("released", stop.message);
+    return release(stop.message);
   };
 
   try {
-    for (const stored of [...history.results].reverse()) {
-      const checked = await storedResultProblem(worker, stored, attempts, subject);
-      if ("problem" in checked) {
-        await board.reply(taskId, {
-          text: records.rejectedResultRecord(stored, checked.problem),
-          noSync: true,
-        });
-        log(
-          `task ${taskId} stored ${names.result} ${stored.message} not accepted: ${checked.problem}`,
-        );
-        continue;
-      }
-      if (!(await stillOwner(claim, asOwner, leaseSeconds))) return lost(stored.attemptId);
-      await board.reply(taskId, { text: records.reconciledRecord(stored, claim), noSync: true });
-      const { message, attachment, sha256 } = stored;
-      const done = await complete(
-        worker,
-        claim,
-        checked.result,
-        { message, attachment, sha256 },
-        asOwner,
-      );
-      if (!done) return lost(stored.attemptId);
-      log(
-        `task ${taskId} reconciled: accepted ${names.result} ${stored.message} of ${stored.attemptId}`,
-      );
-      return { outcome: "completed", attemptId: stored.attemptId, reconciled: true };
-    }
-
-    const check = await modelReady(signal);
+    const check = await worker.modelReady(signal);
+    if (signal.aborted) return await stopped();
     if (check && "refused" in check) {
       const { refused } = check;
       const released = await release(`${refused.kind}: ${refused.message}`);
-      halt(refused.kind, refused.message, fixThenResume(refused.fix));
+      worker.halt(refused.kind, refused.message, fixThenResume(refused.fix));
       return released;
     }
-    if (check) return release(`the model API cannot serve the model: ${check.unavailable}`);
+    if (check) return await release(`the model API cannot serve the model: ${check.unavailable}`);
 
     for (;;) {
-      const previous = attempts.at(-1);
-      if (signal.aborted && stopOf(signal).why !== "deadline") {
-        return lost(previous?.attemptId ?? `${kind}-${taskId}`);
-      }
-      if (signal.aborted || Date.now() >= deadlineAt) {
-        return exhaust(
-          "deadline",
-          `${kind} deadline of ${deadlineMs / 60_000} minutes passed after ${counted()} attempt(s); ${kind} INCOMPLETE`,
-        );
-      }
-      if (counted() >= maxAttempts) {
-        return exhaust(
-          "retries",
-          `${counted()} attempts did not finish (${maxAttempts - 1} transient retries allowed); last: ${previous?.cause ?? previous?.outcome}; ${kind} INCOMPLETE`,
-        );
-      }
-      const run: AttemptRun = {
-        attemptId: `${kind}-${taskId}-e${claim.epoch}-a${attempts.length + 1}`,
-        attempt: counted() + 1,
-        startedAt: new Date().toISOString(),
-        outcome: "interrupted",
-        cause: null,
-        sessions: [],
-        snapshot,
-      };
-      const binding = { ...subject, attemptId: run.attemptId } as Binding<S>;
-      attempts.push(run);
-      await board.reply(taskId, {
-        text: records.attemptRecord(binding, run, budget, claim, history.previousBudget),
-        noSync: true,
-      });
+      if (signal.aborted) return await stopped();
+      const started = await board.startAttempt(held);
+      const attempt: OpenAttempt = { attemptId: started.attemptId, sessions: [] };
+      open = attempt;
+      const { attemptId, sessions } = attempt;
       log(
-        `task ${taskId} ${run.attemptId} started (attempt ${run.attempt} of up to ${maxAttempts})`,
+        `task ${taskId} ${attemptId} started (attempt ${started.budget.counted} of up to ${started.budget.maxAttempts})`,
       );
-
       let output: Output | null = null;
-      let sessionWrites = Promise.resolve();
-      const recordSession = (sessionId: string) => {
-        if (run.sessions.includes(sessionId)) return;
-        run.sessions.push(sessionId);
-        sessionWrites = sessionWrites
-          .then(() =>
-            board.reply(taskId, {
-              text: records.sessionRecord(run.attemptId, sessionId),
-              noSync: true,
-            }),
-          )
-          .then(
-            () => {},
-            (error: unknown) =>
-              log(`task ${taskId} session ${sessionId} not recorded: ${errorText(error)}`),
-          );
-      };
+      let cause = "";
       try {
-        output = await runAttempt({
+        output = await worker.run({
           request,
           taskId,
-          attemptId: run.attemptId,
+          epoch,
+          attemptId,
           signal,
-          recordSession,
+          recordSession: (sessionId) => {
+            if (!sessions.includes(sessionId)) sessions.push(sessionId);
+          },
         });
       } catch (error) {
         if (!signal.aborted) {
-          if (error instanceof AttemptError && error.kind === "needs-input") {
-            run.outcome = "needs-input";
-            run.cause = error.message.slice(0, 500);
-            return block(worker, claim, binding, run, attempts, asOwner, lost);
-          }
-          const check = error instanceof ModelCallFailed ? await modelReady(signal) : null;
-          const failure =
-            error instanceof AttemptError
+          if (refusalOf(error, ...SETTLED_REFUSALS)) throw error;
+          const repository = refusalOf(error, "repository-refused");
+          const check = error instanceof ModelCallFailed ? await worker.modelReady(signal) : null;
+          const failure = repository
+            ? new AttemptError("access-refused", repository.message)
+            : error instanceof AttemptError
               ? error
               : check && "refused" in check
                 ? check.refused
                 : null;
           if (failure) {
-            run.outcome = failure.kind;
-            run.cause = failure.message.slice(0, 300);
-            const settled = await exhaust(failure.kind, `${failure.kind}: ${run.cause}`);
-            if (settled.outcome === "failed" && failure.kind !== "access-refused") {
-              halt(failure.kind, run.cause, fixThenResume(failure.fix));
+            const reason = `${failure.kind}: ${failure.message}`.slice(0, REASON_MAX);
+            await endOpen("failed", reason);
+            await board.fail({ ...held, reason });
+            log(`task ${taskId} failed: ${reason}`);
+            if (failure.kind !== "access-refused") {
+              worker.halt(failure.kind, failure.message.slice(0, 300), fixThenResume(failure.fix));
             }
-            return settled;
+            return { outcome: "failed", reason };
           }
           if (check && "unavailable" in check) {
-            run.outcome = "model-unavailable";
-            run.cause = `the model API cannot serve the model: ${check.unavailable}`;
-          } else {
-            run.outcome = "transient";
-            run.cause = `${kind} analysis could not finish: ${errorText(error)}`;
+            const reason = `the model API cannot serve the model: ${check.unavailable}`;
+            await endOpen("released", reason);
+            return await release(reason);
           }
+          cause = `${kind} analysis could not finish: ${errorText(error)}`;
         }
       }
-      await sessionWrites;
-      if (signal.aborted) {
-        if (stopOf(signal).why !== "deadline") return lost(run.attemptId);
-        if (!(await deadlinePassed(run, `${kind} deadline passed during the attempt`))) {
-          return lost(run.attemptId);
-        }
-        continue;
-      }
+      if (signal.aborted) return await stopped();
 
-      if (run.outcome === "model-unavailable") {
-        const next = `Released: any ${names.worker} may take the task. This attempt does not count against the retries.`;
-        if (!(await endAttempt(run, next))) return lost(run.attemptId);
-        return release(run.cause ?? "the model API cannot serve the model");
-      }
-
-      let result: Result | null = null;
-      if (output) {
+      if (output !== null) {
+        const binding = { ...subject, attemptId } as Binding<S>;
+        let result: Result | null = null;
         try {
           result = type.bind(output, binding);
         } catch (error) {
-          run.outcome = "transient";
-          run.cause = `${kind} analysis produced an invalid ${names.result}: ${issues(error, names.result)}`;
+          cause = `${kind} analysis produced an invalid ${names.result}: ${issues(error, names.result)}`;
+        }
+        if (result !== null) {
+          const settled = await storeAndComplete(worker, held, attemptId, result);
+          if ("stored" in settled) {
+            open = null;
+            return { outcome: "completed", attemptId, stored: settled.stored };
+          }
+          cause = settled.refused;
         }
       }
-      if (result === null) {
-        const retrying = counted() < maxAttempts && Date.now() < deadlineAt;
-        const next = retrying ? "Retrying in a fresh attempt." : "No retry left.";
-        if (!(await endAttempt(run, next))) return lost(run.attemptId);
-        if (retrying && retryDelayMs > 0) {
-          await pause(retryDelayMs, signal);
-        }
-        continue;
-      }
-
-      const accepted = await accept(worker, claim, result, run.attemptId, signal, asOwner);
-      if (!accepted) {
-        if (stopOf(signal).why !== "deadline") return lost(run.attemptId);
-        if (
-          !(await deadlinePassed(
-            run,
-            `${kind} deadline passed while accepting the ${names.result}`,
-          ))
-        ) {
-          return lost(run.attemptId);
-        }
-        continue;
-      }
-      run.outcome = "completed";
-      return { outcome: "completed", attemptId: run.attemptId };
+      await endOpen("transient", cause.slice(0, REASON_MAX));
+      if (worker.retryDelayMs > 0) await pause(worker.retryDelayMs, signal);
     }
+  } catch (error) {
+    const settled = settleRefusal(error);
+    if (settled) return settled;
+    const reason = `the attempt stopped unexpectedly: ${errorText(error)}`;
+    log(`task ${taskId} ${reason}`);
+    await board
+      .release({ ...held, cause: "transient", reason })
+      .catch((failure: unknown) =>
+        log(`task ${taskId} not released (${errorText(failure)}); its lease runs out`),
+      );
+    return { outcome: "released", reason };
   } finally {
     kept.stop();
     worker.hold(null);

@@ -20,6 +20,6 @@ export function agentSecretFiles(agent: string) {
   return {
     modelKey: `/run/secrets/${agent}_model_key`,
     operatorKey: `/run/secrets/${agent}_eve_key`,
-    agentKey: `/run/secrets/${agent}_agent_key`,
+    machineKey: `/run/secrets/${agent}_machine_key`,
   };
 }

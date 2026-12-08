@@ -11,8 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { AgentRole } from "@access-guild/contracts/agent-pairing";
-import { AGENTS, type Agent } from "./agents.ts";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
+import { AGENTS, type Agent, agentOf } from "./agents.ts";
 
 export interface ComposeSettings {
   [setting: string]: string | undefined;
@@ -20,16 +20,13 @@ export interface ComposeSettings {
   MODEL_API_URL?: string;
   FACTORY_UID: string;
   FACTORY_GID: string;
-  BOARD_CHANNEL?: string;
-  BOARD_TRUSTED_PRODUCER?: string;
   REVIEW_DEADLINE_MINUTES?: string;
   EXPLAIN_DEADLINE_MINUTES?: string;
-  BRIDGE_URL?: string;
+  HUB_URL?: string;
 }
 
-const BOARD_SETTINGS = ["BOARD_CHANNEL", "BOARD_TRUSTED_PRODUCER"] as const;
 const OPERATOR_SETTINGS = [
-  "BRIDGE_URL",
+  "HUB_URL",
   "MODEL_API_URL",
   "REVIEW_DEADLINE_MINUTES",
   "EXPLAIN_DEADLINE_MINUTES",
@@ -40,10 +37,6 @@ const POSITIVE_WHOLE_NUMBER = /^[1-9]\d*$/;
 
 export function agentModel(settings: ComposeSettings, agent: Agent): string {
   return settings[agent.modelSetting] ?? agent.defaultModel;
-}
-
-export function agentPort(settings: ComposeSettings, agent: Agent): string {
-  return settings[agent.portSetting] ?? agent.defaultPort;
 }
 
 function checkAgentIds(uid: string, gid: string): void {
@@ -81,7 +74,7 @@ function operatorIds(host: HostUser): { uid: string; gid: string } {
 }
 
 export function secretFiles(): string[] {
-  return [MODEL_KEY_FILE, AGENT_KEY_FILE, ...AGENTS.map((agent) => agent.eveKeyFile)];
+  return [MODEL_KEY_FILE, ...AGENTS.flatMap((agent) => [agent.eveKeyFile, agent.machineKeyFile])];
 }
 
 export function checkSecretAccess(settings: ComposeSettings, host: HostUser): void {
@@ -103,7 +96,6 @@ export interface BootstrapOptions {
   stateDir: string;
   envFile: string;
   models?: Partial<Record<AgentRole, string>>;
-  ports?: Partial<Record<AgentRole, string>>;
   host?: HostUser;
 }
 
@@ -116,15 +108,7 @@ export interface BootstrapResult {
 
 export const MODEL_KEY_FILE = "model-key";
 
-export const AGENT_KEY_FILE = "agent-key";
-
-const LEGACY_MACHINE_KEY_FILES = {
-  [MODEL_KEY_FILE]: "reviewer/model-key",
-  [AGENT_KEY_FILE]: "reviewer/agent-key",
-};
-
-const REPOSITORY_ACCESS_PATH = "/api/github/repository-access";
-const BRIDGE_PRODUCER_PROFILE = "bridge";
+const LEGACY_MODEL_KEY_FILE = "reviewer/model-key";
 
 const SECRET_MODE = 0o400;
 const PRIVATE_DIR_MODE = 0o700;
@@ -144,7 +128,7 @@ function writeSecret(path: string, contents: string): void {
   chmodSync(path, SECRET_MODE);
 }
 
-function replaceSecret(path: string, contents: string): void {
+export function replaceSecret(path: string, contents: string): void {
   const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   writeSecret(temporary, contents);
   try {
@@ -222,7 +206,7 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   const { stateDir, envFile } = options;
   const ids = operatorIds(options.host ?? currentHost());
   ensurePrivateDir(stateDir);
-  moveLegacyMachineKeys(stateDir);
+  moveLegacyModelKey(stateDir);
 
   let created = false;
   for (const agent of AGENTS) {
@@ -234,7 +218,7 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
       created = true;
     }
   }
-  for (const file of [MODEL_KEY_FILE, AGENT_KEY_FILE]) {
+  for (const file of [MODEL_KEY_FILE, ...AGENTS.map((agent) => agent.machineKeyFile)]) {
     const path = join(stateDir, file);
     if (!existsSync(path)) writeSecret(path, "");
   }
@@ -248,10 +232,8 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   for (const agent of AGENTS) {
     settings[agent.modelSetting] =
       options.models?.[agent.role] ?? previous[agent.modelSetting] ?? agent.defaultModel;
-    settings[agent.portSetting] =
-      options.ports?.[agent.role] ?? previous[agent.portSetting] ?? agent.defaultPort;
   }
-  for (const key of [...BOARD_SETTINGS, ...OPERATOR_SETTINGS] as const) {
+  for (const key of OPERATOR_SETTINGS) {
     const value = previous[key];
     if (value) settings[key] = value;
   }
@@ -259,52 +241,20 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   return { created, stateDir, envFile, settings };
 }
 
-function moveLegacyMachineKeys(stateDir: string): void {
-  for (const [file, legacy] of Object.entries(LEGACY_MACHINE_KEY_FILES)) {
-    const path = join(stateDir, file);
-    const legacyPath = join(stateDir, legacy);
-    if (existsSync(legacyPath) && !hasContent(path)) {
-      if (existsSync(path)) unlinkSync(path);
-      renameSync(legacyPath, path);
-    }
+function moveLegacyModelKey(stateDir: string): void {
+  const path = join(stateDir, MODEL_KEY_FILE);
+  const legacyPath = join(stateDir, LEGACY_MODEL_KEY_FILE);
+  if (existsSync(legacyPath) && !hasContent(path)) {
+    if (existsSync(path)) unlinkSync(path);
+    renameSync(legacyPath, path);
   }
 }
 
-const BRIDGE_PRINCIPAL = /^([a-z]+:[^\s+]+)(\+bridge)?$/;
-
-export interface BoardSetup {
-  envFile: string;
-  channel: string;
-  producer: string;
-}
-
-export function configureBoard(setup: BoardSetup): { trustedProducer: string } {
-  const previous = readComposeSettings(setup.envFile);
-  if (!previous.FACTORY_STATE_DIR) {
-    throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
-  }
-  const principal = BRIDGE_PRINCIPAL.exec(setup.producer)?.[1];
-  if (!principal) {
-    throw new Error(
-      `The producer must be the bridge's principal, such as vercel:project:<id>:production (or its actor <principal>+${BRIDGE_PRODUCER_PROFILE}), not a handle or another profile (got "${setup.producer}").`,
-    );
-  }
-  if (!/^[A-Za-z0-9_./-]+$/.test(setup.channel)) {
-    throw new Error(`Invalid Board channel "${setup.channel}".`);
-  }
-  const trustedProducer = `${principal}+${BRIDGE_PRODUCER_PROFILE}`;
-  const settings = { ...previous } as ComposeSettings & Record<string, string>;
-  settings.BOARD_CHANNEL = setup.channel;
-  settings.BOARD_TRUSTED_PRODUCER = trustedProducer;
-  writeComposeSettings(setup.envFile, settings);
-  return { trustedProducer };
-}
-
-export function checkAgentsStartable(settings: ComposeSettings): void {
+export function startableAgents(settings: ComposeSettings): Agent[] {
   const modelProblems: string[] = [];
   if (!settings.MODEL_API_URL) modelProblems.push("MODEL_API_URL is not set");
   const modelKeyPath = join(settings.FACTORY_STATE_DIR, MODEL_KEY_FILE);
-  if (!existsSync(modelKeyPath) || readFileSync(modelKeyPath, "utf8").trim() === "") {
+  if (!hasContent(modelKeyPath)) {
     modelProblems.push(`the model API key (${modelKeyPath}) is missing or empty`);
   }
   if (modelProblems.length > 0) {
@@ -312,104 +262,67 @@ export function checkAgentsStartable(settings: ComposeSettings): void {
       `Cannot start the agents: ${modelProblems.join(" and ")}. Run \`pnpm factory model-api --url <model API URL> --key-file <client key file>\` (docs/setup.md), then \`pnpm factory up\`.`,
     );
   }
-  const problems: string[] = [];
-  if (!settings.BRIDGE_URL) problems.push("BRIDGE_URL is not set");
-  if (!isPaired(settings)) {
-    problems.push(
-      `this machine is not paired with the bridge (${join(settings.FACTORY_STATE_DIR, AGENT_KEY_FILE)} is missing or empty)`,
-    );
-  }
-  if (problems.length > 0) {
+  if (!settings.HUB_URL) {
     throw new Error(
-      `Cannot start the agents: ${problems.join(" and ")}. Run \`pnpm factory setup\` to pair it with a pairing code (docs/setup.md), then \`pnpm factory up\`.`,
+      "Cannot start the agents: HUB_URL is not set. Run `pnpm factory setup --hub-url <hub URL>` (docs/setup.md), then `pnpm factory up`.",
     );
   }
+  const agents = AGENTS.filter((agent) => hasMachineKey(settings.FACTORY_STATE_DIR, agent.role));
+  if (agents.length === 0) {
+    throw new Error(
+      `Cannot start the agents: no agent has a machine key in ${settings.FACTORY_STATE_DIR}. Run \`pnpm factory machine-key <role>\` for each role this machine runs (${AGENTS.map((agent) => agent.role).join(", ")}), then \`pnpm factory up\`.`,
+    );
+  }
+  return agents;
 }
 
-export function isPaired(settings: Pick<ComposeSettings, "FACTORY_STATE_DIR">): boolean {
-  return hasContent(join(settings.FACTORY_STATE_DIR, AGENT_KEY_FILE));
+export function hasMachineKey(stateDir: string, role: AgentRole): boolean {
+  return hasContent(join(stateDir, agentOf(role).machineKeyFile));
 }
 
 function hasContent(path: string): boolean {
   return existsSync(path) && readFileSync(path, "utf8").trim() !== "";
 }
 
-export const STAGED_AGENT_KEY_FILE = `${AGENT_KEY_FILE}.next`;
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "host.docker.internal"]);
 
-function pemFile(pem: string): string {
-  return pem.endsWith("\n") ? pem : `${pem}\n`;
-}
-
-export function storeAgentKey(stateDir: string, pem: string): string {
-  ensurePrivateDir(stateDir);
-  const path = join(stateDir, AGENT_KEY_FILE);
-  replaceSecret(path, pemFile(pem));
-  return path;
-}
-
-export function stageAgentKey(stateDir: string, pem: string): string {
-  ensurePrivateDir(stateDir);
-  const path = join(stateDir, STAGED_AGENT_KEY_FILE);
-  replaceSecret(path, pemFile(pem));
-  return path;
-}
-
-export function commitStagedAgentKey(stateDir: string): string {
-  const path = join(stateDir, AGENT_KEY_FILE);
-  renameSync(join(stateDir, STAGED_AGENT_KEY_FILE), path);
-  return path;
-}
-
-export function discardStagedAgentKey(stateDir: string): void {
-  rmSync(join(stateDir, STAGED_AGENT_KEY_FILE), { force: true });
-}
-
-export interface BridgeAccessSetup {
-  envFile: string;
-  url: string;
-}
-
-export function bridgeOrigin(envFile: string, url: string | undefined): string {
-  const configured = url ?? readComposeSettings(envFile).BRIDGE_URL;
-  if (!configured) {
-    throw new Error(
-      "No bridge URL: pass --url https://<bridge production domain>, or run `pnpm factory setup`.",
-    );
-  }
-  return bridgeUrl(configured).origin;
-}
-
-function bridgeUrl(value: string): URL {
+export function hubUrl(value: string): URL {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    throw new Error(`Invalid bridge URL "${value}".`);
+    throw new Error(`Invalid hub URL "${value}".`);
   }
-  if (url.protocol !== "https:" || url.search || url.hash || url.username) {
+  const local = url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname.toLowerCase());
+  if (url.protocol !== "https:" && !local) {
     throw new Error(
-      "The bridge URL must be a plain https:// URL of the bridge's production domain.",
+      `The hub URL must be https://, or plain http:// only for a hub on this machine (got ${url.protocol}//${url.host}).`,
+    );
+  }
+  if ((url.pathname !== "/" && url.pathname !== "") || url.search || url.hash || url.username) {
+    throw new Error(
+      "The hub URL must be the plain deployment URL, such as https://<deployment>.convex.cloud.",
     );
   }
   return url;
 }
 
-export function configureBridgeAccess(setup: BridgeAccessSetup): { url: string } {
+export function hubUrlFromThisMachine(value: string): string {
+  const url = hubUrl(value);
+  if (url.hostname.toLowerCase() === SAME_MACHINE_HOST) url.hostname = "127.0.0.1";
+  return url.origin;
+}
+
+export function configureHub(setup: { envFile: string; url: string }): { url: string } {
   const previous = readComposeSettings(setup.envFile);
   if (!previous.FACTORY_STATE_DIR) {
     throw new Error("No factory settings found; run `pnpm factory bootstrap` first.");
   }
-  const url = bridgeUrl(setup.url);
-  if (url.pathname === "/" || url.pathname === "") url.pathname = REPOSITORY_ACCESS_PATH;
-  if (url.pathname !== REPOSITORY_ACCESS_PATH) {
-    throw new Error(
-      `The bridge URL must be the production domain or its ${REPOSITORY_ACCESS_PATH} route.`,
-    );
-  }
+  const url = hubUrl(setup.url).origin;
   const settings = { ...previous } as ComposeSettings;
-  settings.BRIDGE_URL = url.toString();
+  settings.HUB_URL = url;
   writeComposeSettings(setup.envFile, settings);
-  return { url: url.toString() };
+  return { url };
 }
 
 export const SAME_MACHINE_HOST = "host.docker.internal";

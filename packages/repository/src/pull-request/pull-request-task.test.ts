@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentLifecycle } from "@access-guild/agent-runtime/agent-lifecycle";
@@ -8,69 +8,62 @@ import {
 } from "@access-guild/agent-runtime/testing/scripted-eve";
 import {
   type AgentContract,
+  type AgentTask,
   agentRuntime,
   agentTaskType,
   defineAgentWorker,
   startAgentWorkerLifecycle,
 } from "@access-guild/agent-worker";
-import { boardSettings } from "@access-guild/agent-worker/board-access";
-import { type AgentBoard, startAgentBoard } from "@access-guild/agent-worker/testing/agent-board";
-import { admitPullRequestTask } from "@access-guild/agent-worker/testing/review-request";
+import { boardSettings, readMachineKey } from "@access-guild/agent-worker/board-access";
+import { type BoardFake, startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
 import { until } from "@access-guild/agent-worker/testing/worker-harness";
 import { agentStatus } from "@access-guild/contracts/agent-control";
-import { REVIEW_TASK_KIND } from "@access-guild/contracts/pull-request-task";
-import { reportBinding } from "@access-guild/contracts/report-binding";
+import {
+  parseWalkthroughReport,
+  WALKTHROUGH_REPORT_SCHEMA,
+  type WalkthroughReport,
+} from "@access-guild/contracts/walkthrough-report";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { snapshotTools } from "../tools/snapshot-tools.ts";
+import type { PullRequestTaskRequest } from "./pull-request-task.ts";
 import { type PullRequestSubject, pullRequestTask } from "./pull-request-task.ts";
 import { pullRequestWorkspace } from "./pull-request-workspace.ts";
 
-const note = z
-  .object({
-    binding: reportBinding,
-    note: z.string().min(1),
-    sessions: z.array(z.string()).max(5),
-  })
-  .strict();
+type Note = { note: string; sessions: string[] };
 
-type Note = z.infer<typeof note>;
-
-const contract: AgentContract<PullRequestSubject, Omit<Note, "binding">, Note> = {
-  bind: (fields, binding) => note.parse({ binding, ...fields }),
-  parse: (value) => note.parse(value),
-  summary: (result) => `Note: ${result.note}`,
-  completion: (result, stored) =>
-    JSON.stringify({ attemptId: result.binding.attemptId, note: stored }),
+const contract: AgentContract<PullRequestSubject, Note, WalkthroughReport> = {
+  bind: (fields, binding) =>
+    parseWalkthroughReport({
+      schema: WALKTHROUGH_REPORT_SCHEMA,
+      binding,
+      walkthrough: { changed: fields.note, works: fields.note },
+      externalEvidence: [],
+      sessions: fields.sessions,
+    }),
+  completion: () => ({ kind: "explain" }),
 };
 
 const task = {
   ...pullRequestTask,
-  kind: REVIEW_TASK_KIND,
-  names: {
-    worker: "noter",
-    result: "note",
-    subject: "change",
-    worked: "noted",
-    snapshot: "PR snapshot",
-  },
+  names: { worker: "noter", result: "note", worked: "noted" },
   deadline: { setting: "NOTE_DEADLINE_MINUTES", minutes: 7 },
-};
+} satisfies AgentTask<PullRequestTaskRequest, PullRequestSubject>;
 
 const output = z.object({ note: z.string() }).strict();
 
 const noter = defineAgentWorker({
-  role: "reviewer",
+  role: "explainer",
   task,
   brief: (facts, input) =>
-    `Note pull request #${input.request.pullRequest.number}. Prepared facts: ${String(facts)}.`,
+    `Note pull request #${input.request.subject.pullRequest.number}. Prepared facts: ${String(facts)}.`,
   output,
   result: (answer, { sessions }) => ({ note: answer.note, sessions }),
   contract,
 });
 
 const reader = defineAgentWorker({
-  role: "reviewer",
+  role: "explainer",
   task,
   workspace: pullRequestWorkspace({ setting: "NOTE_WORKSPACE_DIR", dir: "/var/lib/noter/repos" }),
   brief: (facts) => `Note ${facts.changed.length} changed files.`,
@@ -95,8 +88,13 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function start(worker: typeof noter | typeof reader, env: NodeJS.ProcessEnv) {
+function start(worker: typeof noter | typeof reader, env: NodeJS.ProcessEnv, fake?: BoardFake) {
   lifecycle = startAgentWorkerLifecycle(worker, env, {
+    ...(fake
+      ? {
+          connect: (settings, role) => fake.client(readMachineKey(settings.machineKeyFile, role)),
+        }
+      : {}),
     controlDir: dir,
     stateFile: join(dir, "state.json"),
     pollMs: 20,
@@ -111,34 +109,30 @@ describe("an agent worker definition", () => {
   it("makes the Board task type from its task words and contract, its outcome the task's participle", () => {
     const type = agentTaskType(noter);
 
-    expect(type.kind).toBe("review");
+    expect(type.kind).toBe("explain");
     expect(type.names).toBe(task.names);
     expect(type.parseRequest).toBe(pullRequestTask.parseRequest);
     const binding = {
       taskId: "812",
-      attemptId: "review-812-e1-a1",
-      requestId: "github:1:pr:12:automatic",
+      attemptId: "explain-812-e1-a1",
+      requestId: "github:1:pr:12:automatic:explain",
       repository: { id: 1, fullName: "acme/web" },
       pullRequest: { number: 12, headSha: "a".repeat(40), baseSha: "b".repeat(40) },
     };
     const result = type.bind({ note: "Looks small.", sessions: ["ses_1"] }, binding);
-    expect(type.bindingOf(result)).toEqual(binding);
+    expect(result.binding).toEqual(binding);
     expect(type.outcome(result)).toBe("noted");
     expect(() => type.bind({ note: "", sessions: [] }, binding)).toThrow();
   });
 
   it("takes its execution budget from its deadline setting, with its default minutes", () => {
-    const env = {
-      BOARD_CHANNEL: "review",
-      BOARD_TRUSTED_PRODUCER: "vercel:project:prj_1:production+bridge",
-      BRIDGE_URL: "https://bridge.example",
-    };
+    const env = { HUB_URL: "https://hub.example.convex.cloud" };
 
     expect(boardSettings(env, agentRuntime(noter, env))?.deadlineMs).toBe(7 * 60_000);
     expect(
       boardSettings({ ...env, NOTE_DEADLINE_MINUTES: "25" }, agentRuntime(noter, env))?.deadlineMs,
     ).toBe(25 * 60_000);
-    expect(agentRuntime(noter, env).role).toBe("reviewer");
+    expect(agentRuntime(noter, env).role).toBe("explainer");
   });
 });
 
@@ -149,7 +143,7 @@ describe("an agent worker's lifecycle", () => {
 
     await start(reader, {
       NOTE_WORKSPACE_DIR: workspace,
-      BOARD_CHANNEL: "review",
+      HUB_URL: "https://hub.example.convex.cloud",
     }).settled();
 
     expect(recorded().state).toBe("blocked");
@@ -181,25 +175,28 @@ describe("an agent worker's lifecycle", () => {
     expect(recorded().problems).toEqual([]);
   });
 
-  it("is blocked with the cause when its Board settings are incomplete", async () => {
-    await start(noter, { BOARD_CHANNEL: "review" }).settled();
+  it("is blocked with the cause when it has a hub but no machine key", async () => {
+    await start(noter, {
+      HUB_URL: "https://hub.example.convex.cloud",
+      MACHINE_KEY_FILE: join(dir, "absent"),
+    }).settled();
 
     expect(recorded().state).toBe("blocked");
     expect(recorded().problems.join(" ")).toMatch(
-      /Board channel is set but BOARD_TRUSTED_PRODUCER .* and BRIDGE_URL .* missing/,
+      /explainer machine key file .*absent is unreadable .*pnpm factory machine-key explainer/,
     );
   });
 });
 
-describe("an agent worker on Board", () => {
-  let board: AgentBoard;
+describe("an agent worker on the hub", () => {
+  let fake: BoardFake;
   let eve: ScriptedEve;
   let eveRoot: string;
 
   beforeEach(async () => {
-    board = await startAgentBoard({ role: "reviewer" });
+    fake = startBoardFake();
     eveRoot = mkdtempSync(join(tmpdir(), "noter-eve-"));
-    eve = await startScriptedEve(snapshotTools(eveRoot), "reviewer", () => ({
+    eve = await startScriptedEve(snapshotTools(eveRoot), "explainer", () => ({
       result: { note: "Small." },
     }));
   });
@@ -208,46 +205,50 @@ describe("an agent worker on Board", () => {
     await lifecycle?.stop();
     lifecycle = undefined;
     await eve.close();
-    await board.close();
+    fake.close();
   });
 
-  const boardEnv = (): NodeJS.ProcessEnv => ({
-    PORT: new URL(eve.url).port,
-    EVE_KEY_FILE: eve.keyFile,
-    BOARD_CHANNEL: "review",
-    BOARD_TRUSTED_PRODUCER: board.trustedProducer,
-    BRIDGE_URL: new URL(board.settings.gatewayUrl).origin,
-    AGENT_KEY_FILE: board.settings.agentKeyFile,
-  });
+  const hubEnv = (machineKey: string): NodeJS.ProcessEnv => {
+    const machineKeyFile = join(dir, "machine-key");
+    writeFileSync(machineKeyFile, `${machineKey}\n`);
+    return {
+      PORT: new URL(eve.url).port,
+      EVE_KEY_FILE: eve.keyFile,
+      HUB_URL: "https://hub.example.convex.cloud",
+      MACHINE_KEY_FILE: machineKeyFile,
+    };
+  };
 
   it("completes a task without a workspace: no snapshot is prepared, one session answers", async () => {
-    start(noter, boardEnv());
-    const { id, request } = await admitPullRequestTask(board.bridge, REVIEW_TASK_KIND);
+    start(noter, hubEnv(fake.machineKey("laptop", "explainer")), fake);
+    const id = fake.admit("explain");
 
-    const settled = await until(
-      async () => (await board.bridge.thread(id)).message.task,
-      (state) => state?.state === "completed" || state?.state === "failed",
+    await until(
+      () => fake.task(id).state,
+      (state) => state === "completed" || state === "failed",
       20_000,
     );
 
-    expect(settled?.state).toBe("completed");
-    expect(JSON.parse(settled?.result ?? "")).toMatchObject({ attemptId: `review-${id}-e1-a1` });
+    expect(fake.task(id)).toMatchObject({
+      state: "completed",
+      result: { attempt: `explain-${id}-e1-a1` },
+    });
     expect(eve.sessions).toEqual(["ses_1"]);
     expect(eve.messages.map((message) => message.message)).toEqual([
-      `Note pull request #${request.pullRequest.number}. Prepared facts: undefined.`,
+      `Note pull request #${fake.task(id).request.subject.pullRequest.number}. Prepared facts: undefined.`,
     ]);
     expect(existsSync(join(eveRoot, "attempts"))).toBe(false);
   }, 30_000);
 
   it("is blocked with the reason, never running, when its Board runtime halts", async () => {
-    await board.pair("laptop");
-    await board.revoke("laptop");
+    const machineKey = fake.machineKey("laptop", "explainer");
+    fake.revoke(machineKey);
 
-    start(noter, boardEnv());
+    start(noter, hubEnv(machineKey), fake);
 
     await expect.poll(() => recorded().state).toBe("blocked");
-    expect(recorded().problems[0]).toMatch(/key_revoked/);
-    expect(recorded().problems[0]).toContain("Pair this machine again with `pnpm factory setup`.");
+    expect(recorded().problems[0]).toMatch(/key-refused: machine key revoked/);
+    expect(recorded().problems[0]).toContain("pnpm factory machine-key explainer");
     expect(states).not.toContain("running");
   });
 });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { RequirementReference } from "@access-guild/contracts";
 import type { RequirementSource } from "@access-guild/contracts/review-report";
+import type { RequirementReference } from "@access-guild/contracts/subjects/github-pull-request";
 import type { GitHubReader } from "../snapshot/repository-workspace.ts";
 import { type PublicPageFetch, SourceUnavailable } from "./public-page.ts";
 
@@ -150,7 +150,7 @@ async function patiently<T>(
 }
 
 export interface RetrieveInput {
-  request: { requirements: RequirementReference[]; pullRequest: { number: number } };
+  subject: { requirements: RequirementReference[]; pullRequest: { number: number } };
   github?: GitHubReader;
   fetchPage: PublicPageFetch;
   signal: AbortSignal;
@@ -158,10 +158,10 @@ export interface RetrieveInput {
 }
 
 export async function retrieveRequirements(input: RetrieveInput): Promise<RetrievedRequirements> {
-  const { request, github, fetchPage, signal } = input;
+  const { subject, github, fetchPage, signal } = input;
   const now = input.now ?? (() => new Date());
   const sources: RetrievedSource[] = [];
-  for (const [index, reference] of request.requirements.entries()) {
+  for (const [index, reference] of subject.requirements.entries()) {
     const base = { id: `R${index + 1}`, kind: reference.kind, url: reference.url };
     const location = locate(reference, github?.repository);
     try {
@@ -261,7 +261,7 @@ export async function retrieveRequirements(input: RetrieveInput): Promise<Retrie
   try {
     if (!github) throw new SourceUnavailable("no GitHub access is configured");
     const pull = await patiently(
-      () => github.pullRequest(request.pullRequest.number),
+      () => github.pullRequest(subject.pullRequest.number),
       "GitHub",
       signal,
     );

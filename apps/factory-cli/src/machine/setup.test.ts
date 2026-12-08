@@ -1,33 +1,24 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentKeyFingerprint } from "@access-guild/contracts/agent-pairing";
+import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  dockerProblem,
-  linkedProjectId,
-  type SetupAnswers,
-  type SetupDeps,
-  setup,
-} from "./setup.ts";
-import { AGENT_KEY_FILE, type HostUser, readComposeSettings } from "./state.ts";
+import { HubRefusal } from "../hub/hub-client.ts";
+import { dockerProblem, type SetupAnswers, type SetupDeps, setup } from "./setup.ts";
+import { type HostUser, readComposeSettings } from "./state.ts";
 
 const mac: HostUser = { platform: "darwin", uid: 501, gid: 20 };
 const ENDPOINT = "http://host.docker.internal:8317/v1";
-const BRIDGE = "https://bridge.example.test";
-const PROJECT = "prj_bridge123";
-const PRINCIPAL = `vercel:project:${PROJECT}:production`;
+const HUB_URL = "https://happy-otter-123.convex.cloud";
 const MODEL_KEY = "issued-model-key-0123456789";
-const PAIRING_CODE = "7K3M-9QXA-2B4C";
-const MADE_CODE = "MADE-HERE-0001";
-const ADMIN_SECRET = "operator-admin-secret-0123456789-abcdef";
-const SESSION = "session-token-header.payload.signature";
+const REVIEWER_KEY = `agm_${"R".repeat(43)}`;
+const EXPLAINER_KEY = `agm_${"E".repeat(43)}`;
+const NEW_REVIEWER_KEY = `agm_${"N".repeat(43)}`;
 
 let root: string;
 let envFile: string;
 let stateDir: string;
 let keyFile: string;
-let adminSecretFile: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "factory-setup-"));
@@ -35,131 +26,58 @@ beforeEach(() => {
   stateDir = join(root, ".state");
   keyFile = join(root, "issued-key");
   writeFileSync(keyFile, `${MODEL_KEY}\n`, { mode: 0o400 });
-  adminSecretFile = join(root, "admin-secret");
-  writeFileSync(adminSecretFile, `${ADMIN_SECRET}\n`, { mode: 0o600 });
 });
 
-const agentKey = () => readFileSync(join(stateDir, AGENT_KEY_FILE), "utf8");
+const machineKeyFile = (role: AgentRole) => join(stateDir, role, "machine-key");
+const storedKey = (role: AgentRole) =>
+  existsSync(machineKeyFile(role)) ? readFileSync(machineKeyFile(role), "utf8").trim() : "";
 
-interface Endpoints {
-  models?: { anonymous: number; withKey: number } | "down";
-  gateway?: ({ status: 200; actor: string } | { status: number; reason: string } | "down")[];
-}
+type Models = { anonymous: number; withKey: number } | "down";
 
-interface Registry {
-  publicKeyByName: Map<string, string>;
-  nameByCode: Map<string, string>;
-}
-
-function network(endpoints: Endpoints) {
-  const requests: { url: string; authorization: string | null; body?: string }[] = [];
-  const registry: Registry = {
-    publicKeyByName: new Map(),
-    nameByCode: new Map([[PAIRING_CODE, "reviewer-box"]]),
-  };
-  const gateway = [...(endpoints.gateway ?? [])];
+function modelApi(models: Models = { anonymous: 401, withKey: 200 }) {
+  const requests: string[] = [];
   const doFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
+    requests.push(url);
+    if (url !== "http://127.0.0.1:8317/v1/models") return new Response("", { status: 404 });
+    if (models === "down") throw new TypeError("fetch failed");
     const authorization = new Headers(init?.headers).get("authorization");
-    const body = typeof init?.body === "string" ? init.body : undefined;
-    requests.push({ url, authorization, ...(body ? { body } : {}) });
-    const input_ = body ? (JSON.parse(body) as Record<string, string>) : {};
-    if (url === "http://127.0.0.1:8317/v1/models") {
-      const models = endpoints.models ?? { anonymous: 401, withKey: 200 };
-      if (models === "down") throw new TypeError("fetch failed");
-      const status = authorization === `Bearer ${MODEL_KEY}` ? models.withKey : models.anonymous;
-      return new Response("{}", { status });
-    }
-    if (url === `${BRIDGE}/api/agents/pairing-codes`) {
-      if (authorization !== `Bearer ${ADMIN_SECRET}`) {
-        return Response.json(
-          { error: { code: "unauthorized", message: "wrong" } },
-          { status: 401 },
-        );
-      }
-      registry.nameByCode.set(MADE_CODE, input_.name ?? "");
-      return Response.json(
-        {
-          code: MADE_CODE,
-          name: input_.name,
-          roles: input_.roles,
-          expiresAt: "2026-12-03T10:10:00.000Z",
-        },
-        { status: 201 },
-      );
-    }
-    if (url === `${BRIDGE}/api/agents/pair`) {
-      const name = input_.name ?? "";
-      if (registry.nameByCode.get(input_.code ?? "") !== name) {
-        return Response.json(
-          {
-            error: { code: "invalid_code", message: "the pairing code is not valid for this name" },
-          },
-          { status: 401 },
-        );
-      }
-      registry.nameByCode.delete(input_.code ?? "");
-      registry.publicKeyByName.set(name, input_.publicKey ?? "");
-      return Response.json(
-        {
-          name,
-          roles: ["reviewer", "explainer"],
-          fingerprint: agentKeyFingerprint(input_.publicKey ?? ""),
-          pairedAt: "2026-12-03T10:00:00.000Z",
-          status: "active",
-        },
-        { status: 201 },
-      );
-    }
-    if (url === `${BRIDGE}/api/agents/session`) {
-      const name = [...registry.publicKeyByName].find(
-        ([, key]) => agentKeyFingerprint(key) === input_.fingerprint,
-      )?.[0];
-      if (!name) {
-        return Response.json(
-          { error: { code: "key_revoked", message: "this key was revoked" } },
-          { status: 401 },
-        );
-      }
-      return Response.json({
-        token: `${SESSION}-${input_.role}`,
-        expiresAt: "2026-12-03T10:15:00.000Z",
-        name,
-        role: input_.role,
-        fingerprint: input_.fingerprint,
-      });
-    }
-    if (url === `${BRIDGE}/api/board-gateway/me`) {
-      const role = authorization?.slice(`Bearer ${SESSION}-`.length);
-      const answer =
-        (gateway.length > 1 ? gateway.shift() : gateway[0]) ??
-        ({ status: 200, actor: `${PRINCIPAL}+${role}` } as const);
-      if (answer === "down") throw new TypeError("fetch failed");
-      if (!authorization?.startsWith(`Bearer ${SESSION}-`)) {
-        return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
-      }
-      return "actor" in answer
-        ? Response.json({
-            actor: answer.actor.replace(/\+reviewer$/, `+${role}`),
-            principal: PRINCIPAL,
-          })
-        : Response.json(
-            { error: { code: "refused", message: answer.reason } },
-            { status: answer.status },
-          );
-    }
-    return new Response("not found", { status: 404 });
+    return new Response("{}", {
+      status: authorization === `Bearer ${MODEL_KEY}` ? models.withKey : models.anonymous,
+    });
   }) as typeof fetch;
-  return { doFetch, requests, registry };
+  return { doFetch, requests };
 }
 
-function operator(answers: (string | boolean)[] = []) {
+const KNOWN_KEYS: Record<string, { machine: string; role: AgentRole }> = {
+  [REVIEWER_KEY]: { machine: "laptop", role: "reviewer" },
+  [EXPLAINER_KEY]: { machine: "laptop", role: "explainer" },
+  [NEW_REVIEWER_KEY]: { machine: "laptop", role: "reviewer" },
+};
+
+function hub(options: { revoked?: string[]; down?: boolean } = {}) {
+  const asked: { hubUrl: string; machineKey: string }[] = [];
+  const whoami = async (hubUrl: string, machineKey: string) => {
+    asked.push({ hubUrl, machineKey });
+    if (options.down) throw new Error(`no answer from the hub at ${hubUrl} (TypeError)`);
+    const identity = KNOWN_KEYS[machineKey];
+    if (!identity || options.revoked?.includes(machineKey)) {
+      throw new HubRefusal("key-refused", "unknown or revoked machine key");
+    }
+    return identity;
+  };
+  return { whoami, asked };
+}
+
+type Answer = string | boolean;
+
+function operator(answers: Answer[]) {
   const queue = [...answers];
   const asked: string[] = [];
   const next = (question: string) => {
     asked.push(question);
     if (queue.length === 0) throw new Error(`Unexpected question: ${question}`);
-    return queue.shift() as string | boolean;
+    return queue.shift() as Answer;
   };
   return {
     asked,
@@ -169,27 +87,25 @@ function operator(answers: (string | boolean)[] = []) {
         return answer === "" ? (options.fallback ?? "") : String(answer);
       },
       confirm: async (question: string) => next(question) === true,
+      secret: async (question: string) => String(next(question)),
     },
   };
 }
 
-function run(
-  answers: SetupAnswers,
-  options: {
-    endpoints?: Endpoints;
-    script?: (string | boolean)[];
-    node?: string;
-    docker?: string;
-    linkedProjectId?: string;
-    verify?: boolean;
-    started?: boolean;
-    adminSecretFile?: string;
-    paired?: { name: string; publicKey: string };
-  } = {},
-) {
-  const { doFetch, requests, registry } = network(options.endpoints ?? {});
-  if (options.paired) registry.publicKeyByName.set(options.paired.name, options.paired.publicKey);
-  const { prompt, asked } = operator(options.script);
+interface RunOptions {
+  script?: Answer[];
+  models?: Models;
+  hub?: ReturnType<typeof hub>;
+  node?: string;
+  docker?: string;
+  verify?: boolean;
+  started?: boolean;
+}
+
+async function run(answers: SetupAnswers, options: RunOptions = {}) {
+  const { doFetch, requests } = modelApi(options.models);
+  const { prompt, asked } = operator(options.script ?? []);
+  const theHub = options.hub ?? hub();
   const lines: string[] = [];
   const calls: string[] = [];
   const starts: { recreate: boolean }[] = [];
@@ -199,10 +115,8 @@ function run(
     host: mac,
     nodeVersion: options.node ?? "24.23.0",
     dockerProblem: () => options.docker,
-    linkedProjectId: () => options.linkedProjectId,
     fetch: doFetch,
-    hostname: () => "Reviewer-Box.local",
-    ...(options.adminSecretFile ? { adminSecretFile: options.adminSecretFile } : {}),
+    whoami: theHub.whoami,
     checkHost: () => calls.push("checkHost"),
     start: async (start) => {
       calls.push("start");
@@ -216,42 +130,26 @@ function run(
     prompt,
     say: (line) => lines.push(line),
   };
-  return setup(answers, deps).then((passed) => ({
-    passed,
-    output: lines.join("\n"),
-    asked,
-    calls,
-    starts,
-    requests,
-    registry,
-  }));
+  const passed = await setup(answers, deps);
+  return { passed, output: lines.join("\n"), asked, calls, starts, requests, hub: theHub };
 }
 
 const flags = (extra: Partial<SetupAnswers> = {}): SetupAnswers => ({
   modelApiUrl: ENDPOINT,
   keyFile,
-  bridgeUrl: BRIDGE,
-  projectId: PROJECT,
-  name: "reviewer-box",
-  pairingCode: PAIRING_CODE,
+  hubUrl: HUB_URL,
   verify: false,
   ...extra,
 });
 
-function pairedAs(registry: Registry): { name: string; publicKey: string } {
-  const [name, publicKey] = [...registry.publicKeyByName][0] ?? ["", ""];
-  return { name, publicKey };
-}
+const BOTH_ROLES: Answer[] = [true, REVIEWER_KEY, true, EXPLAINER_KEY];
 
 describe("pnpm factory setup: prerequisites", () => {
-  it.each([
-    ["22.22.0", /Node 24/],
-    ["24.5.0", /Node 24\.5.*later Node 24/s],
-  ])("refuses Node %s before it writes anything", async (node, message) => {
-    const { passed, output } = await run(flags(), { node });
+  it("refuses a Node other than 24 before it writes anything", async () => {
+    const { passed, output } = await run(flags(), { node: "22.22.0" });
 
     expect(passed).toBe(false);
-    expect(output).toMatch(message);
+    expect(output).toMatch(/Node 24/);
     expect(existsSync(envFile)).toBe(false);
   });
 
@@ -265,63 +163,112 @@ describe("pnpm factory setup: prerequisites", () => {
 });
 
 describe("pnpm factory setup: first run", () => {
-  it("sets up the reviewer from flags alone, checks every link and starts it", async () => {
-    const { passed, output, asked, calls } = await run(flags({ verify: true }));
+  it("sets up both agents with the hub URL and their machine keys, and starts them", async () => {
+    const { passed, output, asked, calls, starts } = await run(flags({ verify: true }), {
+      script: BOTH_ROLES,
+    });
 
     expect(passed).toBe(true);
-    expect(asked).toEqual([]);
+    expect(asked).toEqual([
+      "Does this machine run the reviewer?",
+      expect.stringContaining("reviewer machine key"),
+      "Does this machine run the explainer?",
+      expect.stringContaining("explainer machine key"),
+    ]);
     const env = readComposeSettings(envFile);
     expect(env.MODEL_API_URL).toBe(ENDPOINT);
-    expect(env.BOARD_CHANNEL).toBe("review");
-    expect(env.BOARD_TRUSTED_PRODUCER).toBe(`${PRINCIPAL}+bridge`);
-    expect(env.BRIDGE_URL).toBe(`${BRIDGE}/api/github/repository-access`);
+    expect(env.HUB_URL).toBe(HUB_URL);
+    expect(storedKey("reviewer")).toBe(REVIEWER_KEY);
+    expect(storedKey("explainer")).toBe(EXPLAINER_KEY);
+    expect(statSync(machineKeyFile("reviewer")).mode & 0o777).toBe(0o400);
     expect(calls).toEqual(["checkHost", "start", "verify"]);
-    expect(output).toContain(`${PRINCIPAL}+reviewer`);
-    expect(output).not.toContain(MODEL_KEY);
-    expect(output).not.toContain(PAIRING_CODE);
-    expect(output).not.toContain(SESSION);
-    expect(output).not.toContain(agentKey().split("\n")[1]);
+    expect(starts).toEqual([{ recreate: true }]);
+    expect(output).toContain("✓ reviewer machine key of laptop");
+    for (const secret of [MODEL_KEY, REVIEWER_KEY, EXPLAINER_KEY]) {
+      expect(output).not.toContain(secret);
+    }
   });
 
-  it("asks for what it cannot find, reading the linked project", async () => {
-    const machineNameFromHost = "";
-    const runVerify = false;
-    const { passed, asked } = await run(
-      {},
-      {
-        script: [ENDPOINT, keyFile, BRIDGE, machineNameFromHost, PAIRING_CODE, runVerify],
-        linkedProjectId: PROJECT,
-      },
-    );
+  it("asks for the hub URL when it has none", async () => {
+    const { hubUrl: _, ...withoutHub } = flags();
+
+    const { passed, asked } = await run(withoutHub, { script: [HUB_URL, ...BOTH_ROLES] });
 
     expect(passed).toBe(true);
-    expect(asked).toHaveLength(6);
-    expect(asked[0]).not.toContain("[");
-    expect(asked[3]).toContain("[reviewer-box]");
-    expect(asked[4]).toContain(
-      "pnpm factory pair create --name reviewer-box --agents reviewer,explainer",
-    );
-    expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBe(`${PRINCIPAL}+bridge`);
+    expect(asked[0]).toMatch(/Hub URL/);
+    expect(readComposeSettings(envFile).HUB_URL).toBe(HUB_URL);
   });
 
-  it("suggests no model API, and stops when none is given", async () => {
-    const { modelApiUrl: _, ...withoutModelApi } = flags();
-    const { passed, asked, output } = await run(withoutModelApi, { script: [""] });
+  it("refuses a hub URL that is not https", async () => {
+    const { passed, output } = await run(flags({ hubUrl: "http://hub.example.test" }));
 
     expect(passed).toBe(false);
-    expect(asked[0]).toMatch(/OpenAI-compatible model API:$/);
-    expect(output).toContain("--model-api-url");
-    expect(readComposeSettings(envFile).MODEL_API_URL).toBeUndefined();
+    expect(output).toContain("https://");
+    expect(readComposeSettings(envFile).HUB_URL).toBeUndefined();
   });
 
-  it("asks for the project id when apps/bridge is not linked, and refuses one that is not a project id", async () => {
-    const { projectId: _, ...withoutProject } = flags();
-    const { passed, output } = await run(withoutProject, {
-      script: ["access-guild-github"],
+  it("runs only the roles the operator chooses, leaving the others off", async () => {
+    const {
+      passed,
+      output,
+      hub: theHub,
+    } = await run(flags(), {
+      script: [false, true, EXPLAINER_KEY],
+    });
+
+    expect(passed).toBe(true);
+    expect(storedKey("reviewer")).toBe("");
+    expect(storedKey("explainer")).toBe(EXPLAINER_KEY);
+    expect(output).toMatch(/reviewer: off/);
+    expect(theHub.asked).toEqual([{ hubUrl: HUB_URL, machineKey: EXPLAINER_KEY }]);
+  });
+
+  it("checks each key with whoami before it stores it, refusing another role's key", async () => {
+    const { passed, output, calls } = await run(flags(), {
+      script: [true, EXPLAINER_KEY],
     });
 
     expect(passed).toBe(false);
-    expect(output).toMatch(/prj_/);
+    expect(output).toMatch(/machine key of the explainer on laptop, not the reviewer/);
+    expect(storedKey("reviewer")).toBe("");
+    expect(calls).not.toContain("start");
+  });
+
+  it("refuses a key without the agm_ form, never showing it", async () => {
+    const { passed, output } = await run(flags(), { script: [true, "sk-not-a-machine-key"] });
+
+    expect(passed).toBe(false);
+    expect(output).toMatch(/agm_/);
+    expect(output).not.toContain("sk-not-a-machine-key");
+  });
+
+  it("stops when this machine runs no agent", async () => {
+    const { passed, output, calls } = await run(flags(), { script: [false, false] });
+
+    expect(passed).toBe(false);
+    expect(output).toMatch(/runs no agent.*pnpm factory machine-key <role>/s);
+    expect(calls).not.toContain("start");
+  });
+
+  it("says when the hub does not answer", async () => {
+    const { passed, output } = await run(flags(), {
+      script: [true, REVIEWER_KEY],
+      hub: hub({ down: true }),
+    });
+
+    expect(passed).toBe(false);
+    expect(output).toContain(`no answer from the hub at ${HUB_URL}`);
+  });
+
+  it("asks whoami on this machine's loopback for a hub at host.docker.internal", async () => {
+    const { passed, hub: theHub } = await run(
+      flags({ hubUrl: "http://host.docker.internal:3210" }),
+      { script: [true, REVIEWER_KEY, false] },
+    );
+
+    expect(passed).toBe(true);
+    expect(readComposeSettings(envFile).HUB_URL).toBe("http://host.docker.internal:3210");
+    expect(theHub.asked[0]?.hubUrl).toBe("http://127.0.0.1:3210");
   });
 });
 
@@ -333,11 +280,11 @@ describe("pnpm factory setup: the model API check", () => {
 
     expect(passed).toBe(false);
     expect(output).toContain("use https://");
-    expect(requests.filter((request) => request.url.includes("models.example.com"))).toEqual([]);
+    expect(requests.filter((url) => url.includes("models.example.com"))).toEqual([]);
   });
 
   it("names the host-side URL when the model API does not answer", async () => {
-    const { passed, output } = await run(flags(), { endpoints: { models: "down" } });
+    const { passed, output } = await run(flags(), { models: "down" });
 
     expect(passed).toBe(false);
     expect(output).toContain("http://127.0.0.1:8317/v1/models");
@@ -345,186 +292,88 @@ describe("pnpm factory setup: the model API check", () => {
   });
 
   it("refuses a model API that answers without a key", async () => {
-    const { passed, output } = await run(flags(), {
-      endpoints: { models: { anonymous: 200, withKey: 200 } },
-    });
+    const { passed, output } = await run(flags(), { models: { anonymous: 200, withKey: 200 } });
 
     expect(passed).toBe(false);
     expect(output).toMatch(/without a key/);
   });
 
   it("refuses a key the model API rejects", async () => {
-    const { passed, output } = await run(flags(), {
-      endpoints: { models: { anonymous: 401, withKey: 401 } },
-    });
+    const { passed, output } = await run(flags(), { models: { anonymous: 401, withKey: 401 } });
 
     expect(passed).toBe(false);
     expect(output).toMatch(/refuses the client key/);
     expect(output).not.toContain(MODEL_KEY);
   });
-});
 
-describe("pnpm factory setup: pairing this machine", () => {
-  it("pairs a new agent key with the code, stores it 0400 and sends the bridge only its public half", async () => {
-    const { passed, output, requests, registry } = await run(flags());
-
-    expect(passed).toBe(true);
-    const keyPath = join(stateDir, AGENT_KEY_FILE);
-    expect(statSync(keyPath).mode & 0o777).toBe(0o400);
-    const publicKey = registry.publicKeyByName.get("reviewer-box") ?? "";
-    expect(output).toContain(
-      `✓ Paired reviewer-box as reviewer, explainer (key ${agentKeyFingerprint(publicKey)})`,
-    );
-    const body = requests.find((request) => request.url.endsWith("/api/agents/pair"))?.body ?? "";
-    expect(body).not.toContain("PRIVATE");
-    expect(body).not.toContain(agentKey().split("\n")[1]);
-    expect(
-      requests
-        .filter((request) => request.url.endsWith("/api/board-gateway/me"))
-        .map((request) => request.authorization),
-    ).toEqual([`Bearer ${SESSION}-reviewer`, `Bearer ${SESSION}-explainer`]);
-  });
-
-  it("makes the pairing code itself with the operator's admin secret file, printing neither", async () => {
-    const { pairingCode: _, ...withoutCode } = flags();
-    const { passed, output, asked, requests } = await run(withoutCode, { adminSecretFile });
-
-    expect(passed).toBe(true);
-    expect(asked).toEqual([]);
-    expect(output).toContain(
-      `Made a pairing code for reviewer-box with the admin secret in ${adminSecretFile}`,
-    );
-    expect(output).not.toContain(MADE_CODE);
-    expect(output).not.toContain(ADMIN_SECRET);
-    expect(
-      requests.find((request) => request.url.endsWith("/api/agents/pairing-codes"))?.authorization,
-    ).toBe(`Bearer ${ADMIN_SECRET}`);
-  });
-
-  it("refuses an admin secret file other users can read", async () => {
-    const { pairingCode: _, ...withoutCode } = flags();
-    writeFileSync(join(root, "open-secret"), ADMIN_SECRET, { mode: 0o644 });
-    const { passed, output } = await run({
-      ...withoutCode,
-      adminSecretFile: join(root, "open-secret"),
-    });
+  it("suggests no model API, and stops when none is given", async () => {
+    const { modelApiUrl: _, ...withoutModelApi } = flags();
+    const { passed, asked, output } = await run(withoutModelApi, { script: [""] });
 
     expect(passed).toBe(false);
-    expect(output).toContain("chmod 600");
-    expect(output).not.toContain(ADMIN_SECRET);
-  });
-
-  it("refuses a wrong or expired code, says how to make a new one and keeps no key", async () => {
-    const { passed, output, calls } = await run(flags({ pairingCode: "WRNG-CODE-0000" }));
-
-    expect(passed).toBe(false);
-    expect(output).toContain(
-      "pnpm factory pair create --name reviewer-box --agents reviewer,explainer",
-    );
-    expect(existsSync(join(stateDir, AGENT_KEY_FILE)) && agentKey().trim()).toBeFalsy();
-    expect(calls).not.toContain("start");
-  });
-
-  it("refuses a name the registry cannot hold", async () => {
-    const { passed, output } = await run(flags({ name: "Reviewer Box" }));
-
-    expect(passed).toBe(false);
-    expect(output).toMatch(/lowercase letters, digits and inner hyphens/);
-  });
-
-  it("pairs again when the bridge no longer knows this machine's key", async () => {
-    await run(flags());
-    const before = agentKey();
-
-    const { passed, output, asked, starts } = await run(
-      { verify: false },
-      { script: ["", PAIRING_CODE] },
-    );
-
-    expect(passed).toBe(true);
-    expect(output).toContain("Pair this machine again");
-    expect(asked).toHaveLength(2);
-    expect(starts).toEqual([{ recreate: true }]);
-    expect(agentKey()).not.toBe(before);
-  });
-
-  it("recreates the agents after it stores a new agent key, so they read it", async () => {
-    const { passed, starts } = await run(flags());
-
-    expect(passed).toBe(true);
-    expect(starts).toEqual([{ recreate: true }]);
-  });
-});
-
-describe("pnpm factory setup: the Board gateway check", () => {
-  it("refuses a bridge that is another Vercel project than the one named", async () => {
-    const { passed, output, calls } = await run(flags(), {
-      endpoints: {
-        gateway: [{ status: 200, actor: "vercel:project:prj_other:production+reviewer" }],
-      },
-    });
-
-    expect(passed).toBe(false);
-    expect(output).toContain("prj_other");
-    expect(output).toContain(PROJECT);
-    expect(calls).not.toContain("start");
-  });
-
-  it("says when nothing answers at the bridge URL", async () => {
-    const { passed, output } = await run(flags(), { endpoints: { gateway: ["down"] } });
-
-    expect(passed).toBe(false);
-    expect(output).toContain(`${BRIDGE}/api/board-gateway/me`);
+    expect(asked[0]).toMatch(/OpenAI-compatible model API:$/);
+    expect(output).toContain("--model-api-url");
   });
 });
 
 describe("pnpm factory setup: running it again", () => {
-  it("skips the steps that are done, asks nothing, keeps the key and still checks the bridge", async () => {
-    const first = await run(flags());
-    const key = agentKey();
+  it("skips the steps that are done, asks nothing, and still checks the stored keys", async () => {
+    await run(flags(), { script: BOTH_ROLES });
 
-    const { passed, output, asked, starts, requests } = await run(
-      { verify: false },
-      { paired: pairedAs(first.registry) },
-    );
+    const { passed, output, asked, starts, hub: theHub } = await run({ verify: false });
 
     expect(passed).toBe(true);
     expect(asked).toEqual([]);
-    expect(agentKey()).toBe(key);
-    expect(output).toMatch(/✓ This machine is paired as reviewer-box/);
     expect(output).toMatch(/✓ Model API/);
-    expect(output).toMatch(/✓ Bridge/);
-    expect(requests.some((request) => request.url.endsWith("/api/board-gateway/me"))).toBe(true);
+    expect(output).toMatch(/✓ Hub https:\/\/happy-otter-123\.convex\.cloud/);
+    expect(theHub.asked.map((call) => call.machineKey)).toEqual([REVIEWER_KEY, EXPLAINER_KEY]);
     expect(starts).toEqual([{ recreate: false }]);
   });
 
-  it("changes a step when a flag names a different value", async () => {
-    const first = await run(flags());
+  it("asks for a new key when the hub refuses a stored one, and recreates the agents", async () => {
+    await run(flags(), { script: BOTH_ROLES });
 
-    const { passed } = await run(
-      { bridgeUrl: BRIDGE, projectId: "prj_moved", verify: false },
-      {
-        paired: pairedAs(first.registry),
-        endpoints: {
-          gateway: [{ status: 200, actor: "vercel:project:prj_moved:production+reviewer" }],
-        },
-      },
+    const { passed, output, asked, starts } = await run(
+      { verify: false },
+      { script: [NEW_REVIEWER_KEY], hub: hub({ revoked: [REVIEWER_KEY] }) },
     );
 
     expect(passed).toBe(true);
-    expect(readComposeSettings(envFile).BOARD_TRUSTED_PRODUCER).toBe(
-      "vercel:project:prj_moved:production+bridge",
-    );
+    expect(output).toMatch(/hub refuses the reviewer machine key.*revoked/);
+    expect(asked).toEqual([expect.stringContaining("reviewer machine key")]);
+    expect(storedKey("reviewer")).toBe(NEW_REVIEWER_KEY);
+    expect(starts).toEqual([{ recreate: true }]);
+  });
+
+  it("asks again about a role it left off", async () => {
+    await run(flags(), { script: [false, true, EXPLAINER_KEY] });
+
+    const { passed, asked } = await run({ verify: false }, { script: [false] });
+
+    expect(passed).toBe(true);
+    expect(asked).toEqual(["Does this machine run the reviewer?"]);
+  });
+
+  it("moves the agents to another hub when --hub-url names one", async () => {
+    await run(flags(), { script: BOTH_ROLES });
+
+    const { passed } = await run({ hubUrl: "https://brave-fox-456.convex.cloud", verify: false });
+
+    expect(passed).toBe(true);
+    expect(readComposeSettings(envFile).HUB_URL).toBe("https://brave-fox-456.convex.cloud");
   });
 
   it("reports a failed verify", async () => {
-    const { passed } = await run(flags({ verify: true }), { verify: false });
+    const { passed } = await run(flags({ verify: true }), { script: BOTH_ROLES, verify: false });
 
     expect(passed).toBe(false);
   });
 
   it("stops before verify when an agent is not ready", async () => {
-    const { passed, output, calls } = await run(flags({ verify: true }), { started: false });
+    const { passed, output, calls } = await run(flags({ verify: true }), {
+      script: BOTH_ROLES,
+      started: false,
+    });
 
     expect(passed).toBe(false);
     expect(output).toMatch(/Not every agent is ready/);
@@ -543,32 +392,5 @@ describe("Docker prerequisite", () => {
 
   it("accepts Docker with Compose v2 and a running server", () => {
     expect(dockerProblem({ installed: true, compose: "2.39.1", server: "27.0.1" })).toBe(undefined);
-  });
-});
-
-describe("linked bridge project", () => {
-  const linkedFile = () => join(root, "apps/bridge/.vercel/project.json");
-  const link = (contents: string) => {
-    mkdirSync(join(root, "apps/bridge/.vercel"), { recursive: true });
-    writeFileSync(linkedFile(), contents);
-  };
-
-  it("reads the project id Vercel linked", () => {
-    link(JSON.stringify({ projectId: PROJECT, orgId: "team_x" }));
-
-    expect(linkedProjectId(root)).toBe(PROJECT);
-  });
-
-  it.each([["not json"], [JSON.stringify({ projectId: 7 })]])(
-    "ignores a link file it cannot read: %s",
-    (contents) => {
-      link(contents);
-
-      expect(linkedProjectId(root)).toBe(undefined);
-    },
-  );
-
-  it("finds no project when the bridge is not linked", () => {
-    expect(linkedProjectId(root)).toBe(undefined);
   });
 });
