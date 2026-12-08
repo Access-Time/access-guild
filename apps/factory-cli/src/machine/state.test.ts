@@ -256,6 +256,14 @@ describe("the hub URL", () => {
     expect(readComposeSettings(envFile).HUB_URL).toBeUndefined();
   });
 
+  it("refuses the HTTP actions URL and names the deployment URL", () => {
+    bootstrapState({ stateDir, envFile, host: mac });
+    expect(() => configureHub({ envFile, url: "https://happy-otter-123.convex.site" })).toThrow(
+      "Use the deployment URL, https://happy-otter-123.convex.cloud.",
+    );
+    expect(readComposeSettings(envFile).HUB_URL).toBeUndefined();
+  });
+
   it("drops the bridge, Vercel Board and agent port settings at bootstrap", () => {
     bootstrapState({ stateDir, envFile, host: mac });
     appendFileSync(

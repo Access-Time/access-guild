@@ -304,6 +304,12 @@ export function hubUrl(value: string): URL {
       "The hub URL must be the plain deployment URL, such as https://<deployment>.convex.cloud.",
     );
   }
+  const site = /^(.+)\.convex\.site$/.exec(url.hostname.toLowerCase());
+  if (site) {
+    throw new Error(
+      `${url.origin} is the hub's HTTP actions URL, for the GitHub webhook. Use the deployment URL, https://${site[1]}.convex.cloud.`,
+    );
+  }
   return url;
 }
 
