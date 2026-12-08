@@ -153,6 +153,7 @@ const specFail = {
 const specPass = {
   ...specFail,
   verdict: "PASS",
+  confidence: { score: 4, rationale: "The window matches R1." },
   findings: [],
   assessments: {
     standards: specFail.assessments.standards,
@@ -352,6 +353,7 @@ describe("review against linked requirements", () => {
         {
           ...specPass,
           verdict: "INCOMPLETE",
+          confidence: { score: 2, rationale: "Spec did not review R1." },
           assessments: {
             standards: specPass.assessments.standards,
             spec: { verdict: "INCOMPLETE", rationale: "R1 was not reviewed by spec." },
@@ -558,6 +560,7 @@ describe("review against linked requirements", () => {
     const incomplete = {
       ...specPass,
       verdict: "INCOMPLETE",
+      confidence: { score: 2, rationale: "Only the start of R1 was available." },
       assessments: {
         standards: specPass.assessments.standards,
         spec: { verdict: "INCOMPLETE", rationale: "Only the start of R1 was available." },

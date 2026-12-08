@@ -161,13 +161,9 @@ describe("report checks", () => {
   });
 
   it.each([
-    ["PASS", 2, "confidence 2 says do not merge: a PASS has a confidence of 3 to 5"],
-    ["FAIL", 3, "confidence 3 says the PR can be merged: a FAIL has a confidence of 1 or 2"],
-    [
-      "INCOMPLETE",
-      5,
-      "confidence 5 says the PR can be merged: a INCOMPLETE has a confidence of 1 or 2",
-    ],
+    ["PASS", 2, "merge confidence 2 means do not merge: a PASS needs 3 to 5"],
+    ["FAIL", 3, "merge confidence 3 means the PR can be merged: a FAIL needs 1 or 2"],
+    ["INCOMPLETE", 5, "merge confidence 5 means the PR can be merged: a INCOMPLETE needs 1 or 2"],
   ] as const)(
     "refuses a %s verdict with a merge confidence of %i",
     async (verdict, score, issue) => {

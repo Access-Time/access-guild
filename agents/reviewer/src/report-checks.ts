@@ -235,10 +235,10 @@ export async function reportIssues(
     issues.push("a PASS verdict cannot keep blocking findings");
   const score = report.confidence.score;
   if (report.verdict === "PASS" && score < 3)
-    issues.push(`confidence ${score} says do not merge: a PASS has a confidence of 3 to 5`);
+    issues.push(`merge confidence ${score} means do not merge: a PASS needs 3 to 5`);
   if (report.verdict !== "PASS" && score > 2)
     issues.push(
-      `confidence ${score} says the PR can be merged: a ${report.verdict} has a confidence of 1 or 2`,
+      `merge confidence ${score} means the PR can be merged: a ${report.verdict} needs 1 or 2`,
     );
   issues.push(...assessmentIssues(report, retrieved));
 

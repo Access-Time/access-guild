@@ -63,7 +63,7 @@ An issue or link the PR names as its specification, such as a closing issue. The
 _Avoid_: Spec URL, ticket
 
 **Review report**:
-The validated result of one review attempt: verdict, confidence, findings and limits, bound to the task, attempt and snapshot. It is accepted only when the reviewer completes the task under a valid claim. A stored report without that completion gives no right to publish.
+The validated result of one review attempt: verdict, merge confidence, findings and limits, bound to the task, attempt and snapshot. It is accepted only when the reviewer completes the task under a valid claim. A stored report without that completion gives no right to publish.
 _Avoid_: Review comment
 
 **Merge confidence**:
