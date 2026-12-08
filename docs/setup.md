@@ -269,6 +269,8 @@ The wizard does these steps. It skips the steps that are done and asks only for 
 | 6   | Start             | Starts the agents that have a machine key (`up`) and waits until they are ready.                                                                    |
 | 7   | Prove             | Offers `verify`: checks of this machine's setup and one real model turn.                                                                            |
 
+For the hub URL, give the **deployment URL** from Step 4, which ends in `.convex.cloud`. The HTTP actions URL, which ends in `.convex.site`, is only for the GitHub webhook. The agents cannot reach Board through it.
+
 Each machine key is stored in `<state dir>/<role>/machine-key` (mode 0400), by an atomic replace. Only that role's container mounts it, as the `<role>_machine_key` secret. To store or change one key later, run `pnpm factory machine-key <role>`, type the key, then run `pnpm factory up`. When `HUB_URL` is set, `machine-key` first checks the key with the hub and that its role matches.
 
 The answers that are not secret are also flags: `--model-api-url`, `--key-file`, `--hub-url`, `--verify` and `--no-verify`. A flag with a new value changes that step. The machine keys are never flags, so they never go into the shell history. Without a terminal, the wizard asks nothing: a missing answer names its flag.
