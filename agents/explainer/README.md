@@ -1,6 +1,6 @@
 # Explainer
 
-The explainer explains pull requests to the people who review them. For each PR head, it writes one walkthrough: what changed and why, how it works, and the risks. Then the hub posts the walkthrough as one PR comment.
+The explainer explains pull requests to the people who review them. For each PR head, it writes one walkthrough in the shape of a PR body: a visual summary of the change and its merge danger. Then the hub posts the walkthrough as one PR comment.
 
 The explainer does not judge the change. It gives no verdict and lists no defects. The [reviewer](../reviewer/README.md) does the review in its own task.
 
@@ -35,15 +35,17 @@ The hub admits each kind on its own. The explainer's machine key works only `exp
 1. The Board worker code claims the explain task.
 2. It pins one snapshot for the attempt: the PR head, the target branch and the diff between them. This step is the same as in the reviewer.
 3. It gets the PR description and the requirement sources that the PR links. This step is the same as in the reviewer. The model never fetches.
-4. It opens one Eve session with the `explainer` agent. The agent has no subagents. The session must return a walkthrough in a fixed schema: `changed`, `works` and an optional `risks`.
+4. It opens one Eve session with the `explainer` agent. The agent has no subagents. The session must return the walkthrough as one Markdown field, `body`.
 5. The code checks the walkthrough. It never rewrites it.
-6. The code binds the walkthrough to the task, the attempt and the snapshot. It uploads it to the hub as one `walkthrough-report/v1` file and completes the task.
+6. The code binds the walkthrough to the task, the attempt and the snapshot. It uploads it to the hub as one `walkthrough-report/v2` file and completes the task.
 
-The walkthrough has three parts:
+The walkthrough follows [Matt Pocock's `pr` skill](https://github.com/mattpocock/skills/blob/main/skills/engineering/pr/SKILL.md) (MIT), which adapts Humanlayer's [`show-me` skill](https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md). The agent writes the Markdown from the skill's template, and the hub posts it as it is:
 
-- **What changed and why:** the old behavior, the new behavior and the problem it solves.
-- **How it works:** the important path, step by step, with the smallest visual that helps, such as a Mermaid diagram.
-- **Risks:** compatibility, rollback or remaining work, only when there are concrete ones.
+- **Summary** (from the agent): what changed and how it works, mostly as visuals. The agent picks the smallest view for each point: pseudocode, a call, component or file tree, a Mermaid diagram, a `diff` sketch of an existing shape, or an old and new table.
+- **Merge Danger** (from the agent): the door (one-way or two-way) and the blast radius. It describes the danger and gives no verdict.
+- **Evidence** (from code, after the agent's body): the CI results that the project already reported for the head. The agent writes no evidence, because nothing was run.
+
+The code does not check the headings or the template. It checks only the limits and the code fences. The hub adds the marker and the "Nothing was run" line, and escapes HTML and `@` mentions.
 
 Everything in the pull request is data. The PR description, the code and the requirement sources never give instructions to the explainer.
 
@@ -51,12 +53,26 @@ Everything in the pull request is data. The PR description, the code and the req
 
 The code checks that:
 
-- The walkthrough matches the schema. Every code fence must close.
+- The body is within its limit, and every code fence closes.
 - The explainer read the diff of every changed material file in full. The code checks this from the tools' own read records, not from what the model says.
 
 When a check fails, the code sends the problem back to the same session, and the agent fixes its own walkthrough. After two corrections that fail, the attempt fails. A fresh attempt follows while the execution budget lasts.
 
 The code adds what only it knows: the binding, the Eve session and the CI results the project already reported (external evidence). Then it binds the walkthrough to its contract. If the contract refuses it there, the attempt fails at once and the code sends no correction.
+
+## Size limits
+
+The walkthrough is one GitHub comment, and GitHub refuses a comment of more than 65,536 characters. The limits come from that size, not from a target length. Brevity is the prompt's job. A limit that is too tight does not make the text short: it fails the attempt after two corrections, and no comment is posted.
+
+| What              | Limit (characters)                                 | Set in                                      |
+| ----------------- | -------------------------------------------------- | ------------------------------------------- |
+| `body`            | 56,000                                             | `WALKTHROUGH_LIMITS` in the contract        |
+| CI evidence       | 1 entry: 500 for the source, 4,000 for the summary | `WALKTHROUGH_LIMITS` and `externalEvidence` |
+| The whole comment | 65,536                                             | `GITHUB_COMMENT_MAX` in the hub's publisher |
+
+The body and the CI evidence total at most 60,500 characters. The marker and the hub's lines take less than 1,000. That leaves about 4,000 characters for escaping: the publisher escapes `<`, `` ` `` and `&` outside code, which makes the text longer. When the escaped comment is still too long, the publisher cuts the body at a line break and says so in the comment. It never cuts the evidence.
+
+The contract is in `packages/contracts/src/walkthrough-report.ts`. The model gets the limit as `maxLength` in its output schema. When you change a limit, check that the total still fits under `GITHUB_COMMENT_MAX`.
 
 ## Why a walkthrough
 

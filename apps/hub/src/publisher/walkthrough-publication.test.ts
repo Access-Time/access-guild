@@ -62,27 +62,32 @@ async function published(options: CompletedOptions = {}) {
 }
 
 describe("publishing a completed explain task", () => {
-  it("makes the App's walkthrough comment on the PR and records it as delivered", async () => {
-    const { taskId, task } = await published({
-      report: explained({
-        works:
-          "```mermaid\nflowchart LR\n  Refund --> Provider\n```\nThe refund calls the provider.",
-      }),
-    });
+  it("makes the App's walkthrough comment on the PR from the agent's Markdown, as it is, and records it as delivered", async () => {
+    const body = [
+      "## Summary",
+      "",
+      "```mermaid",
+      "flowchart LR",
+      "  Refund --> Provider",
+      "```",
+      "",
+      "## Merge Danger",
+      "",
+      "**Door:** two-way",
+      "",
+      "**Blast Radius:** payments",
+    ].join("\n");
+    const { taskId, task } = await published({ report: explained({ body }) });
 
     const comments = commentsOnPr();
     expect(comments).toHaveLength(1);
     const [comment] = comments;
     expect(comment?.login).toBe(`${APP_SLUG}[bot]`);
     expect(comment?.body).toContain(MARKER);
-    expect(comment?.body).toContain("### 🧭 What this PR does");
     expect(comment?.body).toContain(`the diff at \`${HEAD.slice(0, 7)}\``);
-    expect(comment?.body).toContain("#### What changed and why\n\nAdds a refund path to payments.");
-    expect(comment?.body).toContain("```mermaid\nflowchart LR\n  Refund --> Provider\n```");
     expect(comment?.body).toContain(
-      "#### Evidence\n\n- CI (not run by the agents), GitHub check runs for the head commit: 2 passed",
+      `${body}\n\n## Evidence\n\n- CI (not run by the agents), GitHub check runs for the head commit: 2 passed`,
     );
-    expect(comment?.body).toContain("#### Risks and follow-up\n\nZero refunds are not validated.");
     expect(task.publication).toEqual({
       status: "published",
       deliveryAttempts: 1,
@@ -109,17 +114,31 @@ describe("publishing a completed explain task", () => {
     await published({ report: explained({}, false) });
 
     expect(commentsOnPr()[0]?.body).toContain(
-      "#### Evidence\n\n- No CI results were available for this head.",
+      "## Evidence\n\n- No CI results were available for this head.",
     );
   });
 
   it("neither mentions anyone nor renders HTML the model wrote", async () => {
-    await published({ report: explained({ works: "Ask @octocat <img src=x>." }) });
+    await published({ report: explained({ body: "Ask @octocat <img src=x>." }) });
 
     const body = commentsOnPr()[0]?.body ?? "";
     expect(body).not.toMatch(/(^|[^\w])@octocat/);
     expect(body).toContain("@​octocat");
     expect(body).toContain("&lt;img src=x>");
+  });
+
+  it("cuts a body that escaping grows past GitHub's comment limit, and keeps the evidence", async () => {
+    const body = "a <b> <c> <d> <e>\n".repeat(2_700).trim();
+
+    await published({ report: explained({ body }) });
+
+    const comment = commentsOnPr()[0]?.body ?? "";
+    expect(comment.length).toBeLessThanOrEqual(65_536);
+    expect(comment.length).toBeGreaterThan(64_000);
+    expect(comment).toContain(
+      "a &lt;b> &lt;c> &lt;d> &lt;e>\n\n*The walkthrough was cut here to fit GitHub's comment limit.*",
+    );
+    expect(comment).toContain("## Evidence\n\n- CI (not run by the agents)");
   });
 
   it("updates the PR's one walkthrough comment for a new head", async () => {
@@ -128,7 +147,7 @@ describe("publishing a completed explain task", () => {
 
     const { task } = await published({
       head: NEW_HEAD,
-      report: explained({ changed: "Second head." }),
+      report: explained({ body: "Second head." }),
     });
 
     expect(task.publication?.delivered).toMatchObject({ walkthrough: { updated: true } });

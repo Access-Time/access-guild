@@ -153,8 +153,7 @@ const reviewTurn: ScriptedTurn = {
 };
 
 const walkthrough = {
-  changed: "refund() now takes dollars instead of cents.",
-  works: "`src/payments.ts` multiplies the dollar amount by 100.",
+  body: "refund() now takes dollars instead of cents. `src/payments.ts` multiplies the dollar amount by 100.",
 };
 
 const explainTurn: ScriptedTurn = {
@@ -279,7 +278,7 @@ describe("a pull request from a signed webhook to its published review and walkt
     expect(comments[0]?.body).toContain(
       `access-guild:pr-walkthrough repository=${REPOSITORY} pr=${PR}`,
     );
-    expect(comments[0]?.body).toContain(walkthrough.changed);
+    expect(comments[0]?.body).toContain(walkthrough.body);
 
     const cloneTokens = git.authorizations
       .map((header) => Buffer.from(header.replace(/^Basic /, ""), "base64").toString())

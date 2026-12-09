@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { externalEvidence, reportBinding } from "./report-binding.ts";
 
-export const WALKTHROUGH_REPORT_SCHEMA = "access-guild.walkthrough-report/v1";
+export const WALKTHROUGH_REPORT_SCHEMA = "access-guild.walkthrough-report/v2";
+
+export const WALKTHROUGH_LIMITS = { body: 56_000, externalEvidence: 1 } as const;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 
@@ -10,13 +12,7 @@ const markdown = (max: number) =>
     message: "every code fence must be closed",
   });
 
-export const walkthrough = z
-  .object({
-    changed: markdown(4000),
-    works: markdown(8000),
-    risks: markdown(4000).optional(),
-  })
-  .strict();
+export const walkthrough = z.object({ body: markdown(WALKTHROUGH_LIMITS.body) }).strict();
 
 export type Walkthrough = z.infer<typeof walkthrough>;
 
@@ -25,7 +21,7 @@ export const walkthroughReport = z
     schema: z.literal(WALKTHROUGH_REPORT_SCHEMA),
     binding: reportBinding,
     walkthrough,
-    externalEvidence: z.array(externalEvidence).max(20),
+    externalEvidence: z.array(externalEvidence).max(WALKTHROUGH_LIMITS.externalEvidence),
     sessions: z.array(text(128)).max(20),
   })
   .strict();

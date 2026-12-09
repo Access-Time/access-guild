@@ -9,10 +9,10 @@ A self-hosted AI development factory. Its agents are built on Eve and run in Doc
 
 ## Agents
 
-| Agent                                   | Does                                                                                                       |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| [Reviewer](agents/reviewer/README.md)   | Reviews pull requests against the repository's own rules and linked requirements. Read-only.               |
-| [Explainer](agents/explainer/README.md) | Writes a walkthrough of each pull request for people: what changed, how it works and the risks. Read-only. |
+| Agent                                   | Does                                                                                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| [Reviewer](agents/reviewer/README.md)   | Reviews pull requests against the repository's own rules and linked requirements. Read-only.            |
+| [Explainer](agents/explainer/README.md) | Writes a walkthrough of each pull request for people: a visual summary and the merge danger. Read-only. |
 
 ## How it fits together
 

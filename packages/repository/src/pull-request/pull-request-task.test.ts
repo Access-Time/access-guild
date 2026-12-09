@@ -37,7 +37,7 @@ const contract: AgentContract<PullRequestSubject, Note, WalkthroughReport> = {
     parseWalkthroughReport({
       schema: WALKTHROUGH_REPORT_SCHEMA,
       binding,
-      walkthrough: { changed: fields.note, works: fields.note },
+      walkthrough: { body: fields.note },
       externalEvidence: [],
       sessions: fields.sessions,
     }),

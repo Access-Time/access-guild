@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   parseWalkthroughReport,
+  WALKTHROUGH_LIMITS,
   WALKTHROUGH_REPORT_SCHEMA,
   type WalkthroughReport,
 } from "./walkthrough-report.ts";
@@ -16,8 +17,7 @@ const report: WalkthroughReport = {
     pullRequest: { number: 2, headSha: HEAD, baseSha: "b".repeat(40) },
   },
   walkthrough: {
-    changed: "Adds a refund path to payments.",
-    works: "```mermaid\nflowchart LR\n  Request --> Refund\n```",
+    body: "Adds a refund path to payments.\n\n```mermaid\nflowchart LR\n  Request --> Refund\n```",
   },
   externalEvidence: [],
   sessions: ["ses_1"],
@@ -32,9 +32,20 @@ describe("walkthrough report accepted on an explain task", () => {
     expect(() =>
       parseWalkthroughReport({
         ...report,
-        walkthrough: { changed: "Adds refunds.", works: "```mermaid\nflowchart LR" },
+        walkthrough: { body: "```mermaid\nflowchart LR" },
       }),
     ).toThrow(/code fence/);
+  });
+
+  it("takes a body up to its limit and rejects a longer one", () => {
+    const body = (length: number) => ({ ...report, walkthrough: { body: "a".repeat(length) } });
+    expect(() => parseWalkthroughReport(body(WALKTHROUGH_LIMITS.body))).not.toThrow();
+    expect(() => parseWalkthroughReport(body(WALKTHROUGH_LIMITS.body + 1))).toThrow();
+  });
+
+  it("rejects more CI evidence than the head's one summary", () => {
+    const ci = { kind: "ci", source: "GitHub check runs", summary: "2 passed" };
+    expect(() => parseWalkthroughReport({ ...report, externalEvidence: [ci, ci] })).toThrow();
   });
 
   it("rejects a report without its binding", () => {
