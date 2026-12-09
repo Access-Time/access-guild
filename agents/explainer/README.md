@@ -70,7 +70,7 @@ The walkthrough is one GitHub comment, and GitHub refuses a comment of more than
 | CI evidence       | 1 entry: 500 for the source, 4,000 for the summary | `WALKTHROUGH_LIMITS` and `externalEvidence` |
 | The whole comment | 65,536                                             | `GITHUB_COMMENT_MAX` in the hub's publisher |
 
-The body and the CI evidence total at most 60,500 characters. The marker and the hub's lines take less than 1,000. That leaves about 4,000 characters for escaping: the publisher escapes `<`, `` ` `` and `&` outside code, which makes the text longer. When the escaped comment is still too long, the publisher cuts the body at a line break and says so in the comment. It never cuts the evidence.
+The body and the CI evidence total at most 60,500 characters. The marker and the hub's lines take less than 1,000. That leaves about 4,000 characters for escaping. Outside code, the publisher writes `<` as `&lt;`, a backtick as `&#96;`, an `&` that starts an entity as `&amp;` and a leading `~~~` as `&#126;~~`, and puts a zero-width space after an `@` that starts a mention. All of these make the text longer. When the escaped comment is still too long, the publisher cuts the body between blocks: after a whole line, or after a whole fenced block, never inside one. It says so in the comment and never cuts the evidence.
 
 The contract is in `packages/contracts/src/walkthrough-report.ts`. The model gets the limit as `maxLength` in its output schema. When you change a limit, check that the total still fits under `GITHUB_COMMENT_MAX`.
 

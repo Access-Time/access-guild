@@ -141,6 +141,23 @@ describe("publishing a completed explain task", () => {
     expect(comment).toContain("## Evidence\n\n- CI (not run by the agents)");
   });
 
+  it("cuts between blocks, never inside a code fence", async () => {
+    const block = "<<<<<<<<<<<<<<<<<<<<\n```mermaid\nflowchart LR\n  A --> B\n```";
+    const body = Array.from({ length: 900 }, () => block).join("\n");
+
+    await published({ report: explained({ body }) });
+
+    const comment = commentsOnPr()[0]?.body ?? "";
+    expect(comment.length).toBeLessThanOrEqual(65_536);
+    expect(comment.length).toBeGreaterThan(64_000);
+    const [kept] = comment.split(
+      "\n\n*The walkthrough was cut here to fit GitHub's comment limit.*",
+    );
+    expect(kept).not.toBe(comment);
+    expect(kept).toMatch(/(\n```|&lt;)$/);
+    expect((kept?.match(/^```/gm)?.length ?? 0) % 2).toBe(0);
+  });
+
   it("updates the PR's one walkthrough comment for a new head", async () => {
     await published();
     github.updatePullRequest(REPOSITORY, PR, { headSha: NEW_HEAD });

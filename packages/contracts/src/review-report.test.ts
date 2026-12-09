@@ -43,28 +43,22 @@ describe("review report accepted on a review task", () => {
     expect(parseReviewReport(JSON.parse(JSON.stringify(report)))).toEqual(report);
   });
 
-  it("reads back the review summary and the explainer's walkthrough", () => {
-    const explained: ReviewReport = {
+  it("reads back the review summary", () => {
+    const summarized: ReviewReport = {
       ...report,
       summary: "A zero refund reaches the payment provider.",
-      walkthrough: {
-        body: "Adds a refund path to payments.\n\n```mermaid\nflowchart LR\n  A[refund] --> B[provider]\n```\nThe refund calls the provider.",
-      },
     };
-    expect(parseReviewReport(JSON.parse(JSON.stringify(explained)))).toEqual(explained);
+    expect(parseReviewReport(JSON.parse(JSON.stringify(summarized)))).toEqual(summarized);
   });
 
-  it("still reads a report without a summary or walkthrough", () => {
-    expect(parseReviewReport(JSON.parse(JSON.stringify(report))).walkthrough).toBeUndefined();
+  it("still reads a report without a summary", () => {
+    expect(parseReviewReport(JSON.parse(JSON.stringify(report))).summary).toBeUndefined();
   });
 
-  it("rejects a walkthrough with an unclosed code fence, which would swallow the rest of the comment", () => {
+  it("rejects a walkthrough, which only an explain task returns", () => {
     expect(() =>
-      parseReviewReport({
-        ...report,
-        walkthrough: { body: "```mermaid\nflowchart LR\n  A --> B" },
-      }),
-    ).toThrow(/code fence/);
+      parseReviewReport({ ...report, walkthrough: { body: "Adds refunds." } }),
+    ).toThrow();
   });
 
   it("rejects a confidence outside 1 to 5 or not a whole number", () => {

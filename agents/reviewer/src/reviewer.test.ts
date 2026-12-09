@@ -663,7 +663,7 @@ describe("summary", () => {
 
   it("asks the agent to remove a walkthrough from its report, since a review report carries none", async () => {
     repo = createFixtureRepository();
-    const walkthrough = { changed: "refund() takes dollars.", works: "It multiplies by 100." };
+    const walkthrough = { body: "## Summary\n\nrefund() takes dollars." };
     const { result, input } = await analyze(repo, (message) => ({
       calls: message.turn === 0 ? thoroughReading() : [],
       result: message.turn === 0 ? { ...failingResult, walkthrough } : failingResult,
@@ -671,7 +671,7 @@ describe("summary", () => {
 
     expect(eve?.messages).toHaveLength(2);
     expect(eve?.messages[1]?.message).toMatch(/walkthrough/);
-    expect(accepted(result, input).walkthrough).toBeUndefined();
+    expect(accepted(result, input)).not.toHaveProperty("walkthrough");
   });
 });
 
