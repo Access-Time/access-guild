@@ -90,8 +90,7 @@ const review = {
 };
 
 const walkthrough = {
-  changed: "refund() now takes dollars instead of cents.",
-  works: "`src/payments.ts` multiplies the dollar amount by 100.",
+  body: "refund() now takes dollars instead of cents. `src/payments.ts` multiplies the dollar amount by 100.",
 };
 
 const scripts: Record<string, ModelScript> = {
@@ -320,7 +319,7 @@ describe("local acceptance: the whole pipeline on a local Convex backend", () =>
     expect(comments[0]?.body).toContain(
       `access-guild:pr-walkthrough repository=${REPOSITORY} pr=${FIRST_PR}`,
     );
-    expect(comments[0]?.body).toContain(walkthrough.changed);
+    expect(comments[0]?.body).toContain(walkthrough.body);
 
     expect(await eventPath(reviewTask)).toEqual(PUBLISHED_PATH);
     expect(await eventPath(await taskOf(FIRST_PR, "explain"))).toEqual(PUBLISHED_PATH);

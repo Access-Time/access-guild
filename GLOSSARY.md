@@ -49,7 +49,7 @@ _Avoid_: Review request
 What a task works on, as its event source describes it. The `source` field names its shape. The only subject is `github-pull-request`: the repository, the PR, its pinned head and base, the webhook delivery and the requirement references. The hub keys its tasks by the subject's key (`github:<repository id>:pr:<number>`) and version (the head SHA). A new event source adds one subject shape in `packages/contracts/src/subjects/`, its validators in `apps/hub/src/schema/`, one entry in `apps/hub/src/schema/sources.ts` and one case in `subjectIdentity`.
 
 **Explain task**:
-A Board task (`kind=explain`) to write the walkthrough of one fixed PR head. The hub admits it next to the review task, on its own. The explainer agent works it and returns a walkthrough report (`walkthrough-report/v1`). It never blocks or waits for the review.
+A Board task (`kind=explain`) to write the walkthrough of one fixed PR head. The hub admits it next to the review task, on its own. The explainer agent works it and returns a walkthrough report (`walkthrough-report/v2`). It never blocks or waits for the review.
 
 **Repository snapshot**:
 The exact base and head commits one attempt reads, pinned by SHA. Reads go through git's object store. Nothing is checked out or run, and a missing head is never replaced by another commit. The agent removes its pins and attempt records after 7 days.
@@ -81,7 +81,10 @@ A message the reviewer's code sends back to the review session when the agent's 
 _Avoid_: Retry (that word names a new attempt)
 
 **Walkthrough**:
-The explainer agent's account of a change for people, from the explain task. It sees the diff but not the findings, and judges nothing. The hub's publisher keeps one walkthrough comment for each PR, and updates that comment for each new head.
+The explainer agent's account of a change for people, from the explain task, in the shape of a PR body: Markdown with a visual summary and the merge danger, with the CI evidence that the hub adds. It sees the diff but not the findings, and judges nothing. The hub's publisher keeps one walkthrough comment for each PR, and updates that comment for each new head.
+
+**Merge danger**:
+The part of a walkthrough that describes what merging could do: the door (one-way when the change is hard to walk back, two-way when a revert undoes it) and the blast radius. It describes and gives no verdict. Merge confidence is the reviewer's.
 
 **Superseded review task**:
 A review or explain task whose subject version is no longer the current one, such as a head that is no longer the PR's head. The hub marks it with the newer version (`supersededBy`) and cancels it unless it already completed. Its result is never published as the current review or walkthrough.

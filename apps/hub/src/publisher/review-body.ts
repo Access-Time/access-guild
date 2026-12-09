@@ -4,6 +4,8 @@ import type { PullRequestFile, ReviewComment } from "../github/github-app.ts";
 
 const MAX_BODY = 60_000;
 const MAX_COMMENT = 16_000;
+const GITHUB_COMMENT_MAX = 65_536;
+const BODY_CUT = "*The walkthrough was cut here to fit GitHub's comment limit.*";
 
 export interface RenderedReview {
   body: string;
@@ -411,7 +413,7 @@ export function walkthroughMarker(repository: string, pullRequest: number): stri
 }
 
 export function renderWalkthrough({
-  walkthrough,
+  walkthrough: { body },
   externalEvidence: ci,
   headSha: head,
   marker,
@@ -419,27 +421,36 @@ export function renderWalkthrough({
   headSha: string;
   marker: string;
 }): string {
-  return [
-    `<!-- ${marker} -->`,
-    "### 🧭 What this PR does",
-    `<sub>The explainer agent's reading of the diff at \`${head.slice(0, 7)}\`, updated for each new head. Nothing was run.</sub>`,
-    "",
-    "#### What changed and why",
-    "",
-    safe(walkthrough.changed),
-    "",
-    "#### How it works",
-    "",
-    safe(walkthrough.works),
-    "",
-    "#### Evidence",
-    "",
-    ...(ci.length > 0
-      ? ci.map(
-          (entry) =>
-            `- CI (not run by the agents), ${safeInline(entry.source)}: ${safeInline(entry.summary)}`,
-        )
-      : ["- No CI results were available for this head."]),
-    ...(walkthrough.risks ? ["", "#### Risks and follow-up", "", safe(walkthrough.risks)] : []),
-  ].join("\n");
+  const compose = (shownBody: string) =>
+    [
+      `<!-- ${marker} -->`,
+      `<sub>🧭 The explainer agent's reading of the diff at \`${head.slice(0, 7)}\`, updated for each new head. Nothing was run.</sub>`,
+      "",
+      shownBody,
+      "",
+      "## Evidence",
+      "",
+      ...(ci.length > 0
+        ? ci.map(
+            (entry) =>
+              `- CI (not run by the agents), ${safeInline(entry.source)}: ${safeInline(entry.summary)}`,
+          )
+        : ["- No CI results were available for this head."]),
+    ].join("\n");
+  const full = compose(safe(body));
+  if (full.length <= GITHUB_COMMENT_MAX) return full;
+  const cut = (length: number) => compose(`${safe(cutAtLine(body, length))}\n\n${BODY_CUT}`);
+  let [low, top] = [0, body.length];
+  while (low < top) {
+    const mid = Math.ceil((low + top) / 2);
+    if (cut(mid).length <= GITHUB_COMMENT_MAX) low = mid;
+    else top = mid - 1;
+  }
+  return cut(low);
+}
+
+function cutAtLine(text: string, length: number): string {
+  const kept = text.slice(0, length);
+  const lineEnd = kept.lastIndexOf("\n");
+  return lineEnd === -1 ? kept : kept.slice(0, lineEnd);
 }

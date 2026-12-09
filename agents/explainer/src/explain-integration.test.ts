@@ -74,8 +74,7 @@ const reading = [
 ];
 
 const walkthrough = {
-  changed: "refund() now takes dollars instead of cents.",
-  works: "`src/payments.ts` multiplies the dollar amount by 100.",
+  body: "refund() now takes dollars instead of cents. `src/payments.ts` multiplies the dollar amount by 100.",
 };
 
 async function startExplainer(sourceFor?: RepositorySourceFor) {

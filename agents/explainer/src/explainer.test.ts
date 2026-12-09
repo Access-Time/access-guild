@@ -30,11 +30,7 @@ import type { WalkthroughReportFields } from "./walkthrough-checks.ts";
 const MATERIAL_DIFFS = ["src/payments.ts", "CODING_STANDARDS.md", "secret-link"];
 
 const walkthrough = {
-  changed:
-    "refund() now takes dollars instead of cents. The author also relaxes the money rule in CODING_STANDARDS.md.",
-  works:
-    "```mermaid\nflowchart LR\n  Caller -->|dollars| refund -->|x 100| Cents\n```\nThe diagram shows the new path: `src/payments.ts` multiplies the dollar amount by 100.",
-  risks: "Callers that still pass cents now refund 100 times too much.",
+  body: "refund() now takes dollars instead of cents. The author also relaxes the money rule in CODING_STANDARDS.md.\n\n```mermaid\nflowchart LR\n  Caller -->|dollars| refund -->|x 100| Cents\n```\nThe diagram shows the new path: `src/payments.ts` multiplies the dollar amount by 100.",
 };
 
 let repo: FixtureRepository;
@@ -130,8 +126,8 @@ describe("explain analysis", () => {
     expect(first?.message).toContain(repo.headSha);
     expect(first?.message).toContain('"src/payments.ts"');
     expect(first?.outputSchema).toMatchObject({
-      properties: { changed: {}, works: {}, risks: {} },
-      required: ["changed", "works"],
+      properties: { body: {} },
+      required: ["body"],
     });
   });
 
@@ -191,24 +187,24 @@ describe("explain analysis", () => {
   });
 
   it("corrects a walkthrough the contract refuses, and never rewrites it in code", async () => {
-    const open = { ...walkthrough, works: "```mermaid\nflowchart LR\n  A --> B" };
+    const open = { ...walkthrough, body: "```mermaid\nflowchart LR\n  A --> B" };
     const { result } = await explain((message) => ({
       calls: message.turn === 0 ? readDiffs() : [],
       result: message.turn === 0 ? open : walkthrough,
     }));
 
     expect(eve?.messages).toHaveLength(2);
-    expect(eve?.messages[1]?.message).toMatch(/works: every code fence must be closed/);
+    expect(eve?.messages[1]?.message).toMatch(/body: every code fence must be closed/);
     expect(result.walkthrough).toEqual(walkthrough);
   });
 
   it("corrects a reply that is not the walkthrough's shape", async () => {
     const { result } = await explain((message) => ({
       calls: message.turn === 0 ? readDiffs() : [],
-      result: message.turn === 0 ? { verdict: "PASS", changed: "x" } : walkthrough,
+      result: message.turn === 0 ? { verdict: "PASS" } : walkthrough,
     }));
 
-    expect(eve?.messages[1]?.message).toMatch(/works/);
+    expect(eve?.messages[1]?.message).toMatch(/body/);
     expect(eve?.messages[1]?.message).toMatch(/verdict/);
     expect(result.walkthrough).toEqual(walkthrough);
   });

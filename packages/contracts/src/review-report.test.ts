@@ -48,10 +48,7 @@ describe("review report accepted on a review task", () => {
       ...report,
       summary: "A zero refund reaches the payment provider.",
       walkthrough: {
-        changed: "Adds a refund path to payments.",
-        works:
-          "```mermaid\nflowchart LR\n  A[refund] --> B[provider]\n```\nThe refund calls the provider.",
-        risks: "Refunds of zero are not validated.",
+        body: "Adds a refund path to payments.\n\n```mermaid\nflowchart LR\n  A[refund] --> B[provider]\n```\nThe refund calls the provider.",
       },
     };
     expect(parseReviewReport(JSON.parse(JSON.stringify(explained)))).toEqual(explained);
@@ -65,7 +62,7 @@ describe("review report accepted on a review task", () => {
     expect(() =>
       parseReviewReport({
         ...report,
-        walkthrough: { changed: "Adds refunds.", works: "```mermaid\nflowchart LR\n  A --> B" },
+        walkthrough: { body: "```mermaid\nflowchart LR\n  A --> B" },
       }),
     ).toThrow(/code fence/);
   });

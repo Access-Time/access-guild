@@ -33,7 +33,7 @@ export function explainTaskType(): ExplainTaskType {
       parseWalkthroughReport({
         schema: WALKTHROUGH_REPORT_SCHEMA,
         binding,
-        walkthrough: { changed: output.text, works: output.text },
+        walkthrough: { body: output.text },
         externalEvidence: [],
         sessions: output.sessions ?? [],
       }),

@@ -67,9 +67,7 @@ export function walkthroughReport(bound: ReportBound): WalkthroughReport {
     schema: WALKTHROUGH_REPORT_SCHEMA,
     binding: bindingOf(bound),
     walkthrough: {
-      changed: "Adds a refund path to payments.",
-      works: "The refund calls the provider.",
-      risks: "Zero refunds are not validated.",
+      body: "## Summary\n\nAdds a refund path to payments.\n\n## Merge Danger\n\n**Door:** two-way",
     },
     externalEvidence: [],
     sessions: ["ses_explain_1"],
