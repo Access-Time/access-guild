@@ -439,18 +439,23 @@ export function renderWalkthrough({
     ].join("\n");
   const full = compose(safe(body));
   if (full.length <= GITHUB_COMMENT_MAX) return full;
-  const cut = (length: number) => compose(`${safe(cutAtLine(body, length))}\n\n${BODY_CUT}`);
-  let [low, top] = [0, body.length];
+  const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const ends = blockEnds(lines);
+  const cut = (end: number) => compose(`${safe(lines.slice(0, end).join("\n"))}\n\n${BODY_CUT}`);
+  let [low, top] = [0, ends.length - 1];
   while (low < top) {
     const mid = Math.ceil((low + top) / 2);
-    if (cut(mid).length <= GITHUB_COMMENT_MAX) low = mid;
+    if (cut(ends[mid] ?? 0).length <= GITHUB_COMMENT_MAX) low = mid;
     else top = mid - 1;
   }
-  return cut(low);
+  return cut(ends[low] ?? 0);
 }
 
-function cutAtLine(text: string, length: number): string {
-  const kept = text.slice(0, length);
-  const lineEnd = kept.lastIndexOf("\n");
-  return lineEnd === -1 ? kept : kept.slice(0, lineEnd);
+function blockEnds(lines: readonly string[]): number[] {
+  const ends = [0];
+  for (let at = 0; at < lines.length; at++) {
+    at = closingFence(lines, at) ?? at;
+    ends.push(at + 1);
+  }
+  return ends;
 }

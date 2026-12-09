@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { externalEvidence, reportBinding } from "./report-binding.ts";
-import { walkthrough } from "./walkthrough-report.ts";
 
 export const REVIEW_REPORT_SCHEMA = "access-guild.review-report/v1";
 
@@ -148,7 +147,6 @@ export const reviewReport = z
     confidence: z.object({ score: z.number().int().min(1).max(5), rationale: text() }).strict(),
     explanation: text(),
     summary: text(600).optional(),
-    walkthrough: walkthrough.optional(),
     coverage: z
       .object({
         standards: z.enum(["performed", "not-performed"]),
