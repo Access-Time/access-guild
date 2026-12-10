@@ -115,7 +115,7 @@ Once, for the hub and the sources:
 
 ### Deploy the hub and set up sources (once)
 
-1. [Make the GitHub App](docs/setup.md#step-3-make-the-github-app): the event source. It sends signed pull request events and lets the hub post results.
+1. [Make the GitHub App](docs/setup.md#step-3-make-the-github-app): the event source. It sends signed pull request and PR comment events and lets the hub post results.
 2. [Deploy the hub](docs/setup.md#step-4-deploy-the-hub): deploy its functions, set its environment variables and point the App's webhook to it.
 3. [Make machine keys](docs/setup.md#step-5-make-machine-keys): one for each role on each machine.
 

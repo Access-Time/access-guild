@@ -335,6 +335,8 @@ Pause the agents before an update. The pause is kept across restarts and reboots
 
 To update the hub, merge to `master`, or run `pnpm factory hub-deploy` again. Tasks, events and machine keys stay.
 
+If your GitHub App was made before re-reviews, deploy the hub version that handles `/review`, and update the agents in the same window. Then, in the App, open **Permissions & events → Subscribe to events**, tick **Issue comment** and save. Without it, a `/review` comment on a PR does nothing. The App needs no new permission.
+
 ## Cut over from the Vercel bridge
 
 Do this once, when you move a factory that ran on the Vercel bridge and Vercel Board to the hub. Board starts empty. Nothing is copied from Vercel Board.
