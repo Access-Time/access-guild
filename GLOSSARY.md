@@ -91,8 +91,12 @@ A review or explain task whose subject version is no longer the current one, suc
 _Avoid_: Stale task
 
 **Review retry**:
-A new task for a head whose last task of the same kind failed. Closing and reopening the PR is the only way to ask for one. It retries only the kind that failed. Nothing retries a failed task on its own.
+A new task for a head whose last task of the same kind failed. Closing and reopening the PR asks for one. It retries only the kind that failed. Nothing retries a failed task on its own. To review a head again for any other reason, ask for a re-review.
 _Avoid_: Rerun
+
+**Re-review**:
+A review task that a person with write access asks for on the PR's current head, with a `/review` comment on the PR. Its trigger is `manual`, so it never shares a request id with the automatic review of that head. Its review is published as another GitHub review. It runs only the review, never the explain task. While a review task of that head is still open, the hub admits no re-review and tells the person why.
+_Avoid_: Rerun, review retry (that word names the close and reopen path after a failure)
 
 ## Hub
 
