@@ -83,41 +83,30 @@ export async function admitReReview(
   const { admitted } = admission;
   const ids = { taskId: admitted.task, requestId: admitted.key };
 
-  const followed = await supersedeBehindCurrentHead(
+  const supersession = await supersedeBehindCurrentHead(
     intake,
     token,
     new Map([["review", [...admitted.otherVersions, admitted.task]]]),
     context,
     ids,
   );
-  if (isAdmission(followed)) return followed;
-  if (followed.superseded.includes(admitted.task)) {
-    return result(200, "superseded", { ...ids, supersededBy: followed.head });
+  if (isAdmission(supersession)) return supersession;
+  if (supersession.superseded.includes(admitted.task)) {
+    return result(200, "superseded", { ...ids, supersededBy: supersession.head });
   }
   const reaction = await acknowledge(intake, context);
-  return result(202, "admitted", { ...ids, superseded: followed.superseded, reaction });
+  return result(202, "admitted", { ...ids, superseded: supersession.superseded, reaction });
 }
 
-async function acknowledge(
-  { installationId, repository, command }: ReReviewIntake,
-  { github, deadline }: AdmissionContext,
-): Promise<string> {
-  try {
-    await withinDeadline(
-      (async () => {
-        const token = await github.installationToken(
-          installationId,
-          repository.id,
-          ACKNOWLEDGEMENT_PERMISSIONS,
-        );
-        await github.addIssueCommentReaction(token, repository.fullName, command.commentId, "eyes");
-      })(),
-      deadline,
-    );
-    return "eyes";
-  } catch (error) {
-    return `failed: ${error instanceof Error ? error.message : "unknown error"}`;
-  }
+function acknowledge(intake: ReReviewIntake, context: AdmissionContext): Promise<string> {
+  return asApp(intake, context, "eyes", (token) =>
+    context.github.addIssueCommentReaction(
+      token,
+      intake.repository.fullName,
+      intake.command.commentId,
+      "eyes",
+    ),
+  );
 }
 
 async function refuseOpenReview(
@@ -150,29 +139,36 @@ function runningTimes(open: OpenReview & { state: "claimed" }): string {
     : `${started} and ends by ${at(open.deadline)} at the latest`;
 }
 
-async function replyTo(
-  { installationId, repository, number }: ReReviewIntake,
+function replyTo(intake: ReReviewIntake, context: AdmissionContext, text: string): Promise<string> {
+  return asApp(intake, context, "posted", (token) =>
+    context.github.createIssueComment(
+      token,
+      intake.repository.fullName,
+      intake.number,
+      `${COMMAND_QUOTE}\n\n${text}`,
+    ),
+  );
+}
+
+async function asApp(
+  { installationId, repository }: ReReviewIntake,
   { github, deadline }: AdmissionContext,
-  text: string,
+  done: string,
+  act: (token: string) => Promise<unknown>,
 ): Promise<string> {
   try {
     await withinDeadline(
-      (async () => {
-        const token = await github.installationToken(
-          installationId,
-          repository.id,
-          ACKNOWLEDGEMENT_PERMISSIONS,
-        );
-        await github.createIssueComment(
-          token,
-          repository.fullName,
-          number,
-          `${COMMAND_QUOTE}\n\n${text}`,
-        );
-      })(),
+      (async () =>
+        act(
+          await github.installationToken(
+            installationId,
+            repository.id,
+            ACKNOWLEDGEMENT_PERMISSIONS,
+          ),
+        ))(),
       deadline,
     );
-    return "posted";
+    return done;
   } catch (error) {
     return `failed: ${error instanceof Error ? error.message : "unknown error"}`;
   }
