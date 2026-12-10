@@ -221,7 +221,7 @@ In the GitHub App, open **General**:
 
 1. Turn **Webhook → Active** on.
 2. Set the webhook URL to `https://<deployment>.convex.site/github/webhook`. Check that the secret is still there.
-3. Under **Permissions & events → Subscribe to events**, tick **Pull request** and **Issue comment**. The hub takes a `/review` comment on a PR as a request for a re-review. It reads the sender's permission with **Metadata** and puts 👀 on the comment with **Pull requests** write.
+3. Under **Permissions & events → Subscribe to events**, tick **Pull request** and **Issue comment**. The hub takes a `/review` comment on a PR as a request for a re-review. It reads the sender's permission with **Metadata**. With **Pull requests** write, it puts 👀 on the comment or replies on the PR when it admits no task.
 4. Save.
 
 Check: in the GitHub App, **Advanced → Recent deliveries** shows no failed delivery. If GitHub sent a `ping`, the hub answered it with 200.

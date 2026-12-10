@@ -1,20 +1,24 @@
 import type { WalkthroughReport } from "@access-guild/contracts/walkthrough-report";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { storedTask, taskEvents } from "../../testing/board.ts";
+import { deliver, issueCommentEvent } from "../../testing/deliveries.ts";
 import { APP_SLUG, type GitHubDouble, gitHubDouble } from "../../testing/github-double.ts";
 import { connectGitHubDouble, disconnectGitHubDouble } from "../../testing/github-environment.ts";
 import { type HubTest, hubTest } from "../../testing/hub.ts";
 import {
   addReviewedPullRequest,
+  BASE,
   type CompletedOptions,
   captureLogs,
   changeTask,
   completedTask,
   deliveryRows,
   HEAD,
+  INSTALLATION,
   NEW_HEAD,
   PR,
   REPOSITORY,
+  REPOSITORY_ID,
   runDue,
 } from "../../testing/publications.ts";
 import { type ReportBound, walkthroughReport } from "../../testing/reports.ts";
@@ -108,6 +112,36 @@ describe("publishing a completed explain task", () => {
     });
     expect(github.reviews(REPOSITORY, PR)).toEqual([]);
     expect(github.reactions(REPOSITORY, PR)).toEqual([]);
+  });
+
+  it("never takes a /review reply for the walkthrough comment", async () => {
+    addReviewedPullRequest(github, { state: "closed" });
+    github.grantRole(REPOSITORY, "maintainer", "write");
+    const command = {
+      id: github.addIssueComment(REPOSITORY, PR, { body: "/review", login: "maintainer" }),
+      body: "/review",
+      sender: "maintainer",
+    };
+    const pr = {
+      owner: "acme",
+      repo: "web",
+      repositoryId: REPOSITORY_ID,
+      number: PR,
+      headSha: HEAD,
+      baseSha: BASE,
+    };
+    await deliver(t, issueCommentEvent(pr, command, { installationId: INSTALLATION }), {
+      event: "issue_comment",
+    });
+    const [, reply] = commentsOnPr();
+    addReviewedPullRequest(github);
+
+    await published();
+
+    const comments = commentsOnPr();
+    expect(comments).toHaveLength(3);
+    expect(comments[1]).toEqual(reply);
+    expect(comments[2]?.body).toContain(MARKER);
   });
 
   it("says when no CI results were available", async () => {

@@ -23,7 +23,20 @@ export const admitTask = internalMutation({
 
 export const admitReReview = internalMutation({
   args: { request: taskRequestDraft },
-  returns: admittedTask,
+  returns: v.union(
+    v.object({ admitted: admittedTask }),
+    v.object({
+      open: v.union(
+        v.object({ task: v.id("tasks"), state: v.literal("ready") }),
+        v.object({
+          task: v.id("tasks"),
+          state: v.literal("claimed"),
+          startedAt: v.optional(v.number()),
+          deadline: v.optional(v.number()),
+        }),
+      ),
+    }),
+  ),
   handler: (ctx, { request }) => admitManualReview(ctx.db, { request, now: Date.now() }),
 });
 

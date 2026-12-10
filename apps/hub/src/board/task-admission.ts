@@ -2,6 +2,7 @@ import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import type { TaskRequest } from "@access-guild/contracts/task-request";
 import type { Doc, Id } from "../../convex/_generated/dataModel.js";
 import type { DatabaseReader, DatabaseWriter } from "../../convex/_generated/server.js";
+import { deadlineOf } from "./budget.ts";
 import { type SubjectVersion, subjectIdentity } from "./subject-identity.ts";
 
 export type TaskRequestDraft = Omit<TaskRequest, "requestId">;
@@ -94,9 +95,40 @@ export async function admitTask(
   return { task: id, key, state: "ready", otherVersions };
 }
 
-export function admitReReview(
+export type OpenReview =
+  | { task: Id<"tasks">; state: "ready" }
+  | { task: Id<"tasks">; state: "claimed"; startedAt?: number; deadline?: number };
+
+export type ReReviewAdmission = { admitted: AdmittedTask } | { open: OpenReview };
+
+function openReview(task: Doc<"tasks">): OpenReview | undefined {
+  if (task.state === "ready") return { task: task._id, state: "ready" };
+  if (task.state !== "claimed") return undefined;
+  const deadline = deadlineOf(task.budget);
+  return {
+    task: task._id,
+    state: "claimed",
+    ...(task.budget.startedAt === undefined ? {} : { startedAt: task.budget.startedAt }),
+    ...(deadline === undefined ? {} : { deadline }),
+  };
+}
+
+export async function admitReReview(
   db: DatabaseWriter,
   { request, now }: { request: TaskRequestDraft; now: number },
-): Promise<AdmittedTask> {
-  return admitTask(db, { kind: "review", request, now });
+): Promise<ReReviewAdmission> {
+  const identity = subjectIdentity(request.subject);
+  const key = taskKey(request, "review", 0);
+  const sameCommand = await db
+    .query("tasks")
+    .withIndex("by_key", (q) => q.eq("key", key))
+    .unique();
+  if (sameCommand === null) {
+    const open = (await subjectTasks(db, "review", identity.subjectKey))
+      .filter((task) => task.version === identity.version)
+      .map(openReview)
+      .find((task) => task !== undefined);
+    if (open !== undefined) return { open };
+  }
+  return { admitted: await admitTask(db, { kind: "review", request, now }) };
 }
