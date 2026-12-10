@@ -161,20 +161,42 @@ describe("re-review keys", () => {
       reReviewKey(command.id),
     ]);
   });
+});
 
-  it("keeps the automatic review's retry chain apart from re-reviews", async () => {
+describe("a review retry after a re-review", () => {
+  it("retries the review when the last review task of the head was a failed re-review", async () => {
     await deliver(t, pullRequestEvent(OPENED));
     await endTasks("completed");
-    await sendCommand(comment());
-    await endTasks("failed", (task) => task.request.trigger.kind === "manual");
+    const command = comment();
+    await sendCommand(command);
+    await endTasks("failed");
 
     const response = await deliver(t, pullRequestEvent(OPENED, { action: "reopened" }));
 
     expect(await response.json()).toMatchObject({
       outcome: "admitted",
-      requestId: `${SUBJECT_KEY}@${HEAD}:automatic`,
+      requestId: `${SUBJECT_KEY}@${HEAD}:automatic:retry-1`,
     });
-    expect(await tasksOf("review")).toHaveLength(2);
+    expect((await tasksOf("review")).map((task) => [task.key, task.state])).toEqual([
+      [`${SUBJECT_KEY}@${HEAD}:automatic`, "completed"],
+      [reReviewKey(command.id), "failed"],
+      [`${SUBJECT_KEY}@${HEAD}:automatic:retry-1`, "ready"],
+    ]);
+  });
+
+  it("retries nothing when a re-review completed after the automatic review failed", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    await endTasks("failed");
+    const command = comment();
+    await sendCommand(command);
+    await endTasks("completed");
+
+    await deliver(t, pullRequestEvent(OPENED, { action: "reopened" }));
+
+    expect((await tasksOf("review")).map((task) => [task.key, task.state])).toEqual([
+      [`${SUBJECT_KEY}@${HEAD}:automatic`, "failed"],
+      [reReviewKey(command.id), "completed"],
+    ]);
   });
 });
 
