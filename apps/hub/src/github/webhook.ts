@@ -7,11 +7,13 @@ import {
   withinDeadline,
 } from "./admission.ts";
 import { type GitHubConfig, HubConfigError } from "./github-config.ts";
+import type { ReReviewIntake } from "./re-review.ts";
 import { verifyWebhookSignature } from "./signature.ts";
 
 export interface WebhookOptions {
   config: () => GitHubConfig;
   admit: (intake: AdmissionIntake, deadlineAt: number) => Promise<Admission>;
+  admitReReview: (intake: ReReviewIntake, deadlineAt: number) => Promise<Admission>;
   deadlineMs?: number;
   now?: () => number;
   log?: (entry: Record<string, unknown>) => void;
@@ -21,16 +23,32 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const DEFAULT_DEADLINE_MS = 8_000;
 const DELIVERY_ID = /^[A-Za-z0-9-]{1,100}$/;
 const ADMITTING_ACTIONS = new Set(["opened", "reopened", "ready_for_review", "synchronize"]);
+const REVIEW_COMMAND = "/review";
+
+const deliveredRepository = z.object({
+  id: z.number().int().positive(),
+  full_name: z.string(),
+  html_url: z.string(),
+});
+const deliveredInstallation = z.object({ id: z.number().int().positive() });
 
 const pullRequestDelivery = z.object({
   action: z.string(),
   number: z.number().int().positive(),
-  repository: z.object({
-    id: z.number().int().positive(),
-    full_name: z.string(),
-    html_url: z.string(),
+  repository: deliveredRepository,
+  installation: deliveredInstallation,
+});
+
+const issueCommentDelivery = z.object({
+  action: z.string(),
+  issue: z.object({
+    number: z.number().int().positive(),
+    pull_request: z.object({}).nullable().optional(),
   }),
-  installation: z.object({ id: z.number().int().positive() }),
+  comment: z.object({ id: z.number().int().positive(), body: z.string().nullable() }),
+  sender: z.object({ login: z.string().min(1) }),
+  repository: deliveredRepository,
+  installation: deliveredInstallation,
 });
 
 interface Decision {
@@ -39,13 +57,11 @@ interface Decision {
   reason: string;
 }
 
-function parsePullRequestDelivery(
-  body: Uint8Array,
-): z.infer<typeof pullRequestDelivery> | Decision {
+function parseDelivery<T>(body: Uint8Array, schema: z.ZodType<T>, event: string): T | Decision {
   const malformed: Decision = {
     status: 400,
     outcome: "rejected",
-    reason: "malformed pull_request payload",
+    reason: `malformed ${event} payload`,
   };
   let json: unknown;
   try {
@@ -53,12 +69,55 @@ function parsePullRequestDelivery(
   } catch {
     return malformed;
   }
-  const parsed = pullRequestDelivery.safeParse(json);
-  if (!parsed.success) return malformed;
-  if (!ADMITTING_ACTIONS.has(parsed.data.action)) {
-    return { status: 200, outcome: "ignored", reason: `action ${parsed.data.action} not handled` };
+  const parsed = schema.safeParse(json);
+  return parsed.success ? parsed.data : malformed;
+}
+
+function ignored(reason: string): Decision {
+  return { status: 200, outcome: "ignored", reason };
+}
+
+function isDecision(value: object): value is Decision {
+  return "outcome" in value && "status" in value;
+}
+
+function parsePullRequestDelivery(
+  body: Uint8Array,
+): z.infer<typeof pullRequestDelivery> | Decision {
+  const delivery = parseDelivery(body, pullRequestDelivery, "pull_request");
+  if (isDecision(delivery)) return delivery;
+  if (!ADMITTING_ACTIONS.has(delivery.action)) {
+    return ignored(`action ${delivery.action} not handled`);
   }
-  return parsed.data;
+  return delivery;
+}
+
+function parseReviewCommand(body: Uint8Array): z.infer<typeof issueCommentDelivery> | Decision {
+  const delivery = parseDelivery(body, issueCommentDelivery, "issue_comment");
+  if (isDecision(delivery)) return delivery;
+  if (delivery.action !== "created") return ignored(`action ${delivery.action} not handled`);
+  if (!delivery.issue.pull_request) return ignored("comment not on a pull request");
+  if ((delivery.comment.body ?? "").trim().toLowerCase() !== REVIEW_COMMAND) {
+    return ignored("comment is not a review command");
+  }
+  return delivery;
+}
+
+function intakeOf(
+  delivery: z.infer<typeof pullRequestDelivery | typeof issueCommentDelivery>,
+  number: number,
+  webhook: Pick<AdmissionIntake["webhook"], "event" | "deliveryId" | "receivedAt">,
+): AdmissionIntake {
+  return {
+    number,
+    repository: {
+      id: delivery.repository.id,
+      fullName: delivery.repository.full_name,
+      url: delivery.repository.html_url,
+    },
+    installationId: delivery.installation.id,
+    webhook: { ...webhook, action: delivery.action, installationId: delivery.installation.id },
+  };
 }
 
 export function createWebhookHandler(
@@ -103,41 +162,44 @@ export function createWebhookHandler(
     }
 
     if (event === "ping") return finish(200, "ignored", { reason: "ping" });
-    if (event !== "pull_request") return finish(200, "ignored", { reason: "event not handled" });
-
-    const delivery = parsePullRequestDelivery(body);
-    if ("status" in delivery) {
-      return finish(delivery.status, delivery.outcome, { reason: delivery.reason });
-    }
-    const intake: AdmissionIntake = {
-      number: delivery.number,
-      repository: {
-        id: delivery.repository.id,
-        fullName: delivery.repository.full_name,
-        url: delivery.repository.html_url,
-      },
-      installationId: delivery.installation.id,
-      webhook: {
-        event: "pull_request",
-        action: delivery.action,
-        deliveryId,
-        installationId: delivery.installation.id,
-        receivedAt: new Date(receivedAt).toISOString(),
-      },
-    };
-    try {
-      const admission = await withinDeadline(
-        options.admit(intake, receivedAt + deadlineMs),
-        deadline,
-      );
-      return finish(admission.status, admission.outcome, admission.details);
-    } catch (error) {
-      if (error instanceof DeadlineExceeded) {
-        return finish(503, "failed", {
-          reason: "admission did not finish in time; retry the delivery",
-        });
+    const metadata = { deliveryId, receivedAt: new Date(receivedAt).toISOString() };
+    const settle = async (admit: Promise<Admission>, context: Record<string, unknown> = {}) => {
+      try {
+        const admission = await withinDeadline(admit, deadline);
+        return finish(admission.status, admission.outcome, { ...context, ...admission.details });
+      } catch (error) {
+        if (error instanceof DeadlineExceeded) {
+          return finish(503, "failed", {
+            ...context,
+            reason: "admission did not finish in time; retry the delivery",
+          });
+        }
+        throw error;
       }
-      throw error;
+    };
+
+    if (event === "pull_request") {
+      const delivery = parsePullRequestDelivery(body);
+      if (isDecision(delivery)) {
+        return finish(delivery.status, delivery.outcome, { reason: delivery.reason });
+      }
+      const intake = intakeOf(delivery, delivery.number, { ...metadata, event });
+      return settle(options.admit(intake, receivedAt + deadlineMs));
     }
+
+    if (event === "issue_comment") {
+      const delivery = parseReviewCommand(body);
+      if (isDecision(delivery)) {
+        return finish(delivery.status, delivery.outcome, { reason: delivery.reason });
+      }
+      const command = { commentId: delivery.comment.id, sender: delivery.sender.login };
+      const intake = {
+        ...intakeOf(delivery, delivery.issue.number, { ...metadata, event }),
+        command,
+      };
+      return settle(options.admitReReview(intake, receivedAt + deadlineMs), command);
+    }
+
+    return finish(200, "ignored", { reason: "event not handled" });
   };
 }

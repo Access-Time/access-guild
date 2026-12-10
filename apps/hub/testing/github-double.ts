@@ -41,6 +41,8 @@ export interface StoredReview {
   }[];
 }
 
+export type RepositoryRole = "admin" | "maintain" | "write" | "triage" | "read";
+
 export const APP_SLUG = "access-guild-review";
 export const GITHUB_DOUBLE_URL = "https://github.test";
 
@@ -81,7 +83,9 @@ export interface GitHubDouble {
     repository: string,
     number: number,
     comment: { body: string; login: string },
-  ): void;
+  ): number;
+  grantRole(repository: string, login: string, role: RepositoryRole): void;
+  commentReactions(repository: string, commentId: number): { content: string; login: string }[];
   issueCommentFault: number | null;
   dismissalFault: number | null;
   addReview(repository: string, number: number, review: Omit<StoredReview, "id">): void;
@@ -138,6 +142,8 @@ export function gitHubDouble(): GitHubDouble {
   type StoredComment = { id: number; body: string; login: string; edits: number };
   const issueComments = new Map<string, StoredComment[]>();
   let nextCommentId = 7000;
+  const roles = new Map<string, RepositoryRole>();
+  const commentReactions = new Map<string, { id: number; content: string; login: string }[]>();
   const listOf = <T>(store: Map<string, T[]>, repository: string, number: number): T[] => {
     const key = `${repository}#${number}`.toLowerCase();
     const found = store.get(key);
@@ -448,6 +454,60 @@ export function gitHubDouble(): GitHubDouble {
       }
     }
 
+    const commentReactionRoute = path.match(
+      /^\/repos\/([^/]+)\/([^/]+)\/issues\/comments\/(\d+)\/reactions$/,
+    );
+    if (method === "POST" && commentReactionRoute) {
+      const [, owner = "", repo = "", id = ""] = commentReactionRoute;
+      const name = `${owner}/${repo}`;
+      const grant = grantOf(request);
+      if (!grant) return send(401, { message: "Bad credentials" });
+      const pr = [...pulls.values()].find(
+        (entry) =>
+          `${entry.owner}/${entry.repo}`.toLowerCase() === name.toLowerCase() &&
+          commentsOf(name, entry.number).some((comment) => comment.id === Number(id)),
+      );
+      if (!pr || !grant.repositoryIds.has(pr.repositoryId)) {
+        return send(404, { message: "Not Found" });
+      }
+      if (double.reactionFault !== null) {
+        return send(double.reactionFault, { message: "Resource not accessible by integration" });
+      }
+      if (grant.permissions.pull_requests !== "write" && grant.permissions.issues !== "write") {
+        return send(403, { message: "Resource not accessible by integration" });
+      }
+      const listed = listOf(commentReactions, name, Number(id));
+      const login = `${APP_SLUG}[bot]`;
+      const content = String(body?.content ?? "");
+      const existing = listed.find((r) => r.content === content && r.login === login);
+      const reaction = existing ?? { id: nextReactionId++, content, login };
+      if (!existing) listed.push(reaction);
+      return send(existing ? 200 : 201, {
+        id: reaction.id,
+        content,
+        user: { login, type: "Bot" },
+      });
+    }
+
+    const permissionRoute = path.match(
+      /^\/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)\/permission$/,
+    );
+    if (method === "GET" && permissionRoute) {
+      const [, owner = "", repo = "", login = ""] = permissionRoute;
+      const repositoryId = repositoryIds.get(`${owner}/${repo}`.toLowerCase());
+      const grant = grantOf(request);
+      if (!grant) return send(401, { message: "Bad credentials" });
+      if (repositoryId === undefined || !grant.repositoryIds.has(repositoryId)) {
+        return send(404, { message: "Not Found" });
+      }
+      if (!grant.permissions.metadata) {
+        return send(403, { message: "Resource not accessible by integration" });
+      }
+      const role = roles.get(`${owner}/${repo}:${login}`.toLowerCase()) ?? "read";
+      const permission = role === "maintain" ? "write" : role === "triage" ? "read" : role;
+      return send(200, { permission, role_name: role, user: { login } });
+    }
+
     const reactionRoute = path.match(
       /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/reactions(?:\/(\d+))?$/,
     );
@@ -589,8 +649,18 @@ export function gitHubDouble(): GitHubDouble {
     issueComments: (repository, number) =>
       commentsOf(repository, number).map(({ body, login, edits }) => ({ body, login, edits })),
     addIssueComment(repository, number, comment) {
-      commentsOf(repository, number).push({ ...comment, id: nextCommentId++, edits: 0 });
+      const id = nextCommentId++;
+      commentsOf(repository, number).push({ ...comment, id, edits: 0 });
+      return id;
     },
+    grantRole(repository, login, role) {
+      roles.set(`${repository}:${login}`.toLowerCase(), role);
+    },
+    commentReactions: (repository, commentId) =>
+      listOf(commentReactions, repository, commentId).map(({ content, login }) => ({
+        content,
+        login,
+      })),
     issueCommentFault: null,
     dismissalFault: null,
     addReview(repository, number, review) {

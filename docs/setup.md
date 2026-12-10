@@ -120,15 +120,15 @@ Check: from your machine, `curl -s -o /dev/null -w '%{http_code}\n' <base URL>/m
    | Callback URL, Setup URL, OAuth    | empty; "Request user authorization" off                        |
    | Webhook → Active                  | **off for now**. You turn it on at the end of Step 4.          |
    | Webhook secret                    | the contents of `~/.access-guild/github-webhook-secret`        |
-   | Pull requests                     | Read and write (reviews, PR reactions and the walkthrough)     |
-   | Issues                            | Read-only                                                      |
+   | Pull requests                     | Read and write (reviews, reactions and the walkthrough)        |
+   | Issues                            | Read-only (the Issue comment event)                            |
    | Contents                          | Read-only                                                      |
-   | Metadata                          | Read-only                                                      |
+   | Metadata                          | Read-only (the re-review sender's permission check)            |
    | Checks, Commit statuses           | Read-only (optional)                                           |
    | Organization, account permissions | none                                                           |
    | Where can this App be installed?  | Only on this account                                           |
 
-   GitHub shows **Subscribe to events** only while the webhook is active. You subscribe to **Pull request** in Step 4.
+   GitHub shows **Subscribe to events** only while the webhook is active. You subscribe to **Pull request** and **Issue comment** in Step 4.
 
 3. Click **Create GitHub App**. Write down the **App ID**. It is not secret.
 4. Click **Generate a private key**, and move the downloaded file:
@@ -221,7 +221,7 @@ In the GitHub App, open **General**:
 
 1. Turn **Webhook → Active** on.
 2. Set the webhook URL to `https://<deployment>.convex.site/github/webhook`. Check that the secret is still there.
-3. Under **Permissions & events → Subscribe to events**, tick **Pull request**.
+3. Under **Permissions & events → Subscribe to events**, tick **Pull request** and **Issue comment**. The hub takes a `/review` comment on a PR as a request for a re-review. It reads the sender's permission with **Metadata** and puts 👀 on the comment with **Pull requests** write.
 4. Save.
 
 Check: in the GitHub App, **Advanced → Recent deliveries** shows no failed delivery. If GitHub sent a `ping`, the hub answered it with 200.
@@ -372,7 +372,7 @@ The Convex dashboard of the hub's deployment shows everything the hub does. You 
 - **A review or walkthrough was not published:** read the task's `publication` in **Data → tasks** and its last `delivery-ended` event.
   - `pending` with cause `unavailable`: GitHub did not answer. The next delivery attempt follows after 30 seconds, 2, 10 and 30 minutes. After the fifth, the status is `failed`.
   - `pending` with no cause: a delivery attempt is running, or its action crashed. Its delivery guard closes it 2 minutes after its planned start and schedules the next one. The publisher first looks on GitHub for a review it already posted, so it never posts a second one.
-  - `failed` or `withheld`: the publication names the cause (`permission`, `config`, `refused`, `unavailable`, `authority`, `report` or `stale`). Nothing delivers it again. There is no manual redelivery yet. Fix the cause, then push a new commit to the PR to get a new review.
+  - `failed` or `withheld`: the publication names the cause (`permission`, `config`, `refused`, `unavailable`, `authority`, `report` or `stale`). Nothing delivers it again. There is no manual redelivery yet. Fix the cause, then comment `/review` on the PR to get a re-review, or push a new commit.
 - **A task failed with `review-incomplete`:** its execution budget ran out. At the deadline the agent stops its attempt. The hub never lets a lease run past the task's deadline, so the lease ends at the deadline and the hub fails the task. A task also fails when its third counted attempt ends as transient. Close and reopen the PR to retry it. An explain task fails the same way, with no marker.
 - **An agent is blocked with "the hub refused this machine's … machine key":** the key is unknown or was revoked, or it is another role's key. Make a new key for this machine and role (Step 5), run `pnpm factory machine-key <role>`, then `pnpm factory up` and `pnpm factory resume`.
 - **An agent is `off`:** `HUB_URL` is not set, or the role has no machine key on this machine. Run `pnpm factory setup`, or `pnpm factory machine-key <role>`.

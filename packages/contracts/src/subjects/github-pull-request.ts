@@ -30,7 +30,7 @@ export const gitHubPullRequest = z
     source: z.literal(GITHUB_PULL_REQUEST),
     webhook: z
       .object({
-        event: z.literal("pull_request"),
+        event: z.enum(["pull_request", "issue_comment"]),
         action: z.string().min(1).max(64),
         deliveryId: z.string().min(1).max(100),
         installationId: positiveId,

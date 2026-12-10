@@ -1149,6 +1149,7 @@ describe("the webhook deadline", () => {
     });
   const request = () =>
     new Request("https://hub.test/github/webhook", deliveryInit(pullRequestEvent(OPENED)));
+  const admitReReview = () => Promise.reject(new Error("no re-review in this test"));
 
   it("gives the admission 8 s from the delivery's arrival", async () => {
     const deadlines: number[] = [];
@@ -1156,6 +1157,7 @@ describe("the webhook deadline", () => {
       config,
       now: () => 1_000_000,
       log: () => {},
+      admitReReview,
       admit: async (_intake, deadlineAt) => {
         deadlines.push(deadlineAt);
         return { status: 202, outcome: "admitted", details: {} };
@@ -1172,6 +1174,7 @@ describe("the webhook deadline", () => {
       config,
       deadlineMs: 300,
       log: () => {},
+      admitReReview,
       admit: () => new Promise(() => {}),
     });
     const started = performance.now();

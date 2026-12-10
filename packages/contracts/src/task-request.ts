@@ -3,7 +3,16 @@ import { gitHubPullRequest } from "./subjects/github-pull-request.ts";
 
 export const TASK_REQUEST_SCHEMA = "access-guild.task-request/v1";
 
-export const taskTrigger = z.object({ kind: z.literal("automatic") }).strict();
+export const taskTrigger = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("automatic") }).strict(),
+  z
+    .object({
+      kind: z.literal("manual"),
+      commentId: z.number().int().positive(),
+      sender: z.string().min(1).max(100),
+    })
+    .strict(),
+]);
 
 export const subject = z.discriminatedUnion("source", [gitHubPullRequest]);
 

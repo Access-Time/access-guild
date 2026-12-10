@@ -2,20 +2,29 @@ import { v } from "convex/values";
 import { supersedeTasks as supersede } from "../src/board/supersession.ts";
 import {
   admitTask as admit,
+  admitReReview as admitManualReview,
   otherVersionTasks as otherVersions,
 } from "../src/board/task-admission.ts";
 import { taskKind, taskRequestDraft, taskState } from "../src/schema/board.ts";
 import { internalMutation, internalQuery } from "./_generated/server.js";
 
+const admittedTask = v.object({
+  task: v.id("tasks"),
+  key: v.string(),
+  state: taskState,
+  otherVersions: v.array(v.id("tasks")),
+});
+
 export const admitTask = internalMutation({
   args: { kind: taskKind, request: taskRequestDraft },
-  returns: v.object({
-    task: v.id("tasks"),
-    key: v.string(),
-    state: taskState,
-    otherVersions: v.array(v.id("tasks")),
-  }),
+  returns: admittedTask,
   handler: (ctx, { kind, request }) => admit(ctx.db, { kind, request, now: Date.now() }),
+});
+
+export const admitReReview = internalMutation({
+  args: { request: taskRequestDraft },
+  returns: admittedTask,
+  handler: (ctx, { request }) => admitManualReview(ctx.db, { request, now: Date.now() }),
 });
 
 export const otherVersionTasks = internalQuery({

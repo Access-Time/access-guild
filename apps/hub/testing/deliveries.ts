@@ -37,6 +37,41 @@ export function pullRequestEvent(
   };
 }
 
+export function issueCommentEvent(
+  pr: PullRequestFixture,
+  comment: { id: number; body: string; sender: string },
+  options: { action?: string; onPullRequest?: boolean; installationId?: number } = {},
+): Record<string, unknown> {
+  const fullName = `${pr.owner}/${pr.repo}`;
+  const onPullRequest = options.onPullRequest ?? true;
+  return {
+    action: options.action ?? "created",
+    issue: {
+      number: pr.number,
+      html_url: `https://github.com/${fullName}/${onPullRequest ? "pull" : "issues"}/${pr.number}`,
+      state: pr.state ?? "open",
+      ...(onPullRequest
+        ? { pull_request: { url: `https://api.github.com/repos/${fullName}/pulls/${pr.number}` } }
+        : {}),
+    },
+    comment: {
+      id: comment.id,
+      body: comment.body,
+      html_url: `https://github.com/${fullName}/pull/${pr.number}#issuecomment-${comment.id}`,
+      user: { login: comment.sender, type: "User" },
+    },
+    repository: {
+      id: pr.repositoryId,
+      name: pr.repo,
+      full_name: fullName,
+      owner: { login: pr.owner },
+      html_url: `https://github.com/${fullName}`,
+    },
+    installation: { id: options.installationId ?? 77 },
+    sender: { login: comment.sender, type: "User" },
+  };
+}
+
 export function sign(body: string | Uint8Array, secret = WEBHOOK_SECRET): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }

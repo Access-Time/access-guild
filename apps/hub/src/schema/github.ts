@@ -14,7 +14,7 @@ const requirementReference = v.union(
 export const gitHubPullRequest = v.object({
   source: v.literal(GITHUB_PULL_REQUEST),
   webhook: v.object({
-    event: v.literal("pull_request"),
+    event: v.union(v.literal("pull_request"), v.literal("issue_comment")),
     action: v.string(),
     deliveryId: v.string(),
     installationId: v.number(),

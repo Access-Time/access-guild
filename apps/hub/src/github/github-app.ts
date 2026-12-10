@@ -347,6 +347,33 @@ export class GitHubApp {
     );
   }
 
+  async repositoryPermission(
+    token: string,
+    repositoryFullName: string,
+    login: string,
+  ): Promise<string> {
+    const { permission } = await this.#request(
+      z.object({ permission: z.string() }),
+      `/repos/${repositoryFullName}/collaborators/${encodeURIComponent(login)}/permission`,
+      token,
+    );
+    return permission;
+  }
+
+  async addIssueCommentReaction(
+    token: string,
+    repositoryFullName: string,
+    commentId: number,
+    content: ReactionContent,
+  ): Promise<void> {
+    await this.#request(
+      z.unknown(),
+      `/repos/${repositoryFullName}/issues/comments/${commentId}/reactions`,
+      token,
+      { method: "POST", body: { content } },
+    );
+  }
+
   async ownPullRequestReactions(
     token: string,
     repositoryFullName: string,

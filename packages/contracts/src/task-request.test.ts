@@ -34,10 +34,27 @@ describe("the task request a Board task carries", () => {
     expect(taskRequest.parse(JSON.parse(JSON.stringify(request)))).toEqual(request);
   });
 
-  it("refuses a trigger other than automatic", () => {
-    const manual = { ...request, trigger: { kind: "manual", commentId: 7001 } };
+  it("reads back a re-review's manual trigger with its command comment and sender", () => {
+    const reReview: TaskRequest = {
+      ...request,
+      requestId: `github:1:pr:2@${HEAD}:manual:7001`,
+      trigger: { kind: "manual", commentId: 7001, sender: "octocat" },
+    };
 
-    expect(() => taskRequest.parse(manual)).toThrow();
+    expect(taskRequest.parse(JSON.parse(JSON.stringify(reReview)))).toEqual(reReview);
+  });
+
+  it.each([
+    ["an unknown kind", { kind: "scheduled" }],
+    ["a manual trigger without its command comment", { kind: "manual", sender: "octocat" }],
+    ["a manual trigger without its sender", { kind: "manual", commentId: 7001 }],
+    [
+      "a manual trigger with an extra field",
+      { kind: "manual", commentId: 7001, sender: "octocat", token: "ghs_x" },
+    ],
+    ["an automatic trigger with a command comment", { kind: "automatic", commentId: 7001 }],
+  ])("refuses a trigger with %s", (_label, trigger) => {
+    expect(() => taskRequest.parse({ ...request, trigger })).toThrow();
   });
 
   it.each([
