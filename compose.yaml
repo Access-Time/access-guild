@@ -49,6 +49,8 @@ services:
     environment:
       <<: *agent-environment
       EVE_KEY_FILE: /run/secrets/reviewer_eve_key
+      # The context window the reviewer and its subagents give Eve (default 200000 tokens).
+      REVIEWER_CONTEXT_WINDOW_TOKENS: ${REVIEWER_CONTEXT_WINDOW_TOKENS:-}
       # Review deadline: execution budget per review task, across its attempts and retries.
       REVIEW_DEADLINE_MINUTES: ${REVIEW_DEADLINE_MINUTES:-20}
     secrets: [model_key, reviewer_machine_key, reviewer_eve_key]
@@ -75,6 +77,8 @@ services:
     environment:
       <<: *agent-environment
       EVE_KEY_FILE: /run/secrets/explainer_eve_key
+      # The context window the explainer gives Eve (default 200000 tokens).
+      EXPLAINER_CONTEXT_WINDOW_TOKENS: ${EXPLAINER_CONTEXT_WINDOW_TOKENS:-}
       # Explain deadline: execution budget per explain task, across its attempts and retries.
       EXPLAIN_DEADLINE_MINUTES: ${EXPLAIN_DEADLINE_MINUTES:-10}
     secrets: [model_key, explainer_machine_key, explainer_eve_key]

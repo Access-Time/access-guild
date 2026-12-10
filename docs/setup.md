@@ -286,7 +286,7 @@ The wizard never prints a secret. The `verify` step checks this machine's setup 
 
 Check: the wizard ends with "Setup done". The reviewer log shows `[board-worker] hub identity: machine <machine>, role reviewer; working review tasks`. The explainer log shows the same line with `role explainer; working explain tasks`.
 
-Optional settings in the state dir's settings: `EXPLAINER_MODEL` (default: the reviewer's default model), `REVIEW_DEADLINE_MINUTES` (default `20`) and `EXPLAIN_DEADLINE_MINUTES` (default `10`). A deadline is 1 to 120 minutes.
+Optional settings in the state dir's settings: `EXPLAINER_MODEL` (default: the reviewer's default model), `REVIEW_DEADLINE_MINUTES` (default `20`), `EXPLAIN_DEADLINE_MINUTES` (default `10`), `REVIEWER_CONTEXT_WINDOW_TOKENS` and `EXPLAINER_CONTEXT_WINDOW_TOKENS` (default `200000`). A deadline is 1 to 120 minutes. A context window is 16000 to 2000000 tokens. Keep it at or below the window of the model that the model API serves, or the model API refuses large requests. When you change a model, check its window. `pnpm factory up` applies a changed context window without a rebuild.
 
 ## Step 7: First real review and walkthrough
 

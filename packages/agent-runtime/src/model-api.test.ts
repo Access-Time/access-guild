@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { generateText } from "ai";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  agentContextWindowTokens,
+  agentModelSettings,
   checkModel,
   createModelApiModel,
   ModelCheckRefused,
@@ -255,3 +257,23 @@ async function answering(
   await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
 }
+
+describe("agent context window", () => {
+  it("defaults to 200,000 tokens", () => {
+    expect(agentModelSettings("reviewer", {}).modelContextWindowTokens).toBe(200_000);
+  });
+
+  it("takes each agent's own setting", () => {
+    const env = { REVIEWER_CONTEXT_WINDOW_TOKENS: "400000", EXPLAINER_CONTEXT_WINDOW_TOKENS: " " };
+    expect(agentContextWindowTokens("reviewer", env)).toBe(400_000);
+    expect(agentContextWindowTokens("explainer", env)).toBe(200_000);
+  });
+
+  it.each(["32k", "1.5", "-1", "15999", "2000001"])("refuses %j", (value) => {
+    expect(() =>
+      agentContextWindowTokens("reviewer", { REVIEWER_CONTEXT_WINDOW_TOKENS: value }),
+    ).toThrow(
+      /REVIEWER_CONTEXT_WINDOW_TOKENS must be a whole number of tokens from 16000 to 2000000/,
+    );
+  });
+});

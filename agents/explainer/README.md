@@ -82,13 +82,14 @@ The explainer works in its own task and never sees the reviewer's findings. So t
 
 ## Settings
 
-| Setting                    | Use                                                                                               |
-| -------------------------- | ------------------------------------------------------------------------------------------------- |
-| `HUB_URL`                  | The hub's deployment URL. Without it, the explainer is `off`.                                     |
-| `MACHINE_KEY_FILE`         | The explainer's machine key file. The default is the secret `/run/secrets/explainer_machine_key`. |
-| `EXPLAIN_DEADLINE_MINUTES` | The deadline of one explain task's execution budget, 1 to 120. The default is 10.                 |
-| `EXPLAINER_MODEL`          | The model. It is set at build time.                                                               |
-| `EXPLAIN_WORKSPACE_DIR`    | Repository caches and attempt records. The default is the volume.                                 |
+| Setting                           | Use                                                                                                                                                              |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HUB_URL`                         | The hub's deployment URL. Without it, the explainer is `off`.                                                                                                    |
+| `MACHINE_KEY_FILE`                | The explainer's machine key file. The default is the secret `/run/secrets/explainer_machine_key`.                                                                |
+| `EXPLAIN_DEADLINE_MINUTES`        | The deadline of one explain task's execution budget, 1 to 120. The default is 10.                                                                                |
+| `EXPLAINER_MODEL`                 | The model. It is set at build time.                                                                                                                              |
+| `EXPLAINER_CONTEXT_WINDOW_TOKENS` | The context window that the explainer gives Eve, 16000 to 2000000. The default is 200000. Keep it at or below the window of the model that the model API serves. |
+| `EXPLAIN_WORKSPACE_DIR`           | Repository caches and attempt records. The default is the volume.                                                                                                |
 
 The explainer has its own machine key, its own Eve operator key, its own control folder and its own workspace volume. It shares only the model API client key with the reviewer.
 
