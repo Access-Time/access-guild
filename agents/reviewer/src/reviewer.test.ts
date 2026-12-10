@@ -21,11 +21,11 @@ import {
   createFixtureRepository,
   type FixtureRepository,
 } from "@access-guild/repository/testing/fixture-repository";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { failingReview } from "../testing/worker-harness.ts";
 import { agentReport, type ReviewReportFields } from "./report-checks.ts";
-import { reviewer, reviewWorkspace } from "./reviewer.ts";
+import { reviewer, reviewWorkspace, tooLargeToReview } from "./reviewer.ts";
 
 const CLEAN_HEAD = {
   "src/payments.ts":
@@ -41,6 +41,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await eve?.close();
   eve = undefined;
 });
@@ -602,6 +603,48 @@ describe("general review of a pinned PR snapshot", () => {
     expect(result.coverage).toEqual({ standards: "not-performed", spec: "unavailable" });
     expect(result.limitations.join("\n")).toMatch(/f{40}/);
     expect(() => accepted(result, input)).not.toThrow();
+  });
+
+  it("reports INCOMPLETE without a session when the changed files do not fit in one review", async () => {
+    vi.stubEnv("REVIEWER_CONTEXT_WINDOW_TOKENS", "16000");
+    repo = createFixtureRepository({ "src/large.ts": `${"export const x = 1;\n".repeat(2000)}` });
+    const { result, input } = await analyze(repo, () => ({ result: failingResult }));
+
+    expect(eve?.sessions).toEqual([]);
+    expect(result.verdict).toBe("INCOMPLETE");
+    expect(result.coverage).toEqual({ standards: "not-performed", spec: "unavailable" });
+    expect(result.explanation).toMatch(/too large for one review/);
+    expect(result.limitations.join("\n")).toMatch(
+      /more than the 32 KB one review can read in full \(REVIEWER_CONTEXT_WINDOW_TOKENS 16000\)\. Split the pull request/,
+    );
+    expect(() => accepted(result, input)).not.toThrow();
+  });
+
+  it("counts only the material changed files toward the review size", () => {
+    const facts = (bytes: number, readability: "material" | "not-material" | "unreadable") =>
+      ({
+        snapshot: {},
+        rules: [],
+        requirements: { sources: [] },
+        changed: [
+          {
+            path: "a.ts",
+            status: "modified",
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            bytes,
+            readability,
+          },
+        ],
+      }) as unknown as Parameters<typeof tooLargeToReview>[0];
+
+    expect(tooLargeToReview(facts(400_000, "material"), 200_000)).toBeUndefined();
+    expect(tooLargeToReview(facts(400_001, "material"), 200_000)).toMatch(
+      /401 KB, more than the 400 KB/,
+    );
+    expect(tooLargeToReview(facts(900_000, "not-material"), 200_000)).toBeUndefined();
+    expect(tooLargeToReview(facts(900_000, "unreadable"), 200_000)).toBeUndefined();
   });
 
   it("reports the spec review as not performed when a PR with linked requirements cannot be obtained", async () => {

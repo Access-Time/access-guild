@@ -232,6 +232,8 @@ export function bootstrapState(options: BootstrapOptions): BootstrapResult {
   for (const agent of AGENTS) {
     settings[agent.modelSetting] =
       options.models?.[agent.role] ?? previous[agent.modelSetting] ?? agent.defaultModel;
+    const contextWindow = previous[agent.contextWindowSetting];
+    if (contextWindow) settings[agent.contextWindowSetting] = contextWindow;
   }
   for (const key of OPERATOR_SETTINGS) {
     const value = previous[key];

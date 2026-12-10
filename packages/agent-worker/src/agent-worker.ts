@@ -80,6 +80,8 @@ export interface AgentWorkerParts<
   check?(output: Output, context: AttemptContext<Request, Facts>): string[] | Promise<string[]>;
   result(output: Output, context: ResultContext<Request, Facts>): Fields;
   unavailable?(reason: string, input: AttemptInput<Request>): Fields;
+  /** Answers the task without a model session when the prepared facts rule one out. */
+  refuse?(facts: Facts, input: AttemptInput<Request>): Fields | undefined;
   contract: AgentContract<S, Fields, Result>;
 }
 
@@ -186,6 +188,8 @@ export function agentAttempt<
       if (worker.unavailable) return worker.unavailable(error.reason, input);
       throw new AnalysisError("access-refused", error.message);
     }
+    const refused = worker.refuse?.(facts, input);
+    if (refused) return refused;
     const binding: Binding<S> = {
       ...worker.task.subject(input.taskId, input.request),
       attemptId: input.attemptId,

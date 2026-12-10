@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL } from "@access-guild/agent-runtime/model-api";
+import { contextWindowSetting, DEFAULT_MODEL } from "@access-guild/agent-runtime/model-api";
 import { AGENT_ROLES, type AgentRole } from "@access-guild/contracts/agent-roles";
 
 export interface WorkspacePackage {
@@ -16,6 +16,7 @@ export interface Agent {
   controlDir: string;
   modelSetting: string;
   defaultModel: string;
+  contextWindowSetting: string;
   workspacePackages: readonly WorkspacePackage[];
 }
 
@@ -39,6 +40,7 @@ function agentFor(role: AgentRole): Agent {
     controlDir: `${role}/control`,
     modelSetting: `${setting}_MODEL`,
     defaultModel: DEFAULT_MODEL,
+    contextWindowSetting: contextWindowSetting(role),
     workspacePackages: WORKSPACE_PACKAGES,
   };
 }

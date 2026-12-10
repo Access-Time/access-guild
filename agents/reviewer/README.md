@@ -60,6 +60,8 @@ flowchart TD
 
 The Board worker code claims the task. It pins one snapshot for the attempt: the PR head, the target branch and the diff between them. It fetches the requirement sources the PR links, such as a closing issue or a repository file. The model never fetches. Then the code opens one Eve session with the `reviewer` agent and waits for its report.
 
+Before it opens the session, the code checks the size of the PR. In a full review, one `standards` session must hold every material changed file. So the code adds up the bytes of these files, at the head (at the base for a deleted file). If the total is more than 2 bytes for each token of `REVIEWER_CONTEXT_WINDOW_TOKENS` (400 KB with the default), the review ends at once as INCOMPLETE and asks the author to split the PR. No model call is made.
+
 The agent decides how to review:
 
 1. **Depth.** `trivial` is only for a small documentation change: 20 changed lines or fewer, no governing rule changed and no requirement source retrieved. The agent then reads every diff itself. Every other PR gets a `full` review.
@@ -86,12 +88,13 @@ The agent and its subagents get read-only tools over the pinned snapshot. They c
 
 ## Settings
 
-| Setting                   | Use                                                                                             |
-| ------------------------- | ----------------------------------------------------------------------------------------------- |
-| `HUB_URL`                 | The hub's deployment URL. Without it, the reviewer is `off`.                                    |
-| `MACHINE_KEY_FILE`        | The reviewer's machine key file. The default is the secret `/run/secrets/reviewer_machine_key`. |
-| `REVIEW_DEADLINE_MINUTES` | The deadline of one review task's execution budget, 1 to 120. The default is 20.                |
-| `REVIEWER_MODEL`          | The model. It is set at build time.                                                             |
+| Setting                          | Use                                                                                                                                                                                                                                |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HUB_URL`                        | The hub's deployment URL. Without it, the reviewer is `off`.                                                                                                                                                                       |
+| `MACHINE_KEY_FILE`               | The reviewer's machine key file. The default is the secret `/run/secrets/reviewer_machine_key`.                                                                                                                                    |
+| `REVIEW_DEADLINE_MINUTES`        | The deadline of one review task's execution budget, 1 to 120. The default is 20.                                                                                                                                                   |
+| `REVIEWER_MODEL`                 | The model. It is set at build time.                                                                                                                                                                                                |
+| `REVIEWER_CONTEXT_WINDOW_TOKENS` | The context window that the reviewer and its subagents give Eve, 16000 to 2000000. The default is 200000. Keep it at or below the window of the model that the model API serves. It also sets the largest PR the reviewer reviews. |
 
 ## Access
 

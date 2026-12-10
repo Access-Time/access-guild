@@ -100,9 +100,10 @@ describe("snapshot tools over a pinned snapshot", () => {
     expect(byPath["CODING_STANDARDS.md"]).toMatchObject({ readability: "material" });
     expect(byPath["src/generated.ts"]).toMatchObject({
       status: "added",
+      bytes: null,
       readability: "unreadable",
     });
-    expect(byPath["pnpm-lock.yaml"]).toMatchObject({ readability: "not-material" });
+    expect(byPath["pnpm-lock.yaml"]).toMatchObject({ readability: "not-material", bytes: 23 });
     expect(byPath["secret-link"]).toMatchObject({ status: "added" });
   });
 

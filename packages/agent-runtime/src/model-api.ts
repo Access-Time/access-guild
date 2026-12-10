@@ -40,10 +40,41 @@ export function agentModelConfig(
   };
 }
 
+/**
+ * The context window an agent gives Eve. Eve compacts the conversation at 90% of it, so it must
+ * not be above the window of the model that the model API serves, or the model API refuses
+ * requests. The default is a budget below the window of the default model.
+ */
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000;
+export const CONTEXT_WINDOW_BOUNDS = { min: 16_000, max: 2_000_000 };
+
+export function contextWindowSetting(agent: string): string {
+  return `${agent.toUpperCase()}_CONTEXT_WINDOW_TOKENS`;
+}
+
+export function agentContextWindowTokens(
+  agent: string,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const setting = contextWindowSetting(agent);
+  const value = env[setting]?.trim() || String(DEFAULT_CONTEXT_WINDOW_TOKENS);
+  const tokens = Number(value);
+  if (
+    !/^\d+$/.test(value) ||
+    tokens < CONTEXT_WINDOW_BOUNDS.min ||
+    tokens > CONTEXT_WINDOW_BOUNDS.max
+  ) {
+    throw new Error(
+      `${setting} must be a whole number of tokens from ${CONTEXT_WINDOW_BOUNDS.min} to ${CONTEXT_WINDOW_BOUNDS.max} (got "${value}").`,
+    );
+  }
+  return tokens;
+}
+
 export function agentModelSettings(agent: string, env: NodeJS.ProcessEnv = process.env) {
   return {
     model: createModelApiModel(agentModelConfig(agent, env)),
-    modelContextWindowTokens: 32_000,
+    modelContextWindowTokens: agentContextWindowTokens(agent, env),
     defaultTools: false,
   };
 }

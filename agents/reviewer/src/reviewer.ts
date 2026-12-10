@@ -1,3 +1,4 @@
+import { agentContextWindowTokens } from "@access-guild/agent-runtime/model-api";
 import { defineAgentWorker } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
 import type { CompletionSummary } from "@access-guild/agent-worker/board-client";
@@ -44,7 +45,21 @@ export const reviewer = defineAgentWorker({
   output: agentReport,
   check: (report, { facts, reads }) => reportIssues(report, reads, facts),
   result: reportResult,
-  unavailable: (reason, { request }) => unreviewable(request, reason),
+  unavailable: (reason, { request }) =>
+    unreviewable(
+      request,
+      reason,
+      `The pinned snapshot of ${subjectName(request)} could not be obtained, so the change was not reviewed.`,
+    ),
+  refuse: (facts, { request }) => {
+    const reason = tooLargeToReview(facts, agentContextWindowTokens("reviewer"));
+    if (!reason) return undefined;
+    return unreviewable(
+      request,
+      reason,
+      `${subjectName(request)} is too large for one review, so the change was not reviewed.`,
+    );
+  },
   contract: {
     bind: (fields, binding) =>
       parseReviewReport({ schema: REVIEW_REPORT_SCHEMA, binding, ...fields }),
@@ -66,14 +81,40 @@ function reviewCompletion(report: ReviewReport): CompletionSummary {
   };
 }
 
-function unreviewable(request: PullRequestTaskRequest, reason: string): ReviewReportFields {
+/**
+ * In a full review, one `standards` session reads every changed file in full, next to its
+ * instructions, the project rules, the explorer's map and the diffs. Code takes about 3.5 bytes
+ * per token, and Eve compacts at 90% of the window, so about 60% of the window is left for the
+ * changed files: 2 bytes for each token of the window.
+ */
+const REVIEW_BYTES_PER_WINDOW_TOKEN = 2;
+
+export function tooLargeToReview(facts: ReviewFacts, windowTokens: number): string | undefined {
+  const budget = windowTokens * REVIEW_BYTES_PER_WINDOW_TOKEN;
+  const bytes = facts.changed
+    .filter((file) => file.readability === "material")
+    .reduce((sum, file) => sum + (file.bytes ?? 0), 0);
+  if (bytes <= budget) return undefined;
+  return `The changed files that need review hold ${kilobytes(bytes)}, more than the ${kilobytes(budget)} one review can read in full (REVIEWER_CONTEXT_WINDOW_TOKENS ${windowTokens}). Split the pull request into smaller ones.`;
+}
+
+const kilobytes = (bytes: number) => `${Math.ceil(bytes / 1000)} KB`;
+
+const subjectName = (request: PullRequestTaskRequest) =>
+  `${request.subject.repository.fullName}#${request.subject.pullRequest.number}`;
+
+function unreviewable(
+  request: PullRequestTaskRequest,
+  reason: string,
+  explanation: string,
+): ReviewReportFields {
   return {
     verdict: "INCOMPLETE",
     confidence: {
       score: 1,
       rationale: "No code was inspected, so nothing shows that the change is safe to merge.",
     },
-    explanation: `The pinned snapshot of ${request.subject.repository.fullName}#${request.subject.pullRequest.number} could not be obtained, so the change was not reviewed.`,
+    explanation,
     coverage: {
       standards: "not-performed",
       spec: request.subject.requirements.length === 0 ? "unavailable" : "not-performed",

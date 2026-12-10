@@ -24,6 +24,7 @@ const file = (path: string, lines: number, more: Partial<ChangedFile> = {}): Cha
   additions: lines,
   deletions: 0,
   binary: false,
+  bytes: lines * 40,
   readability: "material",
   ...more,
 });

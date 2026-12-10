@@ -70,6 +70,8 @@ export interface ChangedFile {
   additions: number | null;
   deletions: number | null;
   binary: boolean;
+  /** Bytes of the head version, or of the base version for a deleted file; null for a binary file. */
+  bytes: number | null;
   readability: "material" | "unreadable" | "not-material";
   reason?: string;
 }
@@ -138,28 +140,26 @@ async function readability(
   path: string,
   status: ChangedFile["status"],
   binary: boolean,
-): Promise<Pick<ChangedFile, "readability" | "reason">> {
-  if (LOCKFILE.test(path)) {
-    return { readability: "not-material", reason: "generated dependency lockfile" };
-  }
+): Promise<Pick<ChangedFile, "bytes" | "readability" | "reason">> {
   if (binary) {
     return SOURCE_EXTENSION.test(path)
-      ? { readability: "unreadable", reason: "code that git reads as binary" }
-      : { readability: "not-material", reason: "binary asset" };
+      ? { bytes: null, readability: "unreadable", reason: "code that git reads as binary" }
+      : { bytes: null, readability: "not-material", reason: "binary asset" };
   }
-  if (status !== "deleted") {
-    const size = Number(
-      (
-        await git(["cat-file", "-s", `${snapshot.headSha}:${path}`], { gitDir: snapshot.gitDir })
-      ).stdout
-        .toString()
-        .trim(),
-    );
-    if (size > MAX_FILE_BYTES) {
-      return { readability: "unreadable", reason: `${size} bytes, over the read limit` };
-    }
+  const deleted = status === "deleted";
+  const commit = deleted ? snapshot.mergeBase : snapshot.headSha;
+  const bytes = Number(
+    (await git(["cat-file", "-s", `${commit}:${path}`], { gitDir: snapshot.gitDir })).stdout
+      .toString()
+      .trim(),
+  );
+  if (LOCKFILE.test(path)) {
+    return { bytes, readability: "not-material", reason: "generated dependency lockfile" };
   }
-  return { readability: "material" };
+  if (!deleted && bytes > MAX_FILE_BYTES) {
+    return { bytes, readability: "unreadable", reason: `${bytes} bytes, over the read limit` };
+  }
+  return { bytes, readability: "material" };
 }
 
 export interface ContentRead {

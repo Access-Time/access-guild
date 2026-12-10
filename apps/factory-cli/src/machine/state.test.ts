@@ -114,6 +114,20 @@ describe("credential bootstrap", () => {
     expect(readComposeSettings(envFile).REVIEW_DEADLINE_MINUTES).toBe("45");
   });
 
+  it("keeps an agent's context window the operator set by hand", () => {
+    bootstrapState({ stateDir, envFile });
+    writeFileSync(
+      envFile,
+      `${readFileSync(envFile, "utf8")}REVIEWER_CONTEXT_WINDOW_TOKENS=400000\n`,
+    );
+
+    bootstrapState({ stateDir, envFile });
+
+    const settings = readComposeSettings(envFile);
+    expect(settings.REVIEWER_CONTEXT_WINDOW_TOKENS).toBe("400000");
+    expect(settings.EXPLAINER_CONTEXT_WINDOW_TOKENS).toBeUndefined();
+  });
+
   it("runs agents as the Linux operator's uid/gid so it can read the 0400 secrets", () => {
     bootstrapState({ stateDir, envFile, host: linux });
 
