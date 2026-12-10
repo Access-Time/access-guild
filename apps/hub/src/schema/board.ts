@@ -20,7 +20,10 @@ export const taskState = v.union(
 export const taskRequest = v.object({
   schema: v.literal(TASK_REQUEST_SCHEMA),
   requestId: v.string(),
-  trigger: v.object({ kind: v.literal("automatic") }),
+  trigger: v.union(
+    v.object({ kind: v.literal("automatic") }),
+    v.object({ kind: v.literal("manual"), commentId: v.number(), sender: v.string() }),
+  ),
   subject,
 });
 

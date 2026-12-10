@@ -1,0 +1,455 @@
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { internal } from "../../convex/_generated/api.js";
+import type { Doc } from "../../convex/_generated/dataModel.js";
+import { deliver, issueCommentEvent, pullRequestEvent } from "../../testing/deliveries.ts";
+import {
+  APP_SLUG,
+  type GitHubDouble,
+  gitHubDouble,
+  type PullRequestFixture,
+  type RepositoryRole,
+} from "../../testing/github-double.ts";
+import { connectGitHubDouble, disconnectGitHubDouble } from "../../testing/github-environment.ts";
+import { type HubTest, hubTest } from "../../testing/hub.ts";
+import type { AdmissionBoard } from "./admission.ts";
+import { appJwtSigner } from "./app-jwt.ts";
+import { GitHubApp } from "./github-app.ts";
+import { gitHubConfig } from "./github-config.ts";
+import { admitReReview } from "./re-review.ts";
+
+const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
+const OPENED: PullRequestFixture = {
+  owner: "acme",
+  repo: "web",
+  repositoryId: 1001,
+  number: 12,
+  headSha: HEAD,
+  baseSha: BASE,
+};
+const REPOSITORY = "acme/web";
+const SUBJECT_KEY = "github:1001:pr:12";
+const MAINTAINER = "maintainer";
+
+let github: GitHubDouble;
+let t: HubTest;
+
+beforeEach(() => {
+  github = gitHubDouble();
+  github.install(77, [OPENED.repositoryId], {
+    metadata: "read",
+    pull_requests: "write",
+    issues: "read",
+  });
+  github.addPullRequest(OPENED);
+  github.grantRole(REPOSITORY, MAINTAINER, "write");
+  connectGitHubDouble(github);
+  t = hubTest();
+});
+
+afterEach(() => {
+  disconnectGitHubDouble();
+  vi.restoreAllMocks();
+});
+
+function tasksOf(kind: TaskKind): Promise<Doc<"tasks">[]> {
+  return t.run(async (ctx) =>
+    (await ctx.db.query("tasks").collect()).filter((task) => task.kind === kind),
+  );
+}
+
+function comment(
+  body = "/review",
+  sender = MAINTAINER,
+): { id: number; body: string; sender: string } {
+  const id = github.addIssueComment(REPOSITORY, OPENED.number, { body, login: sender });
+  return { id, body, sender };
+}
+
+function reReviewKey(commentId: number, head = HEAD): string {
+  return `${SUBJECT_KEY}@${head}:manual:${commentId}`;
+}
+
+describe("a /review command from a person with write access", () => {
+  it("admits a re-review of the current head and puts 👀 on the command comment", async () => {
+    const command = comment();
+
+    const response = await deliver(t, issueCommentEvent(OPENED, command), {
+      event: "issue_comment",
+      deliveryId: "comment-delivery-1",
+    });
+
+    expect(response.status).toBe(202);
+    const [review] = await tasksOf("review");
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      taskId: review?._id,
+      requestId: reReviewKey(command.id),
+    });
+    expect(review).toMatchObject({
+      kind: "review",
+      key: reReviewKey(command.id),
+      subjectKey: SUBJECT_KEY,
+      version: HEAD,
+      state: "ready",
+      request: {
+        requestId: reReviewKey(command.id),
+        trigger: { kind: "manual", commentId: command.id, sender: MAINTAINER },
+        subject: {
+          webhook: {
+            event: "issue_comment",
+            action: "created",
+            deliveryId: "comment-delivery-1",
+            installationId: 77,
+          },
+          pullRequest: {
+            number: 12,
+            head: { sha: HEAD, ref: "feature" },
+            base: { sha: BASE, ref: "main" },
+          },
+        },
+      },
+    });
+    expect(await tasksOf("explain")).toEqual([]);
+    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([
+      { content: "eyes", login: `${APP_SLUG}[bot]` },
+    ]);
+  });
+});
+
+function sendCommand(command: { id: number; body: string; sender: string }, deliveryId?: string) {
+  return deliver(t, issueCommentEvent(OPENED, command), {
+    event: "issue_comment",
+    ...(deliveryId === undefined ? {} : { deliveryId }),
+  });
+}
+
+describe("re-review keys", () => {
+  it("gives a re-review its own key after the automatic review of the head was retried", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    await t.run(async (ctx) => {
+      for (const task of await ctx.db.query("tasks").collect()) {
+        await ctx.db.patch(task._id, {
+          state: "failed",
+          failure: { reason: "attempts exhausted" },
+        });
+      }
+    });
+    await deliver(t, pullRequestEvent(OPENED, { action: "reopened" }));
+    const command = comment();
+
+    const response = await sendCommand(command);
+
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      requestId: reReviewKey(command.id),
+    });
+    expect((await tasksOf("review")).map((task) => task.key)).toEqual([
+      `${SUBJECT_KEY}@${HEAD}:automatic`,
+      `${SUBJECT_KEY}@${HEAD}:automatic:retry-1`,
+      reReviewKey(command.id),
+    ]);
+  });
+
+  it("keeps the automatic review's retry chain apart from re-reviews", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    await sendCommand(comment());
+    await t.run(async (ctx) => {
+      for (const task of await ctx.db.query("tasks").collect()) {
+        if (task.request.trigger.kind === "manual") {
+          await ctx.db.patch(task._id, {
+            state: "failed",
+            failure: { reason: "attempts exhausted" },
+          });
+        }
+      }
+    });
+
+    const response = await deliver(t, pullRequestEvent(OPENED, { action: "reopened" }));
+
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      requestId: `${SUBJECT_KEY}@${HEAD}:automatic`,
+    });
+    expect(await tasksOf("review")).toHaveLength(2);
+  });
+});
+
+describe("admission of a re-review", () => {
+  it("admits no second task when GitHub redelivers the same comment", async () => {
+    const command = comment();
+
+    const first = await sendCommand(command);
+    const again = await sendCommand(command);
+
+    expect(first.status).toBe(202);
+    expect(again.status).toBe(202);
+    const [review] = await tasksOf("review");
+    expect(await again.json()).toMatchObject({
+      outcome: "admitted",
+      taskId: review?._id,
+      requestId: reReviewKey(command.id),
+    });
+    expect(await tasksOf("review")).toHaveLength(1);
+    expect(github.commentReactions(REPOSITORY, command.id)).toHaveLength(1);
+  });
+
+  it("admits a re-review of a draft PR", async () => {
+    github.addPullRequest({ ...OPENED, draft: true });
+    const command = comment();
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(202);
+    expect((await tasksOf("review")).map((task) => task.key)).toEqual([reReviewKey(command.id)]);
+  });
+
+  it("re-reviews alongside the automatic review of the same head", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    const command = comment();
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(202);
+    expect((await tasksOf("review")).map((task) => task.state)).toEqual(["ready", "ready"]);
+    expect(await tasksOf("explain")).toHaveLength(1);
+  });
+
+  it("lets a later push supersede the re-review", async () => {
+    await sendCommand(comment());
+    const next = "c".repeat(40);
+    github.addPullRequest({ ...OPENED, headSha: next });
+
+    await deliver(t, pullRequestEvent({ ...OPENED, headSha: next }, { action: "synchronize" }));
+
+    const [reReview] = (await tasksOf("review")).filter((task) => task.version === HEAD);
+    expect(reReview).toMatchObject({ state: "canceled", supersededBy: { version: next } });
+  });
+
+  it("answers superseded when the head moves while the command is admitted", async () => {
+    const next = "c".repeat(40);
+    github.afterPullRequestRead = (reads) => {
+      if (reads === 1) github.addPullRequest({ ...OPENED, headSha: next });
+    };
+    const command = comment();
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ outcome: "superseded", supersededBy: next });
+    const [review] = await tasksOf("review");
+    expect(review).toMatchObject({ key: reReviewKey(command.id), state: "canceled" });
+    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
+  });
+
+  it("still admits the re-review when GitHub refuses the 👀 reaction", async () => {
+    github.reactionFault = 403;
+    const command = comment();
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      requestId: reReviewKey(command.id),
+      reaction: "failed: GitHub answered 403",
+    });
+    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
+  });
+
+  it("does not admit a re-review of a closed PR", async () => {
+    github.addPullRequest({ ...OPENED, state: "closed" });
+
+    const response = await sendCommand(comment());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "pull request not open",
+    });
+    expect(await tasksOf("review")).toEqual([]);
+  });
+
+  it("rejects a PR whose base is another repository", async () => {
+    github.addPullRequest({ ...OPENED, baseRepositoryId: 3003 });
+
+    const response = await sendCommand(comment());
+
+    expect(response.status).toBe(403);
+    expect(await tasksOf("review")).toEqual([]);
+  });
+});
+
+describe("who may ask for a re-review", () => {
+  it.each(["admin", "maintain", "write"] as const)("admits a sender with %s", async (role) => {
+    github.grantRole(REPOSITORY, "someone", role);
+
+    const response = await sendCommand(comment("/review", "someone"));
+
+    expect(response.status).toBe(202);
+  });
+
+  it.each(["triage", "read"] as const)(
+    "ignores a sender with %s silently, and logs the command",
+    async (role: RepositoryRole) => {
+      github.grantRole(REPOSITORY, "outsider", role);
+      const logged: unknown[] = [];
+      vi.spyOn(console, "info").mockImplementation((line: unknown) => logged.push(line));
+      const command = comment("/review", "outsider");
+
+      const response = await sendCommand(command, "comment-delivery-9");
+
+      expect(response.status).toBe(200);
+      const answer = {
+        outcome: "ignored",
+        reason: "sender lacks write access",
+        commentId: command.id,
+        sender: "outsider",
+      };
+      expect(await response.json()).toMatchObject(answer);
+      expect(logged.map((line) => JSON.parse(String(line)))).toContainEqual(
+        expect.objectContaining({ ...answer, deliveryId: "comment-delivery-9" }),
+      );
+      expect(await tasksOf("review")).toEqual([]);
+      expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
+      expect(github.issueComments(REPOSITORY, OPENED.number)).toHaveLength(1);
+    },
+  );
+
+  it("asks GitHub only for read access to check the sender", async () => {
+    await sendCommand(comment());
+
+    expect(github.calls[0]).toMatchObject({
+      method: "POST",
+      path: "/app/installations/77/access_tokens",
+      body: { repository_ids: [1001], permissions: { pull_requests: "read", metadata: "read" } },
+    });
+  });
+});
+
+describe("comments that are not a review command", () => {
+  it.each([
+    ["ordinary discussion", { body: "Looks good to me" }, {}],
+    ["a command inside a sentence", { body: "please /review this" }, {}],
+    ["a longer command word", { body: "/reviewer" }, {}],
+    ["an edited command", { body: "/review" }, { action: "edited" }],
+    ["a deleted command", { body: "/review" }, { action: "deleted" }],
+    ["a command on a plain issue", { body: "/review" }, { onPullRequest: false }],
+  ])("ignores %s before any GitHub call", async (_label, { body }, options) => {
+    const response = await deliver(
+      t,
+      issueCommentEvent(OPENED, { id: 7100, body, sender: MAINTAINER }, options),
+      { event: "issue_comment" },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ outcome: "ignored" });
+    expect(github.calls).toEqual([]);
+    expect(await tasksOf("review")).toEqual([]);
+  });
+
+  it.each(["/review", "  /Review \n", "/REVIEW"])("takes %j as a review command", async (body) => {
+    const response = await sendCommand(comment(body));
+
+    expect(response.status).toBe(202);
+  });
+
+  it("rejects a malformed issue_comment payload", async () => {
+    const response = await deliver(t, { action: "created" }, { event: "issue_comment" });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      outcome: "rejected",
+      reason: "malformed issue_comment payload",
+    });
+  });
+});
+
+describe("repository policy and failures", () => {
+  it("refuses a re-review on a repository that is not enabled, before calling GitHub", async () => {
+    connectGitHubDouble(github, { GITHUB_ALLOWED_REPOSITORIES: "acme/other" });
+
+    const response = await sendCommand(comment());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      outcome: "rejected",
+      reason: "repository not enabled",
+    });
+    expect(github.calls).toEqual([]);
+    expect(await tasksOf("review")).toEqual([]);
+  });
+
+  it("answers a GitHub outage as a failed delivery to retry", async () => {
+    github.outage = 503;
+
+    const response = await sendCommand(comment());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      outcome: "failed",
+      reason: expect.stringMatching(/retry the delivery$/),
+    });
+    expect(await tasksOf("review")).toEqual([]);
+  });
+
+  it("answers a Board failure as a failed delivery to retry, and admits on redelivery", async () => {
+    const command = comment();
+    const board = hubBoard();
+
+    const failed = await admitDirectly(command, {
+      ...board,
+      admitReReview: () => Promise.reject(new Error("Board did not answer")),
+    });
+    const redelivered = await admitDirectly(command, board);
+
+    expect(failed).toMatchObject({
+      status: 503,
+      outcome: "failed",
+      details: { reason: "Board did not confirm the re-review; retry the delivery" },
+    });
+    expect(redelivered).toMatchObject({ status: 202, outcome: "admitted" });
+    expect(await tasksOf("review")).toHaveLength(1);
+  });
+});
+
+function hubBoard(): AdmissionBoard {
+  return {
+    admit: (kind, request) => t.mutation(internal.admission.admitTask, { kind, request }),
+    admitReReview: (request) => t.mutation(internal.admission.admitReReview, { request }),
+    otherVersions: (kind, of) => t.query(internal.admission.otherVersionTasks, { kind, ...of }),
+    supersede: (kind, tasks, version) =>
+      t.mutation(internal.admission.supersedeTasks, { kind, tasks, version }),
+  };
+}
+
+function admitDirectly(command: { id: number; sender: string }, board: AdmissionBoard) {
+  const deadline = AbortSignal.timeout(8_000);
+  return admitReReview(
+    {
+      number: OPENED.number,
+      repository: { id: 1001, fullName: REPOSITORY, url: `https://github.com/${REPOSITORY}` },
+      installationId: 77,
+      webhook: {
+        event: "issue_comment",
+        action: "created",
+        deliveryId: "comment-delivery-2",
+        installationId: 77,
+        receivedAt: "2026-12-10T10:00:00.000Z",
+      },
+      command: { commentId: command.id, sender: command.sender },
+    },
+    {
+      config: gitHubConfig(process.env),
+      github: new GitHubApp({
+        apiUrl: github.url,
+        appJwt: appJwtSigner(github.appId, github.privateKey),
+        signal: deadline,
+        fetch: github.fetch,
+      }),
+      board,
+      deadline,
+    },
+  );
+}

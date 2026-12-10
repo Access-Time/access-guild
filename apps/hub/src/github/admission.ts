@@ -38,6 +38,7 @@ export interface AdmissionIntake {
 
 export interface AdmissionBoard {
   admit(kind: TaskKind, request: TaskRequestDraft): Promise<AdmittedTask>;
+  admitReReview(request: TaskRequestDraft): Promise<AdmittedTask>;
   otherVersions(kind: TaskKind, of: SubjectVersion): Promise<Id<"tasks">[]>;
   supersede(
     kind: TaskKind,
@@ -67,11 +68,15 @@ export function withinDeadline<T>(work: Promise<T>, signal: AbortSignal): Promis
   });
 }
 
-function result(status: number, outcome: Outcome, details: Record<string, unknown>): Admission {
+export function result(
+  status: number,
+  outcome: Outcome,
+  details: Record<string, unknown>,
+): Admission {
   return { status, outcome, details };
 }
 
-function githubFailure(
+export function githubFailure(
   error: unknown,
   deadline: AbortSignal,
   details: Record<string, unknown> = {},
@@ -92,9 +97,13 @@ function githubFailure(
   throw error;
 }
 
-function boardFailure(error: unknown, what: string, details: Record<string, unknown> = {}) {
+export function boardFailure(error: unknown, what: string, details: Record<string, unknown> = {}) {
   const reason = error instanceof DeadlineExceeded ? `${what} in time` : what;
   return result(503, "failed", { reason: `${reason}; ${RETRY}`, ...details });
+}
+
+export function isAdmission<T extends object>(value: T | Admission): value is Admission {
+  return "outcome" in value && "status" in value;
 }
 
 function pullRequestSubject(intake: AdmissionIntake, pr: PullRequestState): GitHubPullRequest {
@@ -177,20 +186,8 @@ export async function admitPullRequest(
   } catch (error) {
     return githubFailure(error, deadline);
   }
-  if (pr.base.repositoryId !== repository.id) {
-    return result(403, "rejected", { reason: "pull request does not target this repository" });
-  }
-  if (pr.state !== "open") return result(200, "ignored", { reason: "pull request not open" });
-
-  const parsed = gitHubPullRequest.safeParse(pullRequestSubject(intake, pr));
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    const where = issue === undefined ? "" : `${issue.path.join(".")}: ${issue.message}`;
-    return result(422, "rejected", {
-      reason: `pull request does not fit the task request contract (${where})`,
-    });
-  }
-  const subject = parsed.data;
+  const subject = admissibleSubject(intake, pr);
+  if (isAdmission(subject)) return subject;
   const { subjectKey, version } = gitHubPullRequestIdentity(subject);
   const of = { subjectKey, version };
   const request: TaskRequestDraft = {
@@ -211,10 +208,45 @@ export async function admitPullRequest(
     return boardFailure(error, "Board did not list the PR's earlier tasks");
   }
 
+  const followed = await supersedeBehindCurrentHead(intake, token, candidates, context, ids);
+  if (isAdmission(followed)) return followed;
+  const { head, superseded } = followed;
+
+  if (admissions === null) {
+    return result(200, "ignored", { reason: "draft deferred until ready", superseded });
+  }
+  return answer(admissions, superseded, head);
+}
+
+export function admissibleSubject(
+  intake: AdmissionIntake,
+  pr: PullRequestState,
+): GitHubPullRequest | Admission {
+  if (pr.base.repositoryId !== intake.repository.id) {
+    return result(403, "rejected", { reason: "pull request does not target this repository" });
+  }
+  if (pr.state !== "open") return result(200, "ignored", { reason: "pull request not open" });
+  const parsed = gitHubPullRequest.safeParse(pullRequestSubject(intake, pr));
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  const where = issue === undefined ? "" : `${issue.path.join(".")}: ${issue.message}`;
+  return result(422, "rejected", {
+    reason: `pull request does not fit the task request contract (${where})`,
+  });
+}
+
+export async function supersedeBehindCurrentHead(
+  intake: AdmissionIntake,
+  token: string,
+  candidates: Map<TaskKind, Id<"tasks">[]>,
+  { github, board, deadline }: AdmissionContext,
+  ids: Record<string, unknown>,
+): Promise<{ head: string | null; superseded: Id<"tasks">[] } | Admission> {
+  const { repository } = intake;
   let head: string | null;
   try {
     const now = await withinDeadline(
-      github.pullRequest(token, repository.fullName, pr.number),
+      github.pullRequest(token, repository.fullName, intake.number),
       deadline,
     );
     head = now.state === "open" ? now.head.sha : null;
@@ -223,29 +255,24 @@ export async function admitPullRequest(
   }
 
   const superseded: Id<"tasks">[] = [];
-  if (head !== null) {
-    const scope = {
-      installationId: intake.installationId,
-      repositoryId: repository.id,
-      repository: repository.fullName,
-      pr: pr.number,
-    };
-    try {
-      for (const [kind, tasks] of candidates) {
-        if (tasks.length === 0) continue;
-        superseded.push(
-          ...(await withinDeadline(board.supersede(kind, tasks, head, scope), deadline)),
-        );
-      }
-    } catch (error) {
-      return boardFailure(error, "Board did not record superseded work", ids);
+  if (head === null) return { head, superseded };
+  const scope = {
+    installationId: intake.installationId,
+    repositoryId: repository.id,
+    repository: repository.fullName,
+    pr: intake.number,
+  };
+  try {
+    for (const [kind, tasks] of candidates) {
+      if (tasks.length === 0) continue;
+      superseded.push(
+        ...(await withinDeadline(board.supersede(kind, tasks, head, scope), deadline)),
+      );
     }
+  } catch (error) {
+    return boardFailure(error, "Board did not record superseded work", ids);
   }
-
-  if (admissions === null) {
-    return result(200, "ignored", { reason: "draft deferred until ready", superseded });
-  }
-  return answer(admissions, superseded, head);
+  return { head, superseded };
 }
 
 function idsOf(admissions: KindAdmission[] | null): Record<string, unknown> {

@@ -17,8 +17,12 @@ const MAX_ATTEMPTS = 3;
 
 export function taskKey(request: TaskRequestDraft, kind: TaskKind, retry: number): string {
   const { subjectKey, version } = subjectIdentity(request.subject);
-  const automatic = `${subjectKey}@${version}:${request.trigger.kind}`;
-  const key = kind === "review" ? automatic : `${automatic}:${kind}`;
+  const trigger =
+    request.trigger.kind === "manual"
+      ? `manual:${request.trigger.commentId}`
+      : request.trigger.kind;
+  const base = `${subjectKey}@${version}:${trigger}`;
+  const key = kind === "review" ? base : `${base}:${kind}`;
   return retry === 0 ? key : `${key}:retry-${retry}`;
 }
 
@@ -53,7 +57,10 @@ export async function admitTask(
   const identity = subjectIdentity(request.subject);
   const tasks = await subjectTasks(db, kind, identity.subjectKey);
   const latest = tasks
-    .filter((task) => task.version === identity.version)
+    .filter(
+      (task) =>
+        task.version === identity.version && task.request.trigger.kind === request.trigger.kind,
+    )
     .sort((left, right) => (right.retry ?? 0) - (left.retry ?? 0))[0];
   const retryNow = latest?.state === "failed" && identity.asksRetry;
   const retry = latest === undefined ? 0 : (latest.retry ?? 0) + (retryNow ? 1 : 0);
@@ -85,4 +92,11 @@ export async function admitTask(
     data: { key, deliveryId: identity.deliveryId },
   });
   return { task: id, key, state: "ready", otherVersions };
+}
+
+export function admitReReview(
+  db: DatabaseWriter,
+  { request, now }: { request: TaskRequestDraft; now: number },
+): Promise<AdmittedTask> {
+  return admitTask(db, { kind: "review", request, now });
 }
