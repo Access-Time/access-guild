@@ -1,9 +1,11 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eveSessions } from "@access-guild/agent-runtime/eve-session";
 import {
   type ScriptedEve,
+  type ScriptedMessage,
+  type ScriptedTool,
   type ScriptedTurn,
   startScriptedEve,
 } from "@access-guild/agent-runtime/testing/scripted-eve";
@@ -15,8 +17,9 @@ import { until } from "@access-guild/agent-worker/testing/worker-harness";
 import type { AgentRole } from "@access-guild/contracts/agent-roles";
 import { explainer, explainWorkspace } from "@access-guild/explainer/explainer";
 import { taskEvents } from "@access-guild/hub/testing/board";
-import { deliver, pullRequestEvent } from "@access-guild/hub/testing/deliveries";
+import { deliver, issueCommentEvent, pullRequestEvent } from "@access-guild/hub/testing/deliveries";
 import {
+  APP_SLUG,
   type GitHubDouble,
   gitHubDouble,
   type PullRequestFixture,
@@ -48,6 +51,8 @@ const INSTALLATION = 77;
 const REPOSITORY = "acme/web";
 const PR = 12;
 const CLONE_URL = `https://github.com/${REPOSITORY}.git`;
+const MAINTAINER = "maintainer";
+const BOT = `${APP_SLUG}[bot]`;
 
 let t: HubTest;
 let github: GitHubDouble;
@@ -57,6 +62,7 @@ const eves: ScriptedEve[] = [];
 const workers: BoardWorker[] = [];
 const boards: BoardClient[] = [];
 const logs: string[] = [];
+const gates: (() => void)[] = [];
 
 beforeEach(async () => {
   t = hubTest();
@@ -74,6 +80,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  for (const open of gates.splice(0)) open();
   for (const worker of workers.splice(0)) await worker.stop();
   for (const board of boards.splice(0)) await board.close();
   for (const eve of eves.splice(0)) await eve.close();
@@ -82,14 +89,14 @@ afterEach(async () => {
   logs.length = 0;
 });
 
-function pullRequest(): PullRequestFixture {
-  const diff = fixtureGit(repo.dir, "diff", repo.baseSha, repo.headSha, "--", "src/payments.ts");
+function pullRequest(headSha = repo.headSha): PullRequestFixture {
+  const diff = fixtureGit(repo.dir, "diff", repo.baseSha, headSha, "--", "src/payments.ts");
   return {
     owner: "acme",
     repo: "web",
     repositoryId: 1,
     number: PR,
-    headSha: repo.headSha,
+    headSha,
     baseSha: repo.baseSha,
     files: [
       { filename: "src/payments.ts", status: "modified", patch: diff.slice(diff.indexOf("@@")) },
@@ -169,12 +176,22 @@ const explainTurn: ScriptedTurn = {
 
 type StartWorker = (board: BoardClient, root: string, eve: ScriptedEve) => BoardWorker;
 
-async function startAgent(role: AgentRole, turn: ScriptedTurn, start: StartWorker): Promise<void> {
+type Script = (message: ScriptedMessage) => ScriptedTurn;
+
+type ToolsFor = (root: string) => Readonly<Record<string, ScriptedTool>>;
+
+async function startAgent(
+  role: AgentRole,
+  turn: ScriptedTurn | Script,
+  start: StartWorker,
+  toolsFor: ToolsFor = snapshotTools,
+): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), `rehearsal-${role}-`));
   const { key } = await machineKeyFor(t, `${role}-machine`, role);
   const board = convexTestBoardClient(t, key);
   boards.push(board);
-  const eve = await startScriptedEve(snapshotTools(root), role, () => turn);
+  const script = typeof turn === "function" ? turn : () => turn;
+  const eve = await startScriptedEve(toolsFor(root), role, script);
   eves.push(eve);
   workers.push(start(board, root, eve));
 }
@@ -231,13 +248,7 @@ const eventTypes = async (kind: "review" | "explain") =>
 
 describe("a pull request from a signed webhook to its published review and walkthrough", () => {
   it("is claimed, worked, completed and published by the real agents on the real hub", async () => {
-    github.addPullRequest(pullRequest());
-    github.install(INSTALLATION, [1], {
-      metadata: "read",
-      contents: "read",
-      pull_requests: "write",
-      issues: "write",
-    });
+    openPullRequest();
     await startAgent("reviewer", reviewTurn, startReviewer);
     await startAgent("explainer", explainTurn, startExplainer);
 
@@ -300,5 +311,216 @@ describe("a pull request from a signed webhook to its published review and walkt
     ];
     expect(await eventTypes("review")).toEqual(path);
     expect(await eventTypes("explain")).toEqual(path);
+  }, 60_000);
+});
+
+const incompleteReview = {
+  ...review,
+  verdict: "INCOMPLETE",
+  confidence: { score: 2, rationale: "The generated file could not be read." },
+  explanation: "Refunds take float dollars; src/generated.ts is binary and was not inspected.",
+  limitations: ["src/generated.ts is binary and was not inspected."],
+};
+
+const incompleteReviewTurn: ScriptedTurn = { ...reviewTurn, result: incompleteReview };
+
+function reviewSessions(...turns: ScriptedTurn[]) {
+  const order: string[] = [];
+  return {
+    script(message: ScriptedMessage): ScriptedTurn {
+      if (!order.includes(message.sessionId)) order.push(message.sessionId);
+      const turn = turns[order.indexOf(message.sessionId)];
+      if (turn === undefined) throw new Error(`no turn for session ${message.sessionId}`);
+      return turn;
+    },
+    nth: (sessionId: string) =>
+      order.findIndex((id) => sessionId === id || sessionId.startsWith(`${id}_`)),
+  };
+}
+
+function gate(): { opened: Promise<void>; open: () => void } {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  gates.push(open);
+  return { opened, open };
+}
+
+const heldWhile =
+  (held: (sessionId: string) => boolean, opened: Promise<void>): ToolsFor =>
+  (root) =>
+    Object.fromEntries(
+      Object.entries(snapshotTools(root)).map(([name, tool]) => [
+        name,
+        async (input, attemptId, reader) => {
+          if (reader.sessionId !== null && held(reader.sessionId)) await opened;
+          return tool(input, attemptId, reader);
+        },
+      ]),
+    );
+
+function openPullRequest(): void {
+  github.addPullRequest(pullRequest());
+  github.install(INSTALLATION, [1], {
+    metadata: "read",
+    contents: "read",
+    pull_requests: "write",
+    issues: "write",
+  });
+}
+
+const settled = (count: number) =>
+  until(
+    tasksOfPullRequest,
+    (found) =>
+      found.length === count &&
+      found.every(
+        (task) =>
+          task.state === "canceled" ||
+          (task.publication?.status !== undefined && task.publication.status !== "pending"),
+      ),
+    40_000,
+  ).catch((error: unknown) => {
+    throw new Error(`${String(error)}\n${logs.join("\n")}`);
+  });
+
+async function commentReview(headSha = repo.headSha): Promise<number> {
+  github.grantRole(REPOSITORY, MAINTAINER, "write");
+  const id = github.addIssueComment(REPOSITORY, PR, { body: "/review", login: MAINTAINER });
+  const response = await deliver(
+    t,
+    issueCommentEvent(
+      pullRequest(headSha),
+      { id, body: "/review", sender: MAINTAINER },
+      { installationId: INSTALLATION },
+    ),
+    { event: "issue_comment" },
+  );
+  expect(response.status).toBe(202);
+  return id;
+}
+
+const reReviewTask = async () => {
+  const task = (await tasksOfPullRequest()).find(
+    (entry) => entry.request.trigger.kind === "manual",
+  );
+  if (task === undefined) throw new Error("no re-review task");
+  return task;
+};
+
+const prReactions = () => github.reactions(REPOSITORY, PR);
+
+function pushToPullRequest(): string {
+  fixtureGit(repo.dir, "checkout", "-q", "feature");
+  writeFileSync(
+    join(repo.dir, "src/payments.ts"),
+    'export function refund(amount: number): number {\n  // amounts in dollars, rounded by the caller\n  if (amount < 0) throw new Error("invalid amount");\n  return amount * 100;\n}\n',
+  );
+  fixtureGit(repo.dir, "commit", "-q", "-am", "push");
+  const headSha = fixtureGit(repo.dir, "rev-parse", "HEAD");
+  fixtureGit(repo.dir, "checkout", "-q", "main");
+  fixtureGit(repo.dir, "update-ref", `refs/pull/${PR}/head`, headSha);
+  return headSha;
+}
+
+describe("a /review comment on a reviewed pull request", () => {
+  it("publishes a re-review of the same head as a second GitHub review", async () => {
+    openPullRequest();
+    const reReview = gate();
+    const sessions = reviewSessions(reviewTurn, incompleteReviewTurn);
+    await startAgent(
+      "reviewer",
+      sessions.script,
+      startReviewer,
+      heldWhile((sessionId) => sessions.nth(sessionId) === 1, reReview.opened),
+    );
+    await startAgent("explainer", explainTurn, startExplainer);
+    await deliver(t, pullRequestEvent(pullRequest(), { installationId: INSTALLATION }));
+    await settled(2);
+    const automatic = structuredClone(github.reviews(REPOSITORY, PR));
+    const walkthrough = github.issueComments(REPOSITORY, PR);
+    expect(prReactions()).toEqual([{ content: "-1", login: BOT }]);
+
+    const commentId = await commentReview();
+
+    await until(prReactions, (reactions) => reactions.some(({ content }) => content === "eyes"));
+    expect(prReactions()).toEqual([{ content: "eyes", login: BOT }]);
+    reReview.open();
+    await settled(3);
+
+    const task = await reReviewTask();
+    expect(task).toMatchObject({
+      kind: "review",
+      version: repo.headSha,
+      state: "completed",
+      publication: { status: "published" },
+      request: { trigger: { kind: "manual", commentId, sender: MAINTAINER } },
+    });
+    const reviews = github.reviews(REPOSITORY, PR);
+    expect(reviews).toHaveLength(2);
+    expect(reviews[0]).toEqual(automatic[0]);
+    expect(reviews[1]?.commitId).toBe(repo.headSha);
+    expect(reviews[1]?.body).toContain(
+      `access-guild:review-publication task=${task._id} attempt=${task.result?.attempt} report=${task.result?.sha256}`,
+    );
+    expect(prReactions()).toEqual([{ content: "confused", login: BOT }]);
+    expect(github.issueComments(REPOSITORY, PR)).toEqual([
+      ...walkthrough,
+      { body: "/review", login: MAINTAINER, edits: 0 },
+    ]);
+    expect((await tasksOfPullRequest()).filter((entry) => entry.kind === "explain")).toHaveLength(
+      1,
+    );
+  }, 60_000);
+
+  it("lets a push supersede an open re-review and publishes only the new head's review", async () => {
+    openPullRequest();
+    const reReview = gate();
+    const sessions = reviewSessions(reviewTurn, reviewTurn, reviewTurn);
+    await startAgent(
+      "reviewer",
+      sessions.script,
+      startReviewer,
+      heldWhile((sessionId) => sessions.nth(sessionId) === 1, reReview.opened),
+    );
+    await startAgent("explainer", explainTurn, startExplainer);
+    await deliver(t, pullRequestEvent(pullRequest(), { installationId: INSTALLATION }));
+    await settled(2);
+    await commentReview();
+    await until(reReviewTask, (task) => task.state === "claimed");
+
+    const pushed = pushToPullRequest();
+    github.addPullRequest(pullRequest(pushed));
+    const response = await deliver(
+      t,
+      pullRequestEvent(pullRequest(pushed), {
+        action: "synchronize",
+        installationId: INSTALLATION,
+      }),
+    );
+    expect(response.status).toBe(202);
+    await until(reReviewTask, (task) => task.state === "canceled");
+    reReview.open();
+    await settled(5);
+
+    const superseded = await reReviewTask();
+    expect(superseded).toMatchObject({
+      version: repo.headSha,
+      state: "canceled",
+      supersededBy: { version: pushed },
+    });
+    expect(superseded.publication).toBeUndefined();
+    const newHead = (await tasksOfPullRequest()).filter((task) => task.version === pushed);
+    expect(newHead.map((task) => [task.kind, task.state, task.publication?.status]).sort()).toEqual(
+      [
+        ["explain", "completed", "published"],
+        ["review", "completed", "published"],
+      ],
+    );
+    const reviews = github.reviews(REPOSITORY, PR);
+    expect(reviews.map((entry) => entry.commitId)).toEqual([repo.headSha, pushed]);
+    expect(reviews.some((entry) => entry.body.includes(`task=${superseded._id}`))).toBe(false);
+    expect(prReactions()).toEqual([{ content: "-1", login: BOT }]);
   }, 60_000);
 });
