@@ -390,7 +390,10 @@ describe("Docker prerequisite", () => {
     expect(dockerProblem(versions)).toMatch(problem);
   });
 
-  it("accepts Docker with Compose v2 and a running server", () => {
-    expect(dockerProblem({ installed: true, compose: "2.39.1", server: "27.0.1" })).toBe(undefined);
-  });
+  it.each(["2.39.1", "v2.39.1", "v5.8.1"])(
+    "accepts Docker with Compose %s and a running server",
+    (compose) => {
+      expect(dockerProblem({ installed: true, compose, server: "27.0.1" })).toBe(undefined);
+    },
+  );
 });
