@@ -503,7 +503,8 @@ export function gitHubDouble(): GitHubDouble {
       if (!grant.permissions.metadata) {
         return send(403, { message: "Resource not accessible by integration" });
       }
-      const role = roles.get(`${owner}/${repo}:${login}`.toLowerCase()) ?? "read";
+      const role = roles.get(`${owner}/${repo}:${login}`.toLowerCase());
+      if (role === undefined) return send(404, { message: "Not Found" });
       const permission = role === "maintain" ? "write" : role === "triage" ? "read" : role;
       return send(200, { permission, role_name: role, user: { login } });
     }

@@ -117,7 +117,7 @@ export class GitHubApp {
     schema: z.ZodType<T>,
     path: string,
     token: string,
-    init: { method?: string; body?: unknown; unprocessable?: () => Error } = {},
+    init: { method?: string; body?: unknown; unprocessable?: () => Error; notFound?: T } = {},
   ): Promise<T> {
     const method = init.method ?? "GET";
     let response: Response;
@@ -148,6 +148,7 @@ export class GitHubApp {
         response.headers.has("retry-after"));
     if (limited) throw new GitHubUnavailable(`GitHub rate-limited the App (${response.status})`);
     if (response.status === 422 && init.unprocessable) throw init.unprocessable();
+    if (response.status === 404 && init.notFound !== undefined) return init.notFound;
     if ([403, 404, 422].includes(response.status)) {
       throw new GitHubAccessDenied(`GitHub answered ${response.status}`);
     }
@@ -356,6 +357,7 @@ export class GitHubApp {
       z.object({ permission: z.string() }),
       `/repos/${repositoryFullName}/collaborators/${encodeURIComponent(login)}/permission`,
       token,
+      { notFound: { permission: "none" } },
     );
     return permission;
   }

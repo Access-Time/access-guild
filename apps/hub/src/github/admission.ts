@@ -7,7 +7,12 @@ import {
 import { TASK_REQUEST_SCHEMA } from "@access-guild/contracts/task-request";
 import type { Id } from "../../convex/_generated/dataModel.js";
 import type { SubjectVersion } from "../board/subject-identity.ts";
-import { type AdmittedTask, type TaskRequestDraft, taskKey } from "../board/task-admission.ts";
+import {
+  type AdmittedTask,
+  type ReReviewAdmission,
+  type TaskRequestDraft,
+  taskKey,
+} from "../board/task-admission.ts";
 import {
   GitHubAccessDenied,
   type GitHubApp,
@@ -38,7 +43,7 @@ export interface AdmissionIntake {
 
 export interface AdmissionBoard {
   admit(kind: TaskKind, request: TaskRequestDraft): Promise<AdmittedTask>;
-  admitReReview(request: TaskRequestDraft): Promise<AdmittedTask>;
+  admitReReview(request: TaskRequestDraft): Promise<ReReviewAdmission>;
   otherVersions(kind: TaskKind, of: SubjectVersion): Promise<Id<"tasks">[]>;
   supersede(
     kind: TaskKind,

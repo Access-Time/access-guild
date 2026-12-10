@@ -1,7 +1,7 @@
 import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { internal } from "../../convex/_generated/api.js";
-import type { Doc } from "../../convex/_generated/dataModel.js";
+import { api, internal } from "../../convex/_generated/api.js";
+import type { Doc, Id } from "../../convex/_generated/dataModel.js";
 import { deliver, issueCommentEvent, pullRequestEvent } from "../../testing/deliveries.ts";
 import {
   APP_SLUG,
@@ -11,7 +11,7 @@ import {
   type RepositoryRole,
 } from "../../testing/github-double.ts";
 import { connectGitHubDouble, disconnectGitHubDouble } from "../../testing/github-environment.ts";
-import { type HubTest, hubTest } from "../../testing/hub.ts";
+import { type HubTest, hubTest, machineKeyFor } from "../../testing/hub.ts";
 import type { AdmissionBoard } from "./admission.ts";
 import { appJwtSigner } from "./app-jwt.ts";
 import { GitHubApp } from "./github-app.ts";
@@ -51,12 +51,28 @@ beforeEach(() => {
 afterEach(() => {
   disconnectGitHubDouble();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 function tasksOf(kind: TaskKind): Promise<Doc<"tasks">[]> {
   return t.run(async (ctx) =>
     (await ctx.db.query("tasks").collect()).filter((task) => task.kind === kind),
   );
+}
+
+function endTasks(
+  state: "completed" | "failed",
+  which: (task: Doc<"tasks">) => boolean = (task) => task.state === "ready",
+): Promise<void> {
+  return t.run(async (ctx) => {
+    for (const task of await ctx.db.query("tasks").collect()) {
+      if (!which(task)) continue;
+      await ctx.db.patch(
+        task._id,
+        state === "failed" ? { state, failure: { reason: "attempts exhausted" } } : { state },
+      );
+    }
+  });
 }
 
 function comment(
@@ -128,15 +144,9 @@ function sendCommand(command: { id: number; body: string; sender: string }, deli
 describe("re-review keys", () => {
   it("gives a re-review its own key after the automatic review of the head was retried", async () => {
     await deliver(t, pullRequestEvent(OPENED));
-    await t.run(async (ctx) => {
-      for (const task of await ctx.db.query("tasks").collect()) {
-        await ctx.db.patch(task._id, {
-          state: "failed",
-          failure: { reason: "attempts exhausted" },
-        });
-      }
-    });
+    await endTasks("failed");
     await deliver(t, pullRequestEvent(OPENED, { action: "reopened" }));
+    await endTasks("failed");
     const command = comment();
 
     const response = await sendCommand(command);
@@ -154,17 +164,9 @@ describe("re-review keys", () => {
 
   it("keeps the automatic review's retry chain apart from re-reviews", async () => {
     await deliver(t, pullRequestEvent(OPENED));
+    await endTasks("completed");
     await sendCommand(comment());
-    await t.run(async (ctx) => {
-      for (const task of await ctx.db.query("tasks").collect()) {
-        if (task.request.trigger.kind === "manual") {
-          await ctx.db.patch(task._id, {
-            state: "failed",
-            failure: { reason: "attempts exhausted" },
-          });
-        }
-      }
-    });
+    await endTasks("failed", (task) => task.request.trigger.kind === "manual");
 
     const response = await deliver(t, pullRequestEvent(OPENED, { action: "reopened" }));
 
@@ -203,17 +205,6 @@ describe("admission of a re-review", () => {
 
     expect(response.status).toBe(202);
     expect((await tasksOf("review")).map((task) => task.key)).toEqual([reReviewKey(command.id)]);
-  });
-
-  it("re-reviews alongside the automatic review of the same head", async () => {
-    await deliver(t, pullRequestEvent(OPENED));
-    const command = comment();
-
-    const response = await sendCommand(command);
-
-    expect(response.status).toBe(202);
-    expect((await tasksOf("review")).map((task) => task.state)).toEqual(["ready", "ready"]);
-    expect(await tasksOf("explain")).toHaveLength(1);
   });
 
   it("lets a later push supersede the re-review", async () => {
@@ -258,17 +249,23 @@ describe("admission of a re-review", () => {
     expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
   });
 
-  it("does not admit a re-review of a closed PR", async () => {
+  it("does not admit a re-review of a closed PR, and replies with the reason", async () => {
     github.addPullRequest({ ...OPENED, state: "closed" });
+    const command = comment();
 
-    const response = await sendCommand(comment());
+    const response = await sendCommand(command);
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       outcome: "ignored",
       reason: "pull request not open",
+      reply: "posted",
     });
     expect(await tasksOf("review")).toEqual([]);
+    expect(botReplies()).toEqual([
+      "> /review\n\nThis pull request is closed, so the hub starts no review. Reopen it to ask again.",
+    ]);
+    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
   });
 
   it("rejects a PR whose base is another repository", async () => {
@@ -278,6 +275,113 @@ describe("admission of a re-review", () => {
 
     expect(response.status).toBe(403);
     expect(await tasksOf("review")).toEqual([]);
+  });
+});
+
+function botReplies(): string[] {
+  return github
+    .issueComments(REPOSITORY, OPENED.number)
+    .filter((entry) => entry.login === `${APP_SLUG}[bot]`)
+    .map((entry) => entry.body);
+}
+
+describe("a /review command while a review task of the head is open", () => {
+  it("replies that the open task waits for an agent, and admits no task", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    const [automatic] = await tasksOf("review");
+    const command = comment();
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "a review task of this head is waiting for an agent",
+      taskId: automatic?._id,
+      reply: "posted",
+    });
+    expect((await tasksOf("review")).map((task) => task.key)).toEqual([automatic?.key]);
+    expect(botReplies()).toEqual([
+      "> /review\n\nA review of this head (`aaaaaaa`) is already waiting for an agent, so the hub starts no new review.",
+    ]);
+    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
+  });
+
+  it("replies that the open task is running, with its start and latest end, and admits no task", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T10:00:00.000Z") });
+    await deliver(t, pullRequestEvent(OPENED));
+    const [automatic] = await tasksOf("review");
+    const { key: machineKey } = await machineKeyFor(t, "laptop", "reviewer");
+    await t.mutation(api.board.claim, {
+      machineKey,
+      taskId: automatic?._id as Id<"tasks">,
+      deadlineMs: 30 * 60_000,
+    });
+    vi.setSystemTime(new Date("2026-12-10T10:05:00.000Z"));
+
+    const response = await sendCommand(comment());
+
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "a review task of this head is running",
+      taskId: automatic?._id,
+      reply: "posted",
+    });
+    expect(await tasksOf("review")).toHaveLength(1);
+    expect(botReplies()).toEqual([
+      "> /review\n\nA review of this head (`aaaaaaa`) is already running. It started at 2026-12-10 10:00 UTC and ends by 2026-12-10 10:30 UTC at the latest, so the hub starts no new review.",
+    ]);
+  });
+
+  it("refuses an open re-review of the head as it refuses an automatic review", async () => {
+    await sendCommand(comment());
+
+    const response = await sendCommand(comment());
+
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "a review task of this head is waiting for an agent",
+    });
+    expect(await tasksOf("review")).toHaveLength(1);
+  });
+
+  it("admits at most one task for two concurrent commands", async () => {
+    const responses = await Promise.all([sendCommand(comment()), sendCommand(comment())]);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 202]);
+    expect(await tasksOf("review")).toHaveLength(1);
+    expect(botReplies()).toHaveLength(1);
+  });
+
+  it.each(["completed", "failed"] as const)(
+    "admits a re-review after the open task %s",
+    async (state) => {
+      await deliver(t, pullRequestEvent(OPENED));
+      await endTasks(state);
+      const command = comment();
+
+      const response = await sendCommand(command);
+
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({ requestId: reReviewKey(command.id) });
+      expect(botReplies()).toEqual([]);
+    },
+  );
+
+  it("keeps the refusal when GitHub refuses the reply", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    github.issueCommentFault = 403;
+
+    const response = await sendCommand(comment());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "a review task of this head is waiting for an agent",
+      reply: "failed: GitHub answered 403",
+    });
+    expect(await tasksOf("review")).toHaveLength(1);
+    expect(botReplies()).toEqual([]);
   });
 });
 
@@ -316,6 +420,32 @@ describe("who may ask for a re-review", () => {
       expect(github.issueComments(REPOSITORY, OPENED.number)).toHaveLength(1);
     },
   );
+
+  it("ignores a sender who is not a collaborator silently", async () => {
+    const command = comment("/review", "stranger");
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "sender lacks write access",
+      permission: "none",
+    });
+    expect(await tasksOf("review")).toEqual([]);
+    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
+    expect(botReplies()).toEqual([]);
+  });
+
+  it("gives a sender without write access no reply while a review task of the head is open", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    github.grantRole(REPOSITORY, "reader", "read");
+
+    const response = await sendCommand(comment("/review", "reader"));
+
+    expect(await response.json()).toMatchObject({ reason: "sender lacks write access" });
+    expect(botReplies()).toEqual([]);
+  });
 
   it("asks GitHub only for read access to check the sender", async () => {
     await sendCommand(comment());
