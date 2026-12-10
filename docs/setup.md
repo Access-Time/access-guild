@@ -221,7 +221,9 @@ In the GitHub App, open **General**:
 
 1. Turn **Webhook → Active** on.
 2. Set the webhook URL to `https://<deployment>.convex.site/github/webhook`. Check that the secret is still there.
-3. Under **Permissions & events → Subscribe to events**, tick **Pull request** and **Issue comment**. The hub takes a `/review` comment on a PR as a request for a re-review. It reads the sender's permission with **Metadata**. With **Pull requests** write, it puts 👀 on the comment or replies on the PR when it admits no task.
+3. Under **Permissions & events → Subscribe to events**, tick these two events:
+   - **Pull request**: the hub reviews and explains each new PR head.
+   - **Issue comment**: lets a person with write access comment `/review` on a PR to get a new review of the same head. GitHub sends comments on the PR's **Conversation** tab as issue comments, because each PR is also an issue. The hub ignores comments on plain issues.
 4. Save.
 
 Check: in the GitHub App, **Advanced → Recent deliveries** shows no failed delivery. If GitHub sent a `ping`, the hub answered it with 200.
@@ -334,8 +336,6 @@ Pause the agents before an update. The pause is kept across restarts and reboots
 `pnpm factory status` shows each agent's state: `starting`, `running`, `paused`, `draining`, `blocked` (with the reasons), or `off` (no hub URL, or no machine key for that role). An agent that cannot read its intent file stays paused and names the problem.
 
 To update the hub, merge to `master`, or run `pnpm factory hub-deploy` again. Tasks, events and machine keys stay.
-
-If your GitHub App was made before re-reviews, deploy the hub version that handles `/review`, and update the agents in the same window. Then, in the App, open **Permissions & events → Subscribe to events**, tick **Issue comment** and save. Without it, a `/review` comment on a PR does nothing. The App needs no new permission.
 
 ## Cut over from the Vercel bridge
 
