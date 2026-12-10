@@ -9,7 +9,7 @@ import {
 import { gitHubApp } from "../src/github/github-client.ts";
 import { type GitHubConfig, gitHubConfig, HubConfigError } from "../src/github/github-config.ts";
 import { dismissObsoleteApprovals as dismiss } from "../src/github/obsolete-approvals.ts";
-import { admitReReview as admitManualReview } from "../src/github/re-review.ts";
+import { admitReReview as admitReReviewComment } from "../src/github/re-review.ts";
 import { gitHubPullRequest } from "../src/schema/github.ts";
 import { internal } from "./_generated/api.js";
 import { type ActionCtx, internalAction } from "./_generated/server.js";
@@ -95,7 +95,7 @@ export const admitReReview = internalAction({
   },
   returns: admission,
   handler: (ctx, { intake, deadlineAt }): Promise<Admission> =>
-    admitWith(ctx, deadlineAt, (context) => admitManualReview(intake, context)),
+    admitWith(ctx, deadlineAt, (context) => admitReReviewComment(intake, context)),
 });
 
 const DISMISSAL_DEADLINE_MS = 30_000;

@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { supersedeTasks as supersede } from "../src/board/supersession.ts";
 import {
   admitTask as admit,
-  admitReReview as admitManualReview,
+  admitReReview as admitReReviewTask,
   otherVersionTasks as otherVersions,
 } from "../src/board/task-admission.ts";
 import { taskKind, taskRequestDraft, taskState } from "../src/schema/board.ts";
@@ -37,7 +37,7 @@ export const admitReReview = internalMutation({
       ),
     }),
   ),
-  handler: (ctx, { request }) => admitManualReview(ctx.db, { request, now: Date.now() }),
+  handler: (ctx, { request }) => admitReReviewTask(ctx.db, { request, now: Date.now() }),
 });
 
 export const otherVersionTasks = internalQuery({
