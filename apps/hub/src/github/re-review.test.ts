@@ -307,6 +307,38 @@ function botReplies(): string[] {
     .map((entry) => entry.body);
 }
 
+describe("an automatic review while a re-review of the head is open", () => {
+  it("admits no second review task when the draft is marked ready", async () => {
+    github.addPullRequest({ ...OPENED, draft: true });
+    const command = comment();
+    await sendCommand(command);
+    github.addPullRequest(OPENED);
+
+    const response = await deliver(t, pullRequestEvent(OPENED, { action: "ready_for_review" }));
+
+    expect(response.status).toBe(202);
+    expect((await tasksOf("review")).map((task) => task.key)).toEqual([reReviewKey(command.id)]);
+    expect((await tasksOf("explain")).map((task) => task.key)).toEqual([
+      `${SUBJECT_KEY}@${HEAD}:automatic:explain`,
+    ]);
+  });
+
+  it("admits the automatic review once the re-review has ended", async () => {
+    github.addPullRequest({ ...OPENED, draft: true });
+    const command = comment();
+    await sendCommand(command);
+    await endTasks("completed");
+    github.addPullRequest(OPENED);
+
+    await deliver(t, pullRequestEvent(OPENED, { action: "ready_for_review" }));
+
+    expect((await tasksOf("review")).map((task) => task.key)).toEqual([
+      reReviewKey(command.id),
+      `${SUBJECT_KEY}@${HEAD}:automatic`,
+    ]);
+  });
+});
+
 describe("a /review command while a review task of the head is open", () => {
   it("replies that the open task waits for an agent, and admits no task", async () => {
     await deliver(t, pullRequestEvent(OPENED));
