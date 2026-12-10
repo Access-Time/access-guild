@@ -57,14 +57,15 @@ export async function admitTask(
 ): Promise<AdmittedTask> {
   const identity = subjectIdentity(request.subject);
   const tasks = await subjectTasks(db, kind, identity.subjectKey);
-  const latest = tasks
-    .filter(
-      (task) =>
-        task.version === identity.version && task.request.trigger.kind === request.trigger.kind,
-    )
-    .sort((left, right) => (right.retry ?? 0) - (left.retry ?? 0))[0];
-  const retryNow = latest?.state === "failed" && identity.asksRetry;
-  const retry = latest === undefined ? 0 : (latest.retry ?? 0) + (retryNow ? 1 : 0);
+  const versionTasks = tasks.filter((task) => task.version === identity.version);
+  const newest = [...versionTasks].sort(
+    (left, right) => right._creationTime - left._creationTime,
+  )[0];
+  const retryNow = newest?.state === "failed" && identity.asksRetry;
+  const retryChain = versionTasks
+    .filter((task) => task.request.trigger.kind === request.trigger.kind)
+    .map((task) => task.retry ?? 0);
+  const retry = retryChain.length === 0 ? 0 : Math.max(...retryChain) + (retryNow ? 1 : 0);
   const key = taskKey(request, kind, retry);
   const existing = await db
     .query("tasks")
