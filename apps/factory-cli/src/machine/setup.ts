@@ -51,7 +51,9 @@ class SetupStop extends Error {}
 
 export function dockerProblem(versions: Versions): string | undefined {
   if (!versions.installed) return "Docker is not installed; install Docker with Compose v2.";
-  if (!versions.compose || !/^v?2\./.test(versions.compose)) {
+  // The `docker compose` plugin is Compose v2. Its versions went on to 3.x and later.
+  const composeMajor = Number(/^v?(\d+)\./.exec(versions.compose ?? "")?.[1] ?? 0);
+  if (composeMajor < 2) {
     return "Docker Compose v2 is not available (`docker compose version`); install or update Docker.";
   }
   if (!versions.server) return "Docker is not running; start Docker and run setup again.";
