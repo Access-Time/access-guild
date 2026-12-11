@@ -9,7 +9,7 @@ import {
 import { gitHubApp } from "../src/github/github-client.ts";
 import { type GitHubConfig, gitHubConfig, HubConfigError } from "../src/github/github-config.ts";
 import { dismissObsoleteApprovals as dismiss } from "../src/github/obsolete-approvals.ts";
-import { admitReReview as admitReReviewComment } from "../src/github/re-review.ts";
+import { admitTaskCommand as admitCommand } from "../src/github/task-command.ts";
 import { gitHubPullRequest } from "../src/schema/github.ts";
 import { internal } from "./_generated/api.js";
 import { type ActionCtx, internalAction } from "./_generated/server.js";
@@ -57,7 +57,8 @@ async function admitWith(
     deadline,
     board: {
       admit: (kind, request) => ctx.runMutation(internal.admission.admitTask, { kind, request }),
-      admitReReview: (request) => ctx.runMutation(internal.admission.admitReReview, { request }),
+      admitManualTask: (request) =>
+        ctx.runMutation(internal.admission.admitManualTask, { request }),
       otherVersions: (kind, of) =>
         ctx.runQuery(internal.admission.otherVersionTasks, { kind, ...of }),
       supersede: async (kind, tasks, head, scope) => {
@@ -85,7 +86,7 @@ export const admitPullRequest = internalAction({
     admitWith(ctx, deadlineAt, (context) => admit(intake, context)),
 });
 
-export const admitReReview = internalAction({
+export const admitTaskCommand = internalAction({
   args: {
     intake: v.object({
       ...intakeFields,
@@ -95,7 +96,7 @@ export const admitReReview = internalAction({
   },
   returns: admission,
   handler: (ctx, { intake, deadlineAt }): Promise<Admission> =>
-    admitWith(ctx, deadlineAt, (context) => admitReReviewComment(intake, context)),
+    admitWith(ctx, deadlineAt, (context) => admitCommand(intake, context)),
 });
 
 const DISMISSAL_DEADLINE_MS = 30_000;

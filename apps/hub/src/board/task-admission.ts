@@ -103,13 +103,13 @@ export async function admitTask(
   return { task: id, key, state: "ready", otherVersions };
 }
 
-export type OpenReview =
+export type OpenTask =
   | { task: Id<"tasks">; state: "ready" }
   | { task: Id<"tasks">; state: "claimed"; startedAt?: number; deadline?: number };
 
-export type ReReviewAdmission = { admitted: AdmittedTask } | { open: OpenReview };
+export type ManualTaskAdmission = { admitted: AdmittedTask } | { open: OpenTask };
 
-function openReview(task: Doc<"tasks">): OpenReview | undefined {
+function openTask(task: Doc<"tasks">): OpenTask | undefined {
   if (task.state === "ready") return { task: task._id, state: "ready" };
   if (task.state !== "claimed") return undefined;
   const deadline = deadlineOf(task.budget);
@@ -121,10 +121,10 @@ function openReview(task: Doc<"tasks">): OpenReview | undefined {
   };
 }
 
-export async function admitReReview(
+export async function admitManualTask(
   db: DatabaseWriter,
   { request, now }: { request: TaskRequestDraft; now: number },
-): Promise<ReReviewAdmission> {
+): Promise<ManualTaskAdmission> {
   const identity = subjectIdentity(request.subject);
   const key = taskKey(request, "review", 0);
   const sameCommand = await db
@@ -134,7 +134,7 @@ export async function admitReReview(
   if (sameCommand === null) {
     const open = (await subjectTasks(db, "review", identity.subjectKey))
       .filter((task) => task.version === identity.version)
-      .map(openReview)
+      .map(openTask)
       .find((task) => task !== undefined);
     if (open !== undefined) return { open };
   }

@@ -14,8 +14,8 @@ http.route({
       config: () => gitHubConfig(process.env),
       admit: (intake, deadlineAt) =>
         ctx.runAction(internal.github.admitPullRequest, { intake, deadlineAt }),
-      admitReReview: (intake, deadlineAt) =>
-        ctx.runAction(internal.github.admitReReview, { intake, deadlineAt }),
+      admitTaskCommand: (intake, deadlineAt) =>
+        ctx.runAction(internal.github.admitTaskCommand, { intake, deadlineAt }),
     })(request),
   ),
 });

@@ -16,7 +16,7 @@ import type { AdmissionBoard } from "./admission.ts";
 import { appJwtSigner } from "./app-jwt.ts";
 import { GitHubApp } from "./github-app.ts";
 import { gitHubConfig } from "./github-config.ts";
-import { admitReReview } from "./re-review.ts";
+import { admitTaskCommand } from "./task-command.ts";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -83,12 +83,12 @@ function comment(
   return { id, body, sender };
 }
 
-function reReviewKey(commentId: number, head = HEAD): string {
+function manualKey(commentId: number, head = HEAD): string {
   return `${SUBJECT_KEY}@${head}:manual:${commentId}`;
 }
 
 describe("a /review command from a person with write access", () => {
-  it("admits a re-review of the current head and puts 👀 on the command comment", async () => {
+  it("admits a manual review of the current head and puts 👀 on the command comment", async () => {
     const command = comment();
 
     const response = await deliver(t, issueCommentEvent(OPENED, command), {
@@ -101,16 +101,16 @@ describe("a /review command from a person with write access", () => {
     expect(await response.json()).toMatchObject({
       outcome: "admitted",
       taskId: review?._id,
-      requestId: reReviewKey(command.id),
+      requestId: manualKey(command.id),
     });
     expect(review).toMatchObject({
       kind: "review",
-      key: reReviewKey(command.id),
+      key: manualKey(command.id),
       subjectKey: SUBJECT_KEY,
       version: HEAD,
       state: "ready",
       request: {
-        requestId: reReviewKey(command.id),
+        requestId: manualKey(command.id),
         trigger: { kind: "manual", commentId: command.id, sender: MAINTAINER },
         subject: {
           webhook: {
@@ -141,8 +141,8 @@ function sendCommand(command: { id: number; body: string; sender: string }, deli
   });
 }
 
-describe("re-review keys", () => {
-  it("gives a re-review its own key after the automatic review of the head was retried", async () => {
+describe("manual task keys", () => {
+  it("gives a manual review its own key after the automatic review of the head was retried", async () => {
     await deliver(t, pullRequestEvent(OPENED));
     await endTasks("failed");
     await deliver(t, pullRequestEvent(OPENED, { action: "reopened" }));
@@ -153,18 +153,18 @@ describe("re-review keys", () => {
 
     expect(await response.json()).toMatchObject({
       outcome: "admitted",
-      requestId: reReviewKey(command.id),
+      requestId: manualKey(command.id),
     });
     expect((await tasksOf("review")).map((task) => task.key)).toEqual([
       `${SUBJECT_KEY}@${HEAD}:automatic`,
       `${SUBJECT_KEY}@${HEAD}:automatic:retry-1`,
-      reReviewKey(command.id),
+      manualKey(command.id),
     ]);
   });
 });
 
-describe("a review retry after a re-review", () => {
-  it("retries the review when the last review task of the head was a failed re-review", async () => {
+describe("a review retry after a manual review", () => {
+  it("retries the review when the last review task of the head was a failed manual review", async () => {
     await deliver(t, pullRequestEvent(OPENED));
     await endTasks("completed");
     const command = comment();
@@ -179,12 +179,12 @@ describe("a review retry after a re-review", () => {
     });
     expect((await tasksOf("review")).map((task) => [task.key, task.state])).toEqual([
       [`${SUBJECT_KEY}@${HEAD}:automatic`, "completed"],
-      [reReviewKey(command.id), "failed"],
+      [manualKey(command.id), "failed"],
       [`${SUBJECT_KEY}@${HEAD}:automatic:retry-1`, "ready"],
     ]);
   });
 
-  it("retries nothing when a re-review completed after the automatic review failed", async () => {
+  it("retries nothing when a manual review completed after the automatic review failed", async () => {
     await deliver(t, pullRequestEvent(OPENED));
     await endTasks("failed");
     const command = comment();
@@ -195,12 +195,12 @@ describe("a review retry after a re-review", () => {
 
     expect((await tasksOf("review")).map((task) => [task.key, task.state])).toEqual([
       [`${SUBJECT_KEY}@${HEAD}:automatic`, "failed"],
-      [reReviewKey(command.id), "completed"],
+      [manualKey(command.id), "completed"],
     ]);
   });
 });
 
-describe("admission of a re-review", () => {
+describe("admission of a manual review", () => {
   it("admits no second task when GitHub redelivers the same comment", async () => {
     const command = comment();
 
@@ -213,31 +213,31 @@ describe("admission of a re-review", () => {
     expect(await again.json()).toMatchObject({
       outcome: "admitted",
       taskId: review?._id,
-      requestId: reReviewKey(command.id),
+      requestId: manualKey(command.id),
     });
     expect(await tasksOf("review")).toHaveLength(1);
     expect(github.commentReactions(REPOSITORY, command.id)).toHaveLength(1);
   });
 
-  it("admits a re-review of a draft PR", async () => {
+  it("admits a manual review of a draft PR", async () => {
     github.addPullRequest({ ...OPENED, draft: true });
     const command = comment();
 
     const response = await sendCommand(command);
 
     expect(response.status).toBe(202);
-    expect((await tasksOf("review")).map((task) => task.key)).toEqual([reReviewKey(command.id)]);
+    expect((await tasksOf("review")).map((task) => task.key)).toEqual([manualKey(command.id)]);
   });
 
-  it("lets a later push supersede the re-review", async () => {
+  it("lets a later push supersede the manual review", async () => {
     await sendCommand(comment());
     const next = "c".repeat(40);
     github.addPullRequest({ ...OPENED, headSha: next });
 
     await deliver(t, pullRequestEvent({ ...OPENED, headSha: next }, { action: "synchronize" }));
 
-    const [reReview] = (await tasksOf("review")).filter((task) => task.version === HEAD);
-    expect(reReview).toMatchObject({ state: "canceled", supersededBy: { version: next } });
+    const [manual] = (await tasksOf("review")).filter((task) => task.version === HEAD);
+    expect(manual).toMatchObject({ state: "canceled", supersededBy: { version: next } });
   });
 
   it("answers superseded when the head moves while the command is admitted", async () => {
@@ -252,11 +252,11 @@ describe("admission of a re-review", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ outcome: "superseded", supersededBy: next });
     const [review] = await tasksOf("review");
-    expect(review).toMatchObject({ key: reReviewKey(command.id), state: "canceled" });
+    expect(review).toMatchObject({ key: manualKey(command.id), state: "canceled" });
     expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
   });
 
-  it("still admits the re-review when GitHub refuses the 👀 reaction", async () => {
+  it("still admits the manual review when GitHub refuses the 👀 reaction", async () => {
     github.reactionFault = 403;
     const command = comment();
 
@@ -265,13 +265,13 @@ describe("admission of a re-review", () => {
     expect(response.status).toBe(202);
     expect(await response.json()).toMatchObject({
       outcome: "admitted",
-      requestId: reReviewKey(command.id),
+      requestId: manualKey(command.id),
       reaction: "failed: GitHub answered 403",
     });
     expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
   });
 
-  it("does not admit a re-review of a closed PR, and replies with the reason", async () => {
+  it("does not admit a manual review of a closed PR, and replies with the reason", async () => {
     github.addPullRequest({ ...OPENED, state: "closed" });
     const command = comment();
 
@@ -307,7 +307,7 @@ function botReplies(): string[] {
     .map((entry) => entry.body);
 }
 
-describe("an automatic review while a re-review of the head is open", () => {
+describe("an automatic review while a manual review of the head is open", () => {
   it("admits no second review task when the draft is marked ready", async () => {
     github.addPullRequest({ ...OPENED, draft: true });
     const command = comment();
@@ -317,13 +317,13 @@ describe("an automatic review while a re-review of the head is open", () => {
     const response = await deliver(t, pullRequestEvent(OPENED, { action: "ready_for_review" }));
 
     expect(response.status).toBe(202);
-    expect((await tasksOf("review")).map((task) => task.key)).toEqual([reReviewKey(command.id)]);
+    expect((await tasksOf("review")).map((task) => task.key)).toEqual([manualKey(command.id)]);
     expect((await tasksOf("explain")).map((task) => task.key)).toEqual([
       `${SUBJECT_KEY}@${HEAD}:automatic:explain`,
     ]);
   });
 
-  it("admits the automatic review once the re-review has ended", async () => {
+  it("admits the automatic review once the manual review has ended", async () => {
     github.addPullRequest({ ...OPENED, draft: true });
     const command = comment();
     await sendCommand(command);
@@ -333,7 +333,7 @@ describe("an automatic review while a re-review of the head is open", () => {
     await deliver(t, pullRequestEvent(OPENED, { action: "ready_for_review" }));
 
     expect((await tasksOf("review")).map((task) => task.key)).toEqual([
-      reReviewKey(command.id),
+      manualKey(command.id),
       `${SUBJECT_KEY}@${HEAD}:automatic`,
     ]);
   });
@@ -387,7 +387,7 @@ describe("a /review command while a review task of the head is open", () => {
     ]);
   });
 
-  it("refuses an open re-review of the head as it refuses an automatic review", async () => {
+  it("refuses an open manual review of the head as it refuses an automatic review", async () => {
     await sendCommand(comment());
 
     const response = await sendCommand(comment());
@@ -408,7 +408,7 @@ describe("a /review command while a review task of the head is open", () => {
   });
 
   it.each(["completed", "failed"] as const)(
-    "admits a re-review after the open task %s",
+    "admits a manual review after the open task %s",
     async (state) => {
       await deliver(t, pullRequestEvent(OPENED));
       await endTasks(state);
@@ -417,7 +417,7 @@ describe("a /review command while a review task of the head is open", () => {
       const response = await sendCommand(command);
 
       expect(response.status).toBe(202);
-      expect(await response.json()).toMatchObject({ requestId: reReviewKey(command.id) });
+      expect(await response.json()).toMatchObject({ requestId: manualKey(command.id) });
       expect(botReplies()).toEqual([]);
     },
   );
@@ -439,7 +439,7 @@ describe("a /review command while a review task of the head is open", () => {
   });
 });
 
-describe("who may ask for a re-review", () => {
+describe("who may use a task command", () => {
   it.each(["admin", "maintain", "write"] as const)("admits a sender with %s", async (role) => {
     github.grantRole(REPOSITORY, "someone", role);
 
@@ -551,7 +551,7 @@ describe("comments that are not a review command", () => {
 });
 
 describe("repository policy and failures", () => {
-  it("refuses a re-review on a repository that is not enabled, before calling GitHub", async () => {
+  it("refuses a task command on a repository that is not enabled, before calling GitHub", async () => {
     connectGitHubDouble(github, { GITHUB_ALLOWED_REPOSITORIES: "acme/other" });
 
     const response = await sendCommand(comment());
@@ -584,14 +584,14 @@ describe("repository policy and failures", () => {
 
     const failed = await admitDirectly(command, {
       ...board,
-      admitReReview: () => Promise.reject(new Error("Board did not answer")),
+      admitManualTask: () => Promise.reject(new Error("Board did not answer")),
     });
     const redelivered = await admitDirectly(command, board);
 
     expect(failed).toMatchObject({
       status: 503,
       outcome: "failed",
-      details: { reason: "Board did not confirm the re-review; retry the delivery" },
+      details: { reason: "Board did not confirm the manual task; retry the delivery" },
     });
     expect(redelivered).toMatchObject({ status: 202, outcome: "admitted" });
     expect(await tasksOf("review")).toHaveLength(1);
@@ -601,7 +601,7 @@ describe("repository policy and failures", () => {
 function hubBoard(): AdmissionBoard {
   return {
     admit: (kind, request) => t.mutation(internal.admission.admitTask, { kind, request }),
-    admitReReview: (request) => t.mutation(internal.admission.admitReReview, { request }),
+    admitManualTask: (request) => t.mutation(internal.admission.admitManualTask, { request }),
     otherVersions: (kind, of) => t.query(internal.admission.otherVersionTasks, { kind, ...of }),
     supersede: (kind, tasks, version) =>
       t.mutation(internal.admission.supersedeTasks, { kind, tasks, version }),
@@ -610,7 +610,7 @@ function hubBoard(): AdmissionBoard {
 
 function admitDirectly(command: { id: number; sender: string }, board: AdmissionBoard) {
   const deadline = AbortSignal.timeout(8_000);
-  return admitReReview(
+  return admitTaskCommand(
     {
       number: OPENED.number,
       repository: { id: 1001, fullName: REPOSITORY, url: `https://github.com/${REPOSITORY}` },

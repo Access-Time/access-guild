@@ -9,7 +9,7 @@ import type { Id } from "../../convex/_generated/dataModel.js";
 import type { SubjectVersion } from "../board/subject-identity.ts";
 import {
   type AdmittedTask,
-  type ReReviewAdmission,
+  type ManualTaskAdmission,
   type TaskRequestDraft,
   taskKey,
 } from "../board/task-admission.ts";
@@ -43,7 +43,7 @@ export interface AdmissionIntake {
 
 export interface AdmissionBoard {
   admit(kind: TaskKind, request: TaskRequestDraft): Promise<AdmittedTask>;
-  admitReReview(request: TaskRequestDraft): Promise<ReReviewAdmission>;
+  admitManualTask(request: TaskRequestDraft): Promise<ManualTaskAdmission>;
   otherVersions(kind: TaskKind, of: SubjectVersion): Promise<Id<"tasks">[]>;
   supersede(
     kind: TaskKind,
