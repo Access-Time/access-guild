@@ -21,10 +21,12 @@ import {
   type PullRequestState,
 } from "./github-app.ts";
 import type { GitHubConfig } from "./github-config.ts";
+import { type NoticeResult, postNotice } from "./notice-comment.ts";
 import type { ApprovalScope } from "./obsolete-approvals.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
 import { requirementReferences } from "./requirements.ts";
 import { gitHubPullRequestIdentity } from "./subject.ts";
+import { hasWriteAccess, WRITE_ACCESS_TOKEN_PERMISSIONS } from "./write-access.ts";
 
 export type Outcome = "admitted" | "superseded" | "ignored" | "rejected" | "failed";
 
@@ -186,7 +188,11 @@ export async function admitPullRequest(
   let token: string;
   let pr: PullRequestState;
   try {
-    token = await github.installationToken(intake.installationId, repository.id);
+    token = await github.installationToken(
+      intake.installationId,
+      repository.id,
+      WRITE_ACCESS_TOKEN_PERMISSIONS,
+    );
     pr = await github.pullRequest(token, repository.fullName, intake.number);
   } catch (error) {
     return githubFailure(error, deadline);
@@ -195,6 +201,19 @@ export async function admitPullRequest(
   if (isAdmission(subject)) return subject;
   const { subjectKey, version } = gitHubPullRequestIdentity(subject);
   const of = { subjectKey, version };
+
+  let permission: string;
+  try {
+    permission = await withinDeadline(
+      github.repositoryPermission(token, repository.fullName, pr.author),
+      deadline,
+    );
+  } catch (error) {
+    return githubFailure(error, deadline);
+  }
+  if (!hasWriteAccess(permission)) {
+    return gateAuthor(intake, token, of, pr.draft, context, { author: pr.author, permission });
+  }
   const request: TaskRequestDraft = {
     schema: TASK_REQUEST_SCHEMA,
     trigger: { kind: "automatic" },
@@ -221,6 +240,45 @@ export async function admitPullRequest(
     return result(200, "ignored", { reason: "draft deferred until ready", superseded });
   }
   return answer(admissions, superseded, head);
+}
+
+async function gateAuthor(
+  intake: AdmissionIntake,
+  token: string,
+  of: SubjectVersion,
+  draft: boolean,
+  context: AdmissionContext,
+  details: { author: string; permission: string },
+): Promise<Admission> {
+  let candidates: Map<TaskKind, Id<"tasks">[]>;
+  try {
+    candidates = await supersessionCandidates(context.board, of, null, context.deadline);
+  } catch (error) {
+    return boardFailure(error, "Board did not list the PR's earlier tasks", details);
+  }
+  const followed = await supersedeBehindCurrentHead(intake, token, candidates, context, details);
+  if (isAdmission(followed)) return followed;
+  const notice = draft ? {} : { notice: await notify(intake, context) };
+  return result(200, "ignored", {
+    reason: "author has no write access",
+    ...details,
+    superseded: followed.superseded,
+    ...notice,
+  });
+}
+
+async function notify(
+  { installationId, repository, number }: AdmissionIntake,
+  { github, deadline }: AdmissionContext,
+): Promise<NoticeResult> {
+  try {
+    return await withinDeadline(
+      postNotice(github, { installationId, repository, number }),
+      deadline,
+    );
+  } catch (error) {
+    return `failed: ${error instanceof Error ? error.message : "unknown error"}`;
+  }
 }
 
 export function admissibleSubject(
