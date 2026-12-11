@@ -22,7 +22,7 @@ export const admitTask = internalMutation({
 });
 
 export const admitManualTask = internalMutation({
-  args: { request: taskRequestDraft },
+  args: { kind: taskKind, request: taskRequestDraft },
   returns: v.union(
     v.object({ admitted: admittedTask }),
     v.object({
@@ -37,7 +37,7 @@ export const admitManualTask = internalMutation({
       ),
     }),
   ),
-  handler: (ctx, { request }) => admitManual(ctx.db, { request, now: Date.now() }),
+  handler: (ctx, { kind, request }) => admitManual(ctx.db, { kind, request, now: Date.now() }),
 });
 
 export const otherVersionTasks = internalQuery({

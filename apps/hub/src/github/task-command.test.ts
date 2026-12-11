@@ -134,6 +134,186 @@ describe("a /review command from a person with write access", () => {
   });
 });
 
+function manualExplainKey(commentId: number, head = HEAD): string {
+  return `${SUBJECT_KEY}@${head}:manual:${commentId}:explain`;
+}
+
+describe("a /explain command from a person with write access", () => {
+  it("admits a manual explain task of the current head and puts 👀 on the command comment", async () => {
+    const command = comment("/explain");
+
+    const response = await deliver(t, issueCommentEvent(OPENED, command), {
+      event: "issue_comment",
+      deliveryId: "comment-delivery-3",
+    });
+
+    expect(response.status).toBe(202);
+    const [explain] = await tasksOf("explain");
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      taskId: explain?._id,
+      requestId: manualExplainKey(command.id),
+    });
+    expect(explain).toMatchObject({
+      kind: "explain",
+      key: manualExplainKey(command.id),
+      subjectKey: SUBJECT_KEY,
+      version: HEAD,
+      state: "ready",
+      request: {
+        requestId: manualExplainKey(command.id),
+        trigger: { kind: "manual", commentId: command.id, sender: MAINTAINER },
+        subject: { webhook: { event: "issue_comment", deliveryId: "comment-delivery-3" } },
+      },
+    });
+    expect(await tasksOf("review")).toEqual([]);
+    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([
+      { content: "eyes", login: `${APP_SLUG}[bot]` },
+    ]);
+  });
+
+  it("admits no second explain task when GitHub redelivers the same comment", async () => {
+    const command = comment("/explain");
+
+    const first = await sendCommand(command);
+    const again = await sendCommand(command);
+
+    expect(first.status).toBe(202);
+    expect(again.status).toBe(202);
+    const [explain] = await tasksOf("explain");
+    expect(await again.json()).toMatchObject({
+      outcome: "admitted",
+      taskId: explain?._id,
+      requestId: manualExplainKey(command.id),
+    });
+    expect(await tasksOf("explain")).toHaveLength(1);
+    expect(github.commentReactions(REPOSITORY, command.id)).toHaveLength(1);
+  });
+
+  it("replies that an open explain task of the head waits for an agent, and admits no task", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    const [automatic] = await tasksOf("explain");
+    const command = comment("/explain");
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "an explain task of this head is waiting for an agent",
+      taskId: automatic?._id,
+      reply: "posted",
+    });
+    expect((await tasksOf("explain")).map((task) => task.key)).toEqual([automatic?.key]);
+    expect(botReplies()).toEqual([
+      "> /explain\n\nA walkthrough of this head (`aaaaaaa`) is already waiting for an agent, so the hub starts no new walkthrough.",
+    ]);
+    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
+  });
+
+  it("replies that an open explain task of the head is running, and admits no task", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T10:00:00.000Z") });
+    await deliver(t, pullRequestEvent(OPENED));
+    const [automatic] = await tasksOf("explain");
+    const { key: machineKey } = await machineKeyFor(t, "laptop", "explainer");
+    await t.mutation(api.board.claim, {
+      machineKey,
+      taskId: automatic?._id as Id<"tasks">,
+      deadlineMs: 30 * 60_000,
+    });
+
+    const response = await sendCommand(comment("/explain"));
+
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "an explain task of this head is running",
+      taskId: automatic?._id,
+    });
+    expect(botReplies()).toEqual([
+      "> /explain\n\nA walkthrough of this head (`aaaaaaa`) is already running. It started at 2026-12-10 10:00 UTC and ends by 2026-12-10 10:30 UTC at the latest, so the hub starts no new walkthrough.",
+    ]);
+  });
+
+  it("admits a manual explain task after the explain task of the head completed", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    await endTasks("completed");
+    const command = comment("/explain");
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(202);
+    expect((await tasksOf("explain")).map((task) => task.key)).toEqual([
+      `${SUBJECT_KEY}@${HEAD}:automatic:explain`,
+      manualExplainKey(command.id),
+    ]);
+  });
+
+  it("does not admit a manual explain task of a closed PR, and replies with the reason", async () => {
+    github.addPullRequest({ ...OPENED, state: "closed" });
+    const command = comment("/explain");
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "pull request not open",
+      reply: "posted",
+    });
+    expect(await tasksOf("explain")).toEqual([]);
+    expect(botReplies()).toEqual([
+      "> /explain\n\nThis pull request is closed, so the hub starts no walkthrough. Reopen it to ask again.",
+    ]);
+    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
+  });
+});
+
+describe("/review and /explain on one head", () => {
+  it("admit one manual task of each kind, independently", async () => {
+    const review = comment("/review");
+    const explain = comment("/explain");
+
+    const responses = [await sendCommand(review), await sendCommand(explain)];
+
+    expect(responses.map((response) => response.status)).toEqual([202, 202]);
+    expect((await tasksOf("review")).map((task) => task.key)).toEqual([manualKey(review.id)]);
+    expect((await tasksOf("explain")).map((task) => task.key)).toEqual([
+      manualExplainKey(explain.id),
+    ]);
+    expect(botReplies()).toEqual([]);
+  });
+
+  it("admits /explain while a review task of the head is open", async () => {
+    await sendCommand(comment("/review"));
+    await deliver(t, pullRequestEvent(OPENED));
+    await endTasks("completed", (task) => task.kind === "explain");
+    const command = comment("/explain");
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ requestId: manualExplainKey(command.id) });
+  });
+
+  it("supersedes only the older head's tasks of the command's kind", async () => {
+    await deliver(t, pullRequestEvent(OPENED));
+    const next = "c".repeat(40);
+    github.addPullRequest({ ...OPENED, headSha: next });
+    const command = comment("/explain");
+
+    const response = await sendCommand(command);
+
+    expect(response.status).toBe(202);
+    expect((await tasksOf("explain")).map((task) => [task.version, task.state])).toEqual([
+      [HEAD, "canceled"],
+      [next, "ready"],
+    ]);
+    expect((await tasksOf("review")).map((task) => [task.version, task.state])).toEqual([
+      [HEAD, "ready"],
+    ]);
+  });
+});
+
 function sendCommand(command: { id: number; body: string; sender: string }, deliveryId?: string) {
   return deliver(t, issueCommentEvent(OPENED, command), {
     event: "issue_comment",
@@ -440,21 +620,33 @@ describe("a /review command while a review task of the head is open", () => {
 });
 
 describe("who may use a task command", () => {
-  it.each(["admin", "maintain", "write"] as const)("admits a sender with %s", async (role) => {
+  it.each([
+    ["/review", "admin"],
+    ["/review", "maintain"],
+    ["/review", "write"],
+    ["/explain", "admin"],
+    ["/explain", "maintain"],
+    ["/explain", "write"],
+  ] as const)("admits %s from a sender with %s", async (body, role) => {
     github.grantRole(REPOSITORY, "someone", role);
 
-    const response = await sendCommand(comment("/review", "someone"));
+    const response = await sendCommand(comment(body, "someone"));
 
     expect(response.status).toBe(202);
   });
 
-  it.each(["triage", "read"] as const)(
-    "ignores a sender with %s silently, and logs the command",
-    async (role: RepositoryRole) => {
+  it.each([
+    ["/review", "review", "triage"],
+    ["/review", "review", "read"],
+    ["/explain", "explain", "triage"],
+    ["/explain", "explain", "read"],
+  ] as const)(
+    "ignores %s from a sender with %s silently, and logs the command",
+    async (body, kind, role: RepositoryRole) => {
       github.grantRole(REPOSITORY, "outsider", role);
       const logged: unknown[] = [];
       vi.spyOn(console, "info").mockImplementation((line: unknown) => logged.push(line));
-      const command = comment("/review", "outsider");
+      const command = comment(body, "outsider");
 
       const response = await sendCommand(command, "comment-delivery-9");
 
@@ -462,6 +654,7 @@ describe("who may use a task command", () => {
       const answer = {
         outcome: "ignored",
         reason: "sender lacks write access",
+        kind,
         commentId: command.id,
         sender: "outsider",
       };
@@ -470,26 +663,31 @@ describe("who may use a task command", () => {
         expect.objectContaining({ ...answer, deliveryId: "comment-delivery-9" }),
       );
       expect(await tasksOf("review")).toEqual([]);
+      expect(await tasksOf("explain")).toEqual([]);
       expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
       expect(github.issueComments(REPOSITORY, OPENED.number)).toHaveLength(1);
     },
   );
 
-  it("ignores a sender who is not a collaborator silently", async () => {
-    const command = comment("/review", "stranger");
+  it.each(["/review", "/explain"])(
+    "ignores %s from a sender who is not a collaborator silently",
+    async (body) => {
+      const command = comment(body, "stranger");
 
-    const response = await sendCommand(command);
+      const response = await sendCommand(command);
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      outcome: "ignored",
-      reason: "sender lacks write access",
-      permission: "none",
-    });
-    expect(await tasksOf("review")).toEqual([]);
-    expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
-    expect(botReplies()).toEqual([]);
-  });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        outcome: "ignored",
+        reason: "sender lacks write access",
+        permission: "none",
+      });
+      expect(await tasksOf("review")).toEqual([]);
+      expect(await tasksOf("explain")).toEqual([]);
+      expect(github.commentReactions(REPOSITORY, command.id)).toEqual([]);
+      expect(botReplies()).toEqual([]);
+    },
+  );
 
   it("gives a sender without write access no reply while a review task of the head is open", async () => {
     await deliver(t, pullRequestEvent(OPENED));
@@ -512,15 +710,32 @@ describe("who may use a task command", () => {
   });
 });
 
-describe("comments that are not a review command", () => {
+describe("comments that are not a task command", () => {
+  const NOT_A_TASK_COMMAND = "comment is not a task command";
   it.each([
-    ["ordinary discussion", { body: "Looks good to me" }, {}],
-    ["a command inside a sentence", { body: "please /review this" }, {}],
-    ["a longer command word", { body: "/reviewer" }, {}],
-    ["an edited command", { body: "/review" }, { action: "edited" }],
-    ["a deleted command", { body: "/review" }, { action: "deleted" }],
-    ["a command on a plain issue", { body: "/review" }, { onPullRequest: false }],
-  ])("ignores %s before any GitHub call", async (_label, { body }, options) => {
+    ["ordinary discussion", "Looks good to me", {}, NOT_A_TASK_COMMAND],
+    ["a command inside a sentence", "please /review this", {}, NOT_A_TASK_COMMAND],
+    ["a command with extra text", "/explain please", {}, NOT_A_TASK_COMMAND],
+    ["both commands in one comment", "/review\n/explain", {}, NOT_A_TASK_COMMAND],
+    ["a longer command word", "/reviewer", {}, NOT_A_TASK_COMMAND],
+    ["a longer explain word", "/explainer", {}, NOT_A_TASK_COMMAND],
+    ["a quoted review command", "> /review", {}, NOT_A_TASK_COMMAND],
+    ["a quoted explain command", "> /explain", {}, NOT_A_TASK_COMMAND],
+    ["an edited command", "/explain", { action: "edited" }, "action edited not handled"],
+    ["a deleted command", "/review", { action: "deleted" }, "action deleted not handled"],
+    [
+      "a review command on a plain issue",
+      "/review",
+      { onPullRequest: false },
+      "comment not on a pull request",
+    ],
+    [
+      "an explain command on a plain issue",
+      "/explain",
+      { onPullRequest: false },
+      "comment not on a pull request",
+    ],
+  ])("ignores %s before any GitHub call", async (_label, body, options, reason) => {
     const response = await deliver(
       t,
       issueCommentEvent(OPENED, { id: 7100, body, sender: MAINTAINER }, options),
@@ -528,15 +743,25 @@ describe("comments that are not a review command", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ outcome: "ignored" });
+    expect(await response.json()).toEqual({ outcome: "ignored", reason });
     expect(github.calls).toEqual([]);
     expect(await tasksOf("review")).toEqual([]);
+    expect(await tasksOf("explain")).toEqual([]);
   });
 
-  it.each(["/review", "  /Review \n", "/REVIEW"])("takes %j as a review command", async (body) => {
+  it.each([
+    ["/review", "review"],
+    ["  /Review \n", "review"],
+    ["/REVIEW", "review"],
+    ["/explain", "explain"],
+    ["\t/Explain  ", "explain"],
+    ["/EXPLAIN", "explain"],
+  ] as const)("takes %j as a %s command", async (body, kind) => {
     const response = await sendCommand(comment(body));
 
     expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ kind });
+    expect(await tasksOf(kind)).toHaveLength(1);
   });
 
   it("rejects a malformed issue_comment payload", async () => {
@@ -601,7 +826,8 @@ describe("repository policy and failures", () => {
 function hubBoard(): AdmissionBoard {
   return {
     admit: (kind, request) => t.mutation(internal.admission.admitTask, { kind, request }),
-    admitManualTask: (request) => t.mutation(internal.admission.admitManualTask, { request }),
+    admitManualTask: (kind, request) =>
+      t.mutation(internal.admission.admitManualTask, { kind, request }),
     otherVersions: (kind, of) => t.query(internal.admission.otherVersionTasks, { kind, ...of }),
     supersede: (kind, tasks, version) =>
       t.mutation(internal.admission.supersedeTasks, { kind, tasks, version }),
@@ -622,6 +848,7 @@ function admitDirectly(command: { id: number; sender: string }, board: Admission
         installationId: 77,
         receivedAt: "2026-12-10T10:00:00.000Z",
       },
+      kind: "review",
       command: { commentId: command.id, sender: command.sender },
     },
     {

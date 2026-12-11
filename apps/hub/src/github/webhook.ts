@@ -1,3 +1,4 @@
+import { TASK_KINDS, type TaskKind } from "@access-guild/contracts/agent-roles";
 import { z } from "zod";
 import {
   type Admission,
@@ -7,8 +8,8 @@ import {
   withinDeadline,
 } from "./admission.ts";
 import { type GitHubConfig, HubConfigError } from "./github-config.ts";
-import type { TaskCommandIntake } from "./task-command.ts";
 import { verifyWebhookSignature } from "./signature.ts";
+import { TASK_COMMANDS, type TaskCommandIntake } from "./task-command.ts";
 
 export interface WebhookOptions {
   config: () => GitHubConfig;
@@ -23,7 +24,6 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const DEFAULT_DEADLINE_MS = 8_000;
 const DELIVERY_ID = /^[A-Za-z0-9-]{1,100}$/;
 const ADMITTING_ACTIONS = new Set(["opened", "reopened", "ready_for_review", "synchronize"]);
-const REVIEW_COMMAND = "/review";
 
 const deliveredRepository = z.object({
   id: z.number().int().positive(),
@@ -92,15 +92,17 @@ function parsePullRequestDelivery(
   return delivery;
 }
 
-function parseReviewCommand(body: Uint8Array): z.infer<typeof issueCommentDelivery> | Decision {
+function parseTaskCommand(
+  body: Uint8Array,
+): { delivery: z.infer<typeof issueCommentDelivery>; kind: TaskKind } | Decision {
   const delivery = parseDelivery(body, issueCommentDelivery, "issue_comment");
   if (isDecision(delivery)) return delivery;
   if (delivery.action !== "created") return ignored(`action ${delivery.action} not handled`);
   if (!delivery.issue.pull_request) return ignored("comment not on a pull request");
-  if ((delivery.comment.body ?? "").trim().toLowerCase() !== REVIEW_COMMAND) {
-    return ignored("comment is not a review command");
-  }
-  return delivery;
+  const given = (delivery.comment.body ?? "").trim().toLowerCase();
+  const kind = TASK_KINDS.find((each) => TASK_COMMANDS[each] === given);
+  if (kind === undefined) return ignored("comment is not a task command");
+  return { delivery, kind };
 }
 
 function intakeOf(
@@ -188,16 +190,21 @@ export function createWebhookHandler(
     }
 
     if (event === "issue_comment") {
-      const delivery = parseReviewCommand(body);
-      if (isDecision(delivery)) {
-        return finish(delivery.status, delivery.outcome, { reason: delivery.reason });
+      const parsed = parseTaskCommand(body);
+      if (isDecision(parsed)) {
+        return finish(parsed.status, parsed.outcome, { reason: parsed.reason });
       }
+      const { delivery, kind } = parsed;
       const command = { commentId: delivery.comment.id, sender: delivery.sender.login };
       const intake = {
         ...intakeOf(delivery, delivery.issue.number, { ...metadata, event }),
+        kind,
         command,
       };
-      return settle(options.admitTaskCommand(intake, receivedAt + deadlineMs), command);
+      return settle(options.admitTaskCommand(intake, receivedAt + deadlineMs), {
+        kind,
+        ...command,
+      });
     }
 
     return finish(200, "ignored", { reason: "event not handled" });

@@ -43,7 +43,7 @@ export interface AdmissionIntake {
 
 export interface AdmissionBoard {
   admit(kind: TaskKind, request: TaskRequestDraft): Promise<AdmittedTask>;
-  admitManualTask(request: TaskRequestDraft): Promise<ManualTaskAdmission>;
+  admitManualTask(kind: TaskKind, request: TaskRequestDraft): Promise<ManualTaskAdmission>;
   otherVersions(kind: TaskKind, of: SubjectVersion): Promise<Id<"tasks">[]>;
   supersede(
     kind: TaskKind,

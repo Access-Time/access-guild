@@ -76,6 +76,7 @@ export type CompletedTask = {
 export type CompletedOptions = {
   head?: string;
   retry?: number;
+  manual?: { commentId: number; sender: string };
   report?: (bound: ReportBound) => unknown;
 };
 
@@ -86,6 +87,13 @@ export async function completedTask(
 ): Promise<CompletedTask> {
   const request = pullRequestTask(kind, options.head);
   if (options.retry !== undefined) request.requestId += `:retry-${options.retry}`;
+  if (options.manual !== undefined) {
+    request.trigger = { kind: "manual", ...options.manual };
+    request.requestId = request.requestId.replace(
+      ":automatic",
+      `:manual:${options.manual.commentId}`,
+    );
+  }
   const held = await heldTask(t, {
     kind,
     request,
