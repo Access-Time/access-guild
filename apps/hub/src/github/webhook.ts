@@ -7,13 +7,13 @@ import {
   withinDeadline,
 } from "./admission.ts";
 import { type GitHubConfig, HubConfigError } from "./github-config.ts";
-import type { ReReviewIntake } from "./re-review.ts";
+import type { TaskCommandIntake } from "./task-command.ts";
 import { verifyWebhookSignature } from "./signature.ts";
 
 export interface WebhookOptions {
   config: () => GitHubConfig;
   admit: (intake: AdmissionIntake, deadlineAt: number) => Promise<Admission>;
-  admitReReview: (intake: ReReviewIntake, deadlineAt: number) => Promise<Admission>;
+  admitTaskCommand: (intake: TaskCommandIntake, deadlineAt: number) => Promise<Admission>;
   deadlineMs?: number;
   now?: () => number;
   log?: (entry: Record<string, unknown>) => void;
@@ -197,7 +197,7 @@ export function createWebhookHandler(
         ...intakeOf(delivery, delivery.issue.number, { ...metadata, event }),
         command,
       };
-      return settle(options.admitReReview(intake, receivedAt + deadlineMs), command);
+      return settle(options.admitTaskCommand(intake, receivedAt + deadlineMs), command);
     }
 
     return finish(200, "ignored", { reason: "event not handled" });

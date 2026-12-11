@@ -401,11 +401,11 @@ async function commentReview(headSha = repo.headSha): Promise<number> {
   return id;
 }
 
-const reReviewTask = async () => {
+const manualReviewTask = async () => {
   const task = (await tasksOfPullRequest()).find(
     (entry) => entry.request.trigger.kind === "manual",
   );
-  if (task === undefined) throw new Error("no re-review task");
+  if (task === undefined) throw new Error("no manual review task");
   return task;
 };
 
@@ -425,15 +425,15 @@ function pushToPullRequest(): string {
 }
 
 describe("a /review comment on a reviewed pull request", () => {
-  it("publishes a re-review of the same head as a second GitHub review", async () => {
+  it("publishes a manual review of the same head as a second GitHub review", async () => {
     openPullRequest();
-    const reReview = gate();
+    const manualReview = gate();
     const sessions = reviewSessions(reviewTurn, incompleteReviewTurn);
     await startAgent(
       "reviewer",
       sessions.script,
       startReviewer,
-      heldWhile((sessionId) => sessions.nth(sessionId) === 1, reReview.opened),
+      heldWhile((sessionId) => sessions.nth(sessionId) === 1, manualReview.opened),
     );
     await startAgent("explainer", explainTurn, startExplainer);
     await deliver(t, pullRequestEvent(pullRequest(), { installationId: INSTALLATION }));
@@ -446,10 +446,10 @@ describe("a /review comment on a reviewed pull request", () => {
 
     await until(prReactions, (reactions) => reactions.some(({ content }) => content === "eyes"));
     expect(prReactions()).toEqual([{ content: "eyes", login: BOT }]);
-    reReview.open();
+    manualReview.open();
     await settled(3);
 
-    const task = await reReviewTask();
+    const task = await manualReviewTask();
     expect(task).toMatchObject({
       kind: "review",
       version: repo.headSha,
@@ -474,21 +474,21 @@ describe("a /review comment on a reviewed pull request", () => {
     );
   }, 60_000);
 
-  it("lets a push supersede an open re-review and publishes only the new head's review", async () => {
+  it("lets a push supersede an open manual review and publishes only the new head's review", async () => {
     openPullRequest();
-    const reReview = gate();
+    const manualReview = gate();
     const sessions = reviewSessions(reviewTurn, reviewTurn, reviewTurn);
     await startAgent(
       "reviewer",
       sessions.script,
       startReviewer,
-      heldWhile((sessionId) => sessions.nth(sessionId) === 1, reReview.opened),
+      heldWhile((sessionId) => sessions.nth(sessionId) === 1, manualReview.opened),
     );
     await startAgent("explainer", explainTurn, startExplainer);
     await deliver(t, pullRequestEvent(pullRequest(), { installationId: INSTALLATION }));
     await settled(2);
     await commentReview();
-    await until(reReviewTask, (task) => task.state === "claimed");
+    await until(manualReviewTask, (task) => task.state === "claimed");
 
     const pushed = pushToPullRequest();
     github.addPullRequest(pullRequest(pushed));
@@ -500,11 +500,11 @@ describe("a /review comment on a reviewed pull request", () => {
       }),
     );
     expect(response.status).toBe(202);
-    await until(reReviewTask, (task) => task.state === "canceled");
-    reReview.open();
+    await until(manualReviewTask, (task) => task.state === "canceled");
+    manualReview.open();
     await settled(5);
 
-    const superseded = await reReviewTask();
+    const superseded = await manualReviewTask();
     expect(superseded).toMatchObject({
       version: repo.headSha,
       state: "canceled",

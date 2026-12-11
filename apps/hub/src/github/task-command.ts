@@ -1,5 +1,5 @@
 import { TASK_REQUEST_SCHEMA } from "@access-guild/contracts/task-request";
-import type { OpenReview, ReReviewAdmission } from "../board/task-admission.ts";
+import type { OpenTask, ManualTaskAdmission } from "../board/task-admission.ts";
 import {
   type Admission,
   type AdmissionContext,
@@ -16,20 +16,20 @@ import type { PullRequestState } from "./github-app.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
 import { hasWriteAccess, WRITE_ACCESS_TOKEN_PERMISSIONS } from "./write-access.ts";
 
-export interface ReviewCommand {
+export interface TaskCommand {
   commentId: number;
   sender: string;
 }
 
-export interface ReReviewIntake extends AdmissionIntake {
-  command: ReviewCommand;
+export interface TaskCommandIntake extends AdmissionIntake {
+  command: TaskCommand;
 }
 
 const ACKNOWLEDGEMENT_PERMISSIONS = { pull_requests: "write" } as const;
 const COMMAND_QUOTE = "> /review";
 
-export async function admitReReview(
-  intake: ReReviewIntake,
+export async function admitTaskCommand(
+  intake: TaskCommandIntake,
   context: AdmissionContext,
 ): Promise<Admission> {
   const { config, github, board, deadline } = context;
@@ -69,10 +69,10 @@ export async function admitReReview(
     return { ...subject, details: { ...subject.details, reply } };
   }
 
-  let admission: ReReviewAdmission;
+  let admission: ManualTaskAdmission;
   try {
     admission = await withinDeadline(
-      board.admitReReview({
+      board.admitManualTask({
         schema: TASK_REQUEST_SCHEMA,
         trigger: { kind: "manual", ...command },
         subject,
@@ -80,9 +80,9 @@ export async function admitReReview(
       deadline,
     );
   } catch (error) {
-    return boardFailure(error, "Board did not confirm the re-review");
+    return boardFailure(error, "Board did not confirm the manual task");
   }
-  if ("open" in admission) return refuseOpenReview(intake, context, pr.head.sha, admission.open);
+  if ("open" in admission) return refuseOpenTask(intake, context, pr.head.sha, admission.open);
   const { admitted } = admission;
   const ids = { taskId: admitted.task, requestId: admitted.key };
 
@@ -101,7 +101,7 @@ export async function admitReReview(
   return result(202, "admitted", { ...ids, superseded: supersession.superseded, reaction });
 }
 
-function acknowledge(intake: ReReviewIntake, context: AdmissionContext): Promise<string> {
+function acknowledge(intake: TaskCommandIntake, context: AdmissionContext): Promise<string> {
   return asApp(intake, context, "eyes", (token) =>
     context.github.addIssueCommentReaction(
       token,
@@ -112,11 +112,11 @@ function acknowledge(intake: ReReviewIntake, context: AdmissionContext): Promise
   );
 }
 
-async function refuseOpenReview(
-  intake: ReReviewIntake,
+async function refuseOpenTask(
+  intake: TaskCommandIntake,
   context: AdmissionContext,
   head: string,
-  open: OpenReview,
+  open: OpenTask,
 ): Promise<Admission> {
   const short = head.slice(0, 7);
   const [reason, text] =
@@ -133,7 +133,7 @@ async function refuseOpenReview(
   return result(200, "ignored", { reason, taskId: open.task, reply });
 }
 
-function runningTimes(open: OpenReview & { state: "claimed" }): string {
+function runningTimes(open: OpenTask & { state: "claimed" }): string {
   const at = (time: number) => `${new Date(time).toISOString().slice(0, 16).replace("T", " ")} UTC`;
   const started =
     open.startedAt === undefined ? "It started" : `It started at ${at(open.startedAt)}`;
@@ -142,7 +142,11 @@ function runningTimes(open: OpenReview & { state: "claimed" }): string {
     : `${started} and ends by ${at(open.deadline)} at the latest`;
 }
 
-function replyTo(intake: ReReviewIntake, context: AdmissionContext, text: string): Promise<string> {
+function replyTo(
+  intake: TaskCommandIntake,
+  context: AdmissionContext,
+  text: string,
+): Promise<string> {
   return asApp(intake, context, "posted", (token) =>
     context.github.createIssueComment(
       token,
@@ -154,7 +158,7 @@ function replyTo(intake: ReReviewIntake, context: AdmissionContext, text: string
 }
 
 async function asApp(
-  { installationId, repository }: ReReviewIntake,
+  { installationId, repository }: TaskCommandIntake,
   { github, deadline }: AdmissionContext,
   done: string,
   act: (token: string) => Promise<unknown>,

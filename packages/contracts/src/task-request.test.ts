@@ -34,14 +34,14 @@ describe("the task request a Board task carries", () => {
     expect(taskRequest.parse(JSON.parse(JSON.stringify(request)))).toEqual(request);
   });
 
-  it("reads back a re-review's manual trigger with its command comment and sender", () => {
-    const reReview: TaskRequest = {
+  it("reads back a manual task's trigger with its command comment and sender", () => {
+    const manual: TaskRequest = {
       ...request,
       requestId: `github:1:pr:2@${HEAD}:manual:7001`,
       trigger: { kind: "manual", commentId: 7001, sender: "octocat" },
     };
 
-    expect(taskRequest.parse(JSON.parse(JSON.stringify(reReview)))).toEqual(reReview);
+    expect(taskRequest.parse(JSON.parse(JSON.stringify(manual)))).toEqual(manual);
   });
 
   it.each([
