@@ -14,6 +14,7 @@ import {
 } from "./admission.ts";
 import type { PullRequestState } from "./github-app.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
+import { hasWriteAccess, WRITE_ACCESS_TOKEN_PERMISSIONS } from "./write-access.ts";
 
 export interface ReviewCommand {
   commentId: number;
@@ -24,8 +25,6 @@ export interface ReReviewIntake extends AdmissionIntake {
   command: ReviewCommand;
 }
 
-const WRITE_PERMISSIONS = new Set(["admin", "write"]);
-const READ_PERMISSIONS = { pull_requests: "read", metadata: "read" } as const;
 const ACKNOWLEDGEMENT_PERMISSIONS = { pull_requests: "write" } as const;
 const COMMAND_QUOTE = "> /review";
 
@@ -42,13 +41,17 @@ export async function admitReReview(
   let token: string;
   let pr: PullRequestState;
   try {
-    token = await github.installationToken(intake.installationId, repository.id, READ_PERMISSIONS);
+    token = await github.installationToken(
+      intake.installationId,
+      repository.id,
+      WRITE_ACCESS_TOKEN_PERMISSIONS,
+    );
     const permission = await github.repositoryPermission(
       token,
       repository.fullName,
       command.sender,
     );
-    if (!WRITE_PERMISSIONS.has(permission)) {
+    if (!hasWriteAccess(permission)) {
       return result(200, "ignored", { reason: "sender lacks write access", permission });
     }
     pr = await github.pullRequest(token, repository.fullName, intake.number);
