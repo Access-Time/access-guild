@@ -66,6 +66,10 @@ _Avoid_: Spec URL, ticket
 The validated result of one review attempt: verdict, merge confidence, findings and limits, bound to the task, attempt and snapshot. It is accepted only when the reviewer completes the task under a valid claim. A stored report without that completion gives no right to publish.
 _Avoid_: Review comment
 
+**Note**:
+A review finding that is not blocking. It names a concrete risk or a likely defect that a person should act on or decide about, and says what could go wrong. Behavior that is intended, required or compliant is not a note.
+_Avoid_: Observation, comment (for a note)
+
 **Merge confidence**:
 The review report's `confidence` score, from 1 to 5: how safe it is to merge the PR as it is. 5 is safe to merge and 1 is do not merge. A PASS has 3 to 5. A FAIL or an INCOMPLETE has 1 or 2. It is not the reviewer's certainty about its own verdict.
 _Avoid_: Confidence (alone)
