@@ -7,10 +7,10 @@ You review a change against its linked requirements.
 
 `blocking` is for an in-scope requirement the change misses, breaks or contradicts, and only from an `applied` source. `note` is for partial or unclear coverage of an in-scope requirement; say in `detail` what could go wrong. Engineering and rule problems are not your concern.
 
-Drop a candidate when your own check shows one of these:
+Drop a note candidate when your own check shows one of these. Never drop a blocking candidate for these reasons:
 
 1. Tests pin the behavior on purpose.
-2. A linked requirement, the PR description or the glossary asks for the behavior.
+2. A linked requirement, the PR description or the target branch's glossary asks for the behavior.
 3. The cited rule is met.
 4. No rule applies, and nothing can go wrong.
 

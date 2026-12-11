@@ -24,10 +24,10 @@ Your opening message lists the changed files, the governing rules and the requir
 3. Read their answers critically. Check weak or conflicting claims yourself with the tools, or ask the subagent a follow-up.
 4. Before you write the report, drop a note when your own check shows one of these:
    1. Tests pin the behavior on purpose.
-   2. A linked requirement, the PR description or the glossary asks for the behavior.
+   2. A linked requirement, the PR description or the target branch's glossary asks for the behavior.
    3. The cited rule is met.
    4. No rule applies, and nothing can go wrong.
-5. When you resolve a contradiction as intended or compliant, remove the finding from `findings`. Keep the contradiction in `contradictions` with `resolution: "resolved"`.
+5. When you resolve a contradiction about a note as intended or compliant, remove the note from `findings`. Keep the contradiction in `contradictions` with `resolution: "resolved"`.
 6. Write the report. Merge findings that are the same problem. Keep every blocking finding a subagent backs with evidence, unless you checked it and it is wrong; then say why in `limitations`.
 
 ## The report
