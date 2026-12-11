@@ -13,6 +13,7 @@ import {
   type TaskRequestDraft,
   taskKey,
 } from "../board/task-admission.ts";
+import { gateAuthor } from "./author-gate.ts";
 import {
   GitHubAccessDenied,
   type GitHubApp,
@@ -21,7 +22,6 @@ import {
   type PullRequestState,
 } from "./github-app.ts";
 import type { GitHubConfig } from "./github-config.ts";
-import { type NoticeResult, postNotice } from "./notice-comment.ts";
 import type { ApprovalScope } from "./obsolete-approvals.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
 import { requirementReferences } from "./requirements.ts";
@@ -212,7 +212,10 @@ export async function admitPullRequest(
     return githubFailure(error, deadline);
   }
   if (!hasWriteAccess(permission)) {
-    return gateAuthor(intake, token, of, pr.draft, context, { author: pr.author, permission });
+    const author = { author: pr.author, permission };
+    const followed = await supersedeEarlierHeads(intake, token, of, context, author);
+    if (isAdmission(followed)) return followed;
+    return gateAuthor(github, intake, pr.draft, { ...author, superseded: followed.superseded });
   }
   const request: TaskRequestDraft = {
     schema: TASK_REQUEST_SCHEMA,
@@ -242,43 +245,20 @@ export async function admitPullRequest(
   return answer(admissions, superseded, head);
 }
 
-async function gateAuthor(
+async function supersedeEarlierHeads(
   intake: AdmissionIntake,
   token: string,
   of: SubjectVersion,
-  draft: boolean,
   context: AdmissionContext,
-  details: { author: string; permission: string },
-): Promise<Admission> {
+  details: Record<string, unknown>,
+): Promise<{ head: string | null; superseded: Id<"tasks">[] } | Admission> {
   let candidates: Map<TaskKind, Id<"tasks">[]>;
   try {
     candidates = await supersessionCandidates(context.board, of, null, context.deadline);
   } catch (error) {
     return boardFailure(error, "Board did not list the PR's earlier tasks", details);
   }
-  const followed = await supersedeBehindCurrentHead(intake, token, candidates, context, details);
-  if (isAdmission(followed)) return followed;
-  const notice = draft ? {} : { notice: await notify(intake, context) };
-  return result(200, "ignored", {
-    reason: "author has no write access",
-    ...details,
-    superseded: followed.superseded,
-    ...notice,
-  });
-}
-
-async function notify(
-  { installationId, repository, number }: AdmissionIntake,
-  { github, deadline }: AdmissionContext,
-): Promise<NoticeResult> {
-  try {
-    return await withinDeadline(
-      postNotice(github, { installationId, repository, number }),
-      deadline,
-    );
-  } catch (error) {
-    return `failed: ${error instanceof Error ? error.message : "unknown error"}`;
-  }
+  return supersedeBehindCurrentHead(intake, token, candidates, context, details);
 }
 
 export function admissibleSubject(
