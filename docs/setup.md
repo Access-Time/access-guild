@@ -113,20 +113,20 @@ Check: from your machine, `curl -s -o /dev/null -w '%{http_code}\n' <base URL>/m
 
 2. On the owner account, open **Settings → Developer settings → GitHub Apps → New GitHub App**. For an organization: `https://github.com/organizations/<org>/settings/apps/new`.
 
-   | Setting                           | Value                                                          |
-   | --------------------------------- | -------------------------------------------------------------- |
-   | GitHub App name                   | the name the reviews show, for example `Access Guild Reviewer` |
-   | Homepage URL                      | any URL                                                        |
-   | Callback URL, Setup URL, OAuth    | empty; "Request user authorization" off                        |
-   | Webhook → Active                  | **off for now**. You turn it on at the end of Step 4.          |
-   | Webhook secret                    | the contents of `~/.access-guild/github-webhook-secret`        |
-   | Pull requests                     | Read and write (reviews, reactions and the walkthrough)        |
-   | Issues                            | Read-only (the Issue comment event)                            |
-   | Contents                          | Read-only                                                      |
-   | Metadata                          | Read-only (the re-review sender's permission check)            |
-   | Checks, Commit statuses           | Read-only (optional)                                           |
-   | Organization, account permissions | none                                                           |
-   | Where can this App be installed?  | Only on this account                                           |
+   | Setting                           | Value                                                                              |
+   | --------------------------------- | ---------------------------------------------------------------------------------- |
+   | GitHub App name                   | the name the reviews show, for example `Access Guild Reviewer`                     |
+   | Homepage URL                      | any URL                                                                            |
+   | Callback URL, Setup URL, OAuth    | empty; "Request user authorization" off                                            |
+   | Webhook → Active                  | **off for now**. You turn it on at the end of Step 4.                              |
+   | Webhook secret                    | the contents of `~/.access-guild/github-webhook-secret`                            |
+   | Pull requests                     | Read and write (reviews, reactions and the walkthrough)                            |
+   | Issues                            | Read-only (the Issue comment event)                                                |
+   | Contents                          | Read-only                                                                          |
+   | Metadata                          | Read-only (the write access check of the task command sender and of the PR author) |
+   | Checks, Commit statuses           | Read-only (optional)                                                               |
+   | Organization, account permissions | none                                                                               |
+   | Where can this App be installed?  | Only on this account                                                               |
 
    GitHub shows **Subscribe to events** only while the webhook is active. You subscribe to **Pull request** and **Issue comment** in Step 4.
 
@@ -222,8 +222,8 @@ In the GitHub App, open **General**:
 1. Turn **Webhook → Active** on.
 2. Set the webhook URL to `https://<deployment>.convex.site/github/webhook`. Check that the secret is still there.
 3. Under **Permissions & events → Subscribe to events**, tick these two events:
-   - **Pull request**: the hub reviews and explains each new PR head.
-   - **Issue comment**: lets a person with write access comment `/review` on a PR to get a new review of the same head. GitHub sends comments on the PR's **Conversation** tab as issue comments, because each PR is also an issue. The hub ignores comments on plain issues.
+   - **Pull request**: the hub reviews and explains each new PR head when the PR author has write access. For a PR from an author without write access, the hub posts one notice comment and admits nothing.
+   - **Issue comment**: lets a person with write access comment a task command on a PR: `/review` for a review of the current head, `/explain` for a walkthrough of the current head. GitHub sends comments on the PR's **Conversation** tab as issue comments, because each PR is also an issue. The hub ignores comments on plain issues.
 4. Save.
 
 Check: in the GitHub App, **Advanced → Recent deliveries** shows no failed delivery. If GitHub sent a `ping`, the hub answered it with 200.
@@ -290,7 +290,7 @@ Optional settings in the state dir's settings: `EXPLAINER_MODEL` (default: the r
 
 ## Step 7: First real review and walkthrough
 
-1. Open a non-draft PR in an enabled repository.
+1. Open a non-draft PR in an enabled repository. You must have write access to it, or the hub admits no tasks for the PR.
 2. In the Convex dashboard, open **Data → tasks**. See one `review` task and one `explain` task for the PR head.
 3. In the reviewer log, see the claim, the review and the completion.
 4. On the PR, see 👀 while the reviewer works, then one review on the reviewed commit: an approval for a PASS, a comment otherwise. 👀 changes to 👍 (PASS), 👎 (FAIL) or 😕 (INCOMPLETE).
@@ -299,7 +299,9 @@ Optional settings in the state dir's settings: `EXPLAINER_MODEL` (default: the r
 
 When a new commit gets its review, the hub dismisses its own earlier approvals on the PR. The PR then shows only the latest verdict as an approval. A person's approval is never dismissed.
 
-If a review or a walkthrough fails, close and reopen the PR to retry it. Only the kind that failed is retried. Nothing else retries it. A new commit on the PR gets a new review and walkthrough, and supersedes the old tasks.
+If a review or a walkthrough fails on a PR whose author has write access, close and reopen the PR to retry it. Only the kind that failed is retried. Nothing else retries it. A new commit on the PR gets a new review and walkthrough, and supersedes the old tasks.
+
+A PR from an author without write access gets no automatic tasks. Close and reopen retries nothing on it. A new commit only supersedes the old tasks. On any PR, a person with write access can comment a task command: `/review` for a review task, `/explain` for an explain task, each of the current head.
 
 ## Use your own hub for development
 
@@ -367,15 +369,19 @@ The Convex dashboard of the hub's deployment shows everything the hub does. You 
 
 ## When something goes wrong
 
-- **A PR has no task:** the hub missed or refused the delivery. The hub does not look for missed deliveries itself. Read the delivery's answer in the App's **Advanced → Recent deliveries** and the webhook's line in **Logs**. Then do one of these:
-  1. Fix the cause, find the failed `pull_request` delivery and click **Redeliver**. The hub admits only the kind that is missing.
-  2. Push a new commit to the PR.
+- **A PR has no task:** read the delivery's answer in the App's **Advanced → Recent deliveries** and the webhook's line in **Logs**.
+  - `ignored` with the reason `author has no write access`: the hub gates the PR. This is expected for a PR from an author without write access. The PR has the hub's notice comment. A person with write access comments `/review` or `/explain` to start a task.
+  - Otherwise the hub missed or refused the delivery. The hub does not look for missed deliveries itself. Do one of these:
+    1. Fix the cause, find the failed `pull_request` delivery and click **Redeliver**. The hub admits only the kind that is missing.
+    2. Push a new commit to the PR. This works only when the PR author has write access.
+    3. Comment `/review` or `/explain` on the PR, as a person with write access.
+- **A task command started nothing:** the webhook's line in **Logs** names the reason. A comment that is not only `/review` or `/explain` is not a task command. A command from a person without write access is ignored, with no reaction or reply. When a task of that kind and head is open, or the PR is closed, the hub replies on the PR with the reason.
 - **The webhook answers 500 and names a variable:** set it with `pnpm factory hub-env` (Step 4).
 - **A review or walkthrough was not published:** read the task's `publication` in **Data → tasks** and its last `delivery-ended` event.
   - `pending` with cause `unavailable`: GitHub did not answer. The next delivery attempt follows after 30 seconds, 2, 10 and 30 minutes. After the fifth, the status is `failed`.
   - `pending` with no cause: a delivery attempt is running, or its action crashed. Its delivery guard closes it 2 minutes after its planned start and schedules the next one. The publisher first looks on GitHub for a review it already posted, so it never posts a second one.
-  - `failed` or `withheld`: the publication names the cause (`permission`, `config`, `refused`, `unavailable`, `authority`, `report` or `stale`). Nothing delivers it again. There is no manual redelivery yet. Fix the cause, then comment `/review` on the PR to get a re-review, or push a new commit.
-- **A task failed with `review-incomplete`:** its execution budget ran out. At the deadline the agent stops its attempt. The hub never lets a lease run past the task's deadline, so the lease ends at the deadline and the hub fails the task. A task also fails when its third counted attempt ends as transient. Close and reopen the PR to retry it. An explain task fails the same way, with no marker.
+  - `failed` or `withheld`: the publication names the cause (`permission`, `config`, `refused`, `unavailable`, `authority`, `report` or `stale`). Nothing delivers it again. There is no manual redelivery yet. Fix the cause, then comment `/review` or `/explain` on the PR to get a manual task of the current head. When the PR author has write access, a new commit also works.
+- **A task failed with `review-incomplete`:** its execution budget ran out. At the deadline the agent stops its attempt. The hub never lets a lease run past the task's deadline, so the lease ends at the deadline and the hub fails the task. A task also fails when its third counted attempt ends as transient. When the PR author has write access, close and reopen the PR to retry it. On any PR, a task command from a person with write access starts a new task of the current head. An explain task fails the same way, with no marker.
 - **An agent is blocked with "the hub refused this machine's … machine key":** the key is unknown or was revoked, or it is another role's key. Make a new key for this machine and role (Step 5), run `pnpm factory machine-key <role>`, then `pnpm factory up` and `pnpm factory resume`.
 - **An agent is `off`:** `HUB_URL` is not set, or the role has no machine key on this machine. Run `pnpm factory setup`, or `pnpm factory machine-key <role>`.
 - **The agent logs "the hub did not answer who the … is":** the agent cannot reach `HUB_URL`. It tries again by itself and claims no work until the hub answers. Check the URL and the network.
@@ -388,5 +394,5 @@ The Convex dashboard of the hub's deployment shows everything the hub does. You 
 - **Nothing has run on a hosted hub yet.** The proof so far is local: the hub's functions in `convex-test`, the agents on the `BoardClient` fake, the composed rehearsal and `pnpm local-acceptance`. Step 7 on a real deployment is still to do.
 - **The tests do not check the Convex runtime split.** `convex-test` runs every function in Node. A file without `"use node"` that imports a `node:` module passes the tests but fails on deploy. Review keeps that rule, and `pnpm local-acceptance` pushes the functions to a real local backend.
 - **A refused grant during requirement reads is not a failure.** When the repository snapshot is already cached, the first repository access grant happens while the agent reads requirement sources. Any error there, also a hub refusal, makes that source `inaccessible` after one retry.
-- **No manual redelivery.** A `failed` or `withheld` publication is delivered again only through a new push.
+- **No manual redelivery.** A `failed` or `withheld` publication is never delivered again. A new task replaces it: a task command, or a new push when the PR author has write access.
 - **A self-hosted Convex backend is not tried.** The hub uses no Convex Cloud-only feature, but no one has run it on a self-hosted backend.
