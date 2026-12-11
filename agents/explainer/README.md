@@ -30,6 +30,12 @@ sequenceDiagram
 
 The hub admits each kind on its own. The explainer's machine key works only `explain` tasks. The reviewer's machine key works only `review` tasks.
 
+The hub starts an explain task by itself only for a PR whose author has write access. It starts one for each new head of such a PR. To retry a failed walkthrough of such a PR, close and reopen the PR.
+
+A PR from an author without write access gets no explain task by itself. A person with write access comments `/explain` on the PR to start one manual explain task of its current head. A new commit supersedes the old task but starts no new walkthrough. Each new head needs a new `/explain`. Close and reopen does not retry a walkthrough of such a PR: comment `/explain` again.
+
+On any PR, a person with write access can comment `/explain` to write the walkthrough of the current head again. A manual explain task updates the same walkthrough comment.
+
 ## What the explainer does
 
 1. The Board worker code claims the explain task.

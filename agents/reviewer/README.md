@@ -30,7 +30,11 @@ sequenceDiagram
 
 For the same PR head, the hub also creates an explain task. The [explainer](../explainer/README.md) does that task and writes the walkthrough. The reviewer does not write it.
 
-The hub reviews each PR head once. A new commit gets a new review and supersedes the old task. To retry a failed review, close and reopen the PR.
+The hub starts a review task by itself only for a PR whose author has write access. For such a PR, the hub reviews each PR head once. A new commit gets a new review and supersedes the old task. To retry a failed review, close and reopen the PR.
+
+A PR from an author without write access gets no review task by itself. A person with write access comments `/review` on the PR to start one manual review of its current head. A new commit supersedes the old task but starts no new review. Each new head needs a new `/review`. Close and reopen does not retry a review of such a PR: comment `/review` again.
+
+On any PR, a person with write access can comment `/review` to get one more review of the current head. The hub publishes it as another GitHub review.
 
 The hub does not look for missed work:
 
