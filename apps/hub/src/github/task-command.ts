@@ -1,5 +1,6 @@
+import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import { TASK_REQUEST_SCHEMA } from "@access-guild/contracts/task-request";
-import type { OpenTask, ManualTaskAdmission } from "../board/task-admission.ts";
+import type { ManualTaskAdmission, OpenTask } from "../board/task-admission.ts";
 import {
   type Admission,
   type AdmissionContext,
@@ -22,18 +23,24 @@ export interface TaskCommand {
 }
 
 export interface TaskCommandIntake extends AdmissionIntake {
+  kind: TaskKind;
   command: TaskCommand;
 }
 
 const ACKNOWLEDGEMENT_PERMISSIONS = { pull_requests: "write" } as const;
-const COMMAND_QUOTE = "> /review";
+export const TASK_COMMANDS: Record<TaskKind, string> = { review: "/review", explain: "/explain" };
+const WORK_NAMES: Record<TaskKind, string> = { review: "review", explain: "walkthrough" };
+const TASK_NAMES: Record<TaskKind, string> = {
+  review: "a review task",
+  explain: "an explain task",
+};
 
 export async function admitTaskCommand(
   intake: TaskCommandIntake,
   context: AdmissionContext,
 ): Promise<Admission> {
   const { config, github, board, deadline } = context;
-  const { repository, command } = intake;
+  const { repository, kind, command } = intake;
   if (!isRepositoryEnabled(config.allowedRepositories, repository.fullName)) {
     return result(403, "rejected", { reason: "repository not enabled" });
   }
@@ -64,7 +71,7 @@ export async function admitTaskCommand(
     const reply = await replyTo(
       intake,
       context,
-      `This pull request is ${pr.state}, so the hub starts no review. Reopen it to ask again.`,
+      `This pull request is ${pr.state}, so the hub starts no ${WORK_NAMES[kind]}. Reopen it to ask again.`,
     );
     return { ...subject, details: { ...subject.details, reply } };
   }
@@ -72,7 +79,7 @@ export async function admitTaskCommand(
   let admission: ManualTaskAdmission;
   try {
     admission = await withinDeadline(
-      board.admitManualTask({
+      board.admitManualTask(kind, {
         schema: TASK_REQUEST_SCHEMA,
         trigger: { kind: "manual", ...command },
         subject,
@@ -89,7 +96,7 @@ export async function admitTaskCommand(
   const supersession = await supersedeBehindCurrentHead(
     intake,
     token,
-    new Map([["review", [...admitted.otherVersions, admitted.task]]]),
+    new Map([[kind, [...admitted.otherVersions, admitted.task]]]),
     context,
     ids,
   );
@@ -119,15 +126,16 @@ async function refuseOpenTask(
   open: OpenTask,
 ): Promise<Admission> {
   const short = head.slice(0, 7);
+  const work = WORK_NAMES[intake.kind];
   const [reason, text] =
     open.state === "ready"
       ? [
-          "a review task of this head is waiting for an agent",
-          `A review of this head (\`${short}\`) is already waiting for an agent, so the hub starts no new review.`,
+          `${TASK_NAMES[intake.kind]} of this head is waiting for an agent`,
+          `A ${work} of this head (\`${short}\`) is already waiting for an agent, so the hub starts no new ${work}.`,
         ]
       : [
-          "a review task of this head is running",
-          `A review of this head (\`${short}\`) is already running. ${runningTimes(open)}, so the hub starts no new review.`,
+          `${TASK_NAMES[intake.kind]} of this head is running`,
+          `A ${work} of this head (\`${short}\`) is already running. ${runningTimes(open)}, so the hub starts no new ${work}.`,
         ];
   const reply = await replyTo(intake, context, text);
   return result(200, "ignored", { reason, taskId: open.task, reply });
@@ -152,7 +160,7 @@ function replyTo(
       token,
       intake.repository.fullName,
       intake.number,
-      `${COMMAND_QUOTE}\n\n${text}`,
+      `> ${TASK_COMMANDS[intake.kind]}\n\n${text}`,
     ),
   );
 }

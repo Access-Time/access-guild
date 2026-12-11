@@ -123,20 +123,20 @@ function openTask(task: Doc<"tasks">): OpenTask | undefined {
 
 export async function admitManualTask(
   db: DatabaseWriter,
-  { request, now }: { request: TaskRequestDraft; now: number },
+  { kind, request, now }: { kind: TaskKind; request: TaskRequestDraft; now: number },
 ): Promise<ManualTaskAdmission> {
   const identity = subjectIdentity(request.subject);
-  const key = taskKey(request, "review", 0);
+  const key = taskKey(request, kind, 0);
   const sameCommand = await db
     .query("tasks")
     .withIndex("by_key", (q) => q.eq("key", key))
     .unique();
   if (sameCommand === null) {
-    const open = (await subjectTasks(db, "review", identity.subjectKey))
+    const open = (await subjectTasks(db, kind, identity.subjectKey))
       .filter((task) => task.version === identity.version)
       .map(openTask)
       .find((task) => task !== undefined);
     if (open !== undefined) return { open };
   }
-  return { admitted: await admitTask(db, { kind: "review", request, now }) };
+  return { admitted: await admitTask(db, { kind, request, now }) };
 }

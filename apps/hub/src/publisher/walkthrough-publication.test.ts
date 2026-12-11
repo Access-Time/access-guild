@@ -209,6 +209,23 @@ describe("publishing a completed explain task", () => {
     expect(comments[0]?.body).toContain(`\`${NEW_HEAD.slice(0, 7)}\``);
   });
 
+  it("replaces the head's walkthrough with the walkthrough of a manual explain task", async () => {
+    await published();
+
+    const { task } = await published({
+      manual: { commentId: 9001, sender: "maintainer" },
+      report: explained({ body: "Asked again." }),
+    });
+
+    expect(task.request.trigger).toEqual({ kind: "manual", commentId: 9001, sender: "maintainer" });
+    expect(task.publication?.delivered).toMatchObject({ walkthrough: { updated: true } });
+    const comments = commentsOnPr();
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.edits).toBe(1);
+    expect(comments[0]?.body).toContain("Asked again.");
+    expect(comments[0]?.body).toContain(`\`${HEAD.slice(0, 7)}\``);
+  });
+
   it("does not take a person's comment quoting the walkthrough marker as the walkthrough", async () => {
     github.addIssueComment(REPOSITORY, PR, { login: "mallory", body: MARKER });
 

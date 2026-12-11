@@ -46,7 +46,8 @@ const intake = (action = "opened"): AdmissionIntake => ({
 function hubBoard(): AdmissionBoard {
   return {
     admit: (kind, request) => t.mutation(internal.admission.admitTask, { kind, request }),
-    admitManualTask: (request) => t.mutation(internal.admission.admitManualTask, { request }),
+    admitManualTask: (kind, request) =>
+      t.mutation(internal.admission.admitManualTask, { kind, request }),
     otherVersions: (kind, of) => t.query(internal.admission.otherVersionTasks, { kind, ...of }),
     supersede: (kind, tasks, version) =>
       t.mutation(internal.admission.supersedeTasks, { kind, tasks, version }),
