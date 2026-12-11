@@ -52,6 +52,7 @@ const REPOSITORY = "acme/web";
 const PR = 12;
 const CLONE_URL = `https://github.com/${REPOSITORY}.git`;
 const MAINTAINER = "maintainer";
+const OUTSIDER = "outsider";
 const BOT = `${APP_SLUG}[bot]`;
 
 let t: HubTest;
@@ -89,7 +90,10 @@ afterEach(async () => {
   logs.length = 0;
 });
 
-function pullRequest(headSha = repo.headSha): PullRequestFixture {
+function pullRequest(
+  headSha = repo.headSha,
+  author?: PullRequestFixture["author"],
+): PullRequestFixture {
   const diff = fixtureGit(repo.dir, "diff", repo.baseSha, headSha, "--", "src/payments.ts");
   return {
     owner: "acme",
@@ -98,6 +102,7 @@ function pullRequest(headSha = repo.headSha): PullRequestFixture {
     number: PR,
     headSha,
     baseSha: repo.baseSha,
+    ...(author === undefined ? {} : { author }),
     files: [
       { filename: "src/payments.ts", status: "modified", patch: diff.slice(diff.indexOf("@@")) },
     ],
@@ -360,8 +365,8 @@ const heldWhile =
       ]),
     );
 
-function openPullRequest(): void {
-  github.addPullRequest(pullRequest());
+function openPullRequest(author?: PullRequestFixture["author"]): void {
+  github.addPullRequest(pullRequest(repo.headSha, author));
   github.install(INSTALLATION, [1], {
     metadata: "read",
     contents: "read",
@@ -385,20 +390,23 @@ const settled = (count: number) =>
     throw new Error(`${String(error)}\n${logs.join("\n")}`);
   });
 
-async function commentReview(headSha = repo.headSha): Promise<number> {
+async function commentTaskCommand(
+  command: "/review" | "/explain",
+  headSha = repo.headSha,
+): Promise<{ id: number; response: Response }> {
   github.grantRole(REPOSITORY, MAINTAINER, "write");
-  const id = github.addIssueComment(REPOSITORY, PR, { body: "/review", login: MAINTAINER });
+  const id = github.addIssueComment(REPOSITORY, PR, { body: command, login: MAINTAINER });
   const response = await deliver(
     t,
     issueCommentEvent(
       pullRequest(headSha),
-      { id, body: "/review", sender: MAINTAINER },
+      { id, body: command, sender: MAINTAINER },
       { installationId: INSTALLATION },
     ),
     { event: "issue_comment" },
   );
   expect(response.status).toBe(202);
-  return id;
+  return { id, response };
 }
 
 const manualReviewTask = async () => {
@@ -442,7 +450,7 @@ describe("a /review comment on a reviewed pull request", () => {
     const walkthrough = github.issueComments(REPOSITORY, PR);
     expect(prReactions()).toEqual([{ content: "-1", login: BOT }]);
 
-    const commentId = await commentReview();
+    const { id: commentId } = await commentTaskCommand("/review");
 
     await until(prReactions, (reactions) => reactions.some(({ content }) => content === "eyes"));
     expect(prReactions()).toEqual([{ content: "eyes", login: BOT }]);
@@ -487,7 +495,7 @@ describe("a /review comment on a reviewed pull request", () => {
     await startAgent("explainer", explainTurn, startExplainer);
     await deliver(t, pullRequestEvent(pullRequest(), { installationId: INSTALLATION }));
     await settled(2);
-    await commentReview();
+    await commentTaskCommand("/review");
     await until(manualReviewTask, (task) => task.state === "claimed");
 
     const pushed = pushToPullRequest();
@@ -522,5 +530,75 @@ describe("a /review comment on a reviewed pull request", () => {
     expect(reviews.map((entry) => entry.commitId)).toEqual([repo.headSha, pushed]);
     expect(reviews.some((entry) => entry.body.includes(`task=${superseded._id}`))).toBe(false);
     expect(prReactions()).toEqual([{ content: "-1", login: BOT }]);
+  }, 60_000);
+});
+
+describe("a pull request from an author without write access", () => {
+  it("admits nothing, posts the notice and publishes a walkthrough after a maintainer's /explain", async () => {
+    openPullRequest({ login: OUTSIDER, role: "read" });
+    await startAgent("reviewer", reviewTurn, startReviewer);
+    await startAgent("explainer", explainTurn, startExplainer);
+
+    const opened = await deliver(
+      t,
+      pullRequestEvent(pullRequest(), { installationId: INSTALLATION }),
+    );
+
+    expect(opened.status).toBe(200);
+    expect(await opened.json()).toMatchObject({
+      outcome: "ignored",
+      reason: "author has no write access",
+      author: OUTSIDER,
+      notice: "posted",
+    });
+    expect(await tasksOfPullRequest()).toEqual([]);
+    const [notice] = github.issueComments(REPOSITORY, PR);
+    expect(github.issueComments(REPOSITORY, PR)).toHaveLength(1);
+    expect(notice?.login).toBe(BOT);
+    expect(notice?.body).toContain(
+      `<!-- access-guild:write-access-notice repository=${REPOSITORY} pr=${PR} -->`,
+    );
+
+    const { id: commentId, response } = await commentTaskCommand("/explain");
+    const requestId = `github:1:pr:${PR}@${repo.headSha}:manual:${commentId}:explain`;
+    expect(await response.json()).toMatchObject({
+      outcome: "admitted",
+      kind: "explain",
+      requestId,
+    });
+    await settled(1);
+
+    const [task] = await tasksOfPullRequest();
+    expect(task).toMatchObject({
+      kind: "explain",
+      key: requestId,
+      version: repo.headSha,
+      state: "completed",
+      publication: { status: "published" },
+      request: { requestId, trigger: { kind: "manual", commentId, sender: MAINTAINER } },
+    });
+    expect(await eventTypes("explain")).toEqual([
+      "created",
+      "claimed",
+      "attempt-started",
+      "attempt-ended",
+      "completed",
+      "publication-pending",
+      "delivery-started",
+      "delivery-ended",
+      "published",
+    ]);
+    const comments = github.issueComments(REPOSITORY, PR);
+    expect(comments.slice(0, 2)).toEqual([
+      notice,
+      { body: "/explain", login: MAINTAINER, edits: 0 },
+    ]);
+    expect(comments).toHaveLength(3);
+    expect(comments[2]?.login).toBe(BOT);
+    expect(comments[2]?.body).toContain(
+      `access-guild:pr-walkthrough repository=${REPOSITORY} pr=${PR}`,
+    );
+    expect(comments[2]?.body).toContain(walkthrough.body);
+    expect(github.reviews(REPOSITORY, PR)).toEqual([]);
   }, 60_000);
 });
