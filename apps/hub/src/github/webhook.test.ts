@@ -32,6 +32,7 @@ const OPENED: PullRequestFixture = {
 };
 const REVIEW_KEY = `github:1001:pr:12@${HEAD}:automatic`;
 const EXPLAIN_KEY = `${REVIEW_KEY}:explain`;
+const READ_ONLY = { pull_requests: "read", metadata: "read" };
 
 let github: GitHubDouble;
 let t: HubTest;
@@ -274,7 +275,7 @@ describe("eligibility", () => {
     });
     const tokenRequests = github.calls.filter((call) => call.path.endsWith("/access_tokens"));
     for (const call of tokenRequests) {
-      expect(call.body).toEqual({ repository_ids: [1001], permissions: { pull_requests: "read" } });
+      expect(call.body).toEqual({ repository_ids: [1001], permissions: READ_ONLY });
     }
     expect(github.calls.some((call) => call.path.includes("contributor"))).toBe(false);
   });
@@ -972,14 +973,14 @@ describe("repository policy and installation access", () => {
     expect(await tasksOf("review")).toEqual([]);
   });
 
-  it("asks GitHub only for read access to pull requests of the one repository", async () => {
+  it("asks GitHub only for read access to pull requests and metadata of the one repository", async () => {
     await deliver(t, pullRequestEvent(OPENED));
 
     expect(github.calls[0]).toEqual({
       method: "POST",
       path: "/app/installations/77/access_tokens",
       query: "",
-      body: { repository_ids: [1001], permissions: { pull_requests: "read" } },
+      body: { repository_ids: [1001], permissions: READ_ONLY },
     });
   });
 
