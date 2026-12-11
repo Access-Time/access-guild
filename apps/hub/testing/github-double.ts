@@ -15,6 +15,12 @@ export interface PullRequestFixture {
   baseRepositoryId?: number;
   body?: string | null;
   files?: PullRequestFile[];
+  author?: PullRequestAuthor;
+}
+
+export interface PullRequestAuthor {
+  login: string;
+  role?: RepositoryRole;
 }
 
 export interface PullRequestFile {
@@ -44,6 +50,8 @@ export interface StoredReview {
 export type RepositoryRole = "admin" | "maintain" | "write" | "triage" | "read";
 
 export const APP_SLUG = "access-guild-review";
+export const DEFAULT_PULL_REQUEST_AUTHOR = "pr-author";
+const DEFAULT_AUTHOR: PullRequestAuthor = { login: DEFAULT_PULL_REQUEST_AUTHOR, role: "write" };
 export const GITHUB_DOUBLE_URL = "https://github.test";
 
 export interface RecordedCall {
@@ -184,6 +192,14 @@ export function gitHubDouble(): GitHubDouble {
     return tokens.get(request.headers.get("authorization")?.replace(/^(token|Bearer) /, "") ?? "");
   }
 
+  function authorOf(pr: PullRequestFixture): PullRequestAuthor {
+    return pr.author ?? DEFAULT_AUTHOR;
+  }
+
+  function userObject(login: string) {
+    return { login, type: login.endsWith("[bot]") ? "Bot" : "User" };
+  }
+
   function pullRequestObject(pr: PullRequestFixture) {
     const baseFullName = `${pr.owner}/${pr.repo}`;
     const headRepo = pr.fork
@@ -197,6 +213,7 @@ export function gitHubDouble(): GitHubDouble {
       draft: pr.draft ?? false,
       merged: false,
       body: pr.body ?? null,
+      user: userObject(authorOf(pr).login),
       head: { sha: pr.headSha, ref: pr.headRef ?? "feature", repo: headRepo },
       base: {
         sha: pr.baseSha,
@@ -424,7 +441,7 @@ export function gitHubDouble(): GitHubDouble {
         id: comment.id,
         body: comment.body,
         html_url: `https://github.com/${name}/pull/${pr.number}#issuecomment-${comment.id}`,
-        user: { login: comment.login, type: comment.login.endsWith("[bot]") ? "Bot" : "User" },
+        user: userObject(comment.login),
       });
       if (method === "GET" && !byComment) {
         const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
@@ -685,6 +702,8 @@ export function gitHubDouble(): GitHubDouble {
     addPullRequest(pr) {
       pulls.set(`${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase(), pr);
       repositoryIds.set(`${pr.owner}/${pr.repo}`.toLowerCase(), pr.repositoryId);
+      const { login, role } = authorOf(pr);
+      if (role !== undefined) double.grantRole(`${pr.owner}/${pr.repo}`, login, role);
     },
   };
   return double;
