@@ -91,12 +91,19 @@ A review or explain task whose subject version is no longer the current one, suc
 _Avoid_: Stale task
 
 **Review retry**:
-A new task for a head whose last task of the same kind failed. Closing and reopening the PR asks for one. It retries only the kind that failed. Nothing retries a failed task on its own. To review a head again for any other reason, ask for a re-review.
+A new task for a head whose last task of the same kind failed. Closing and reopening the PR asks for one. It retries only the kind that failed. Nothing retries a failed task on its own. Only a PR whose author has write access gets one. To run a task of a head again for any other reason, use a task command.
 _Avoid_: Rerun
 
-**Re-review**:
-A review task that a person with write access asks for on the PR's current head, with a `/review` comment on the PR. Its trigger is `manual`, so it never shares a request id with the automatic review of that head. Its review is published as another GitHub review. It runs only the review, never the explain task. While a review task of that head is still open, the hub admits no re-review and tells the person why.
-_Avoid_: Rerun, review retry (that word names the close and reopen path after a failure)
+**Task command**:
+A PR comment from a person with write access that asks for one task of the PR's current head: `/review` for a review task, `/explain` for an explain task. The whole comment, trimmed and in any case, must be the command. The hub reacts to it and admits a manual task. While a task of that kind and head is still open, or when the PR is closed, the hub admits nothing and replies with the reason. A comment from a person without write access starts nothing.
+_Avoid_: Re-review, rerun
+
+**Manual task**:
+A task that a task command admitted. Its trigger is `manual`, so it never shares a request id with the automatic task of that head. A manual review is published as another GitHub review. A manual explain updates the PR's walkthrough comment. A new head never repeats it on its own: the PR author's write access decides whether the new head gets automatic tasks.
+_Avoid_: Re-review (it can be the first review of a PR from an author without write access)
+
+**Write access**:
+A person's permission on the repository, as the repository permission API returns it: `admin` or `write`. The `maintain` role shows as `write`. `triage`, `read` and `none` are not write access, and a bot that the API does not know has `none`. `author_association` never decides it. The hub admits automatic tasks only for a PR whose author has write access, and runs a task command only from a person with write access.
 
 ## Hub
 
@@ -108,7 +115,7 @@ _Avoid_: Bridge (the Vercel project it replaced), backend, server
 A person with access to the hub's Convex deployment, through the dashboard or a deploy key. Only a hub operator deploys the hub (by hand, or by a push to `master`, which runs the `Deploy hub` workflow), sets its environment variables and makes, lists or revokes machine keys.
 
 **Admission**:
-The hub turning a genuine, eligible event into tasks, such as a pull request event into a review task and an explain task. Each kind is admitted on its own and succeeds only when Board has that kind's task. A failed admission is reported to the sender, which can redeliver the event. Nothing is queued anywhere else.
+The hub turning a genuine, eligible event into tasks, such as a pull request event into a review task and an explain task. A pull request event is eligible only when the PR author has write access. A task command is eligible only from a person with write access. Each kind is admitted on its own and succeeds only when Board has that kind's task. A failed admission is reported to the sender, which can redeliver the event. Nothing is queued anywhere else.
 _Avoid_: Enqueue
 
 **Repository access grant**:
