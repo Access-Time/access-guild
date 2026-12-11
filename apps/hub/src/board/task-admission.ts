@@ -75,12 +75,9 @@ export async function admitTask(
     .filter((other) => awaitsSupersession(other, identity.version))
     .map((other) => other._id);
   if (existing !== null) return { task: existing._id, key, state: existing.state, otherVersions };
-  const openReview =
-    kind === "review"
-      ? versionTasks.find((task) => task.state === "ready" || task.state === "claimed")
-      : undefined;
-  if (openReview !== undefined) {
-    return { task: openReview._id, key: openReview.key, state: openReview.state, otherVersions };
+  const open = versionTasks.find((task) => task.state === "ready" || task.state === "claimed");
+  if (open !== undefined) {
+    return { task: open._id, key: open.key, state: open.state, otherVersions };
   }
   const id = await db.insert("tasks", {
     kind,
