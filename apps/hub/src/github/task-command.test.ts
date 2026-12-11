@@ -487,7 +487,7 @@ function botReplies(): string[] {
     .map((entry) => entry.body);
 }
 
-describe("an automatic review while a manual review of the head is open", () => {
+describe("an automatic task while a manual task of the head is open", () => {
   it("admits no second review task when the draft is marked ready", async () => {
     github.addPullRequest({ ...OPENED, draft: true });
     const command = comment();
@@ -500,6 +500,23 @@ describe("an automatic review while a manual review of the head is open", () => 
     expect((await tasksOf("review")).map((task) => task.key)).toEqual([manualKey(command.id)]);
     expect((await tasksOf("explain")).map((task) => task.key)).toEqual([
       `${SUBJECT_KEY}@${HEAD}:automatic:explain`,
+    ]);
+  });
+
+  it("admits no second explain task when the draft is marked ready", async () => {
+    github.addPullRequest({ ...OPENED, draft: true });
+    const command = comment("/explain");
+    await sendCommand(command);
+    github.addPullRequest(OPENED);
+
+    const response = await deliver(t, pullRequestEvent(OPENED, { action: "ready_for_review" }));
+
+    expect(response.status).toBe(202);
+    expect((await tasksOf("explain")).map((task) => task.key)).toEqual([
+      `${manualKey(command.id)}:explain`,
+    ]);
+    expect((await tasksOf("review")).map((task) => task.key)).toEqual([
+      `${SUBJECT_KEY}@${HEAD}:automatic`,
     ]);
   });
 
