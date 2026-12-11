@@ -1,8 +1,6 @@
----
-status: accepted
----
-
 # Admit automatic tasks only for authors with write access
+
+Status: accepted.
 
 The hub admits the automatic review and explain tasks of a PR head only when the PR author has write access, as the repository permission API returns it (`admin` or `write`). Other PRs get no automatic tasks, and a person with write access starts each task with a task command (`/review` or `/explain`) on the current head. An open PR from anyone would otherwise spend model tokens and machine time and send text from an unknown author to the agents.
 
