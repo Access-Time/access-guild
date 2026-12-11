@@ -1,20 +1,36 @@
+import type { Id } from "../../convex/_generated/dataModel.js";
+import type { Admission, AdmissionIntake } from "./admission.ts";
 import type { GitHubApp } from "./github-app.ts";
 
 const NOTICE_PERMISSIONS = { pull_requests: "write" } as const;
 
-export type NoticeResult = "posted" | "exists" | `failed: ${string}`;
-
-export interface NoticeTarget {
-  installationId: number;
-  repository: { id: number; fullName: string };
-  number: number;
+export interface GatedAuthor {
+  author: string;
+  permission: string;
+  superseded: Id<"tasks">[];
 }
 
-export function noticeMarker(repository: string, pullRequest: number): string {
+type NoticeResult = "posted" | "exists" | `failed: ${string}`;
+
+export async function gateAuthor(
+  github: GitHubApp,
+  intake: AdmissionIntake,
+  draft: boolean,
+  gated: GatedAuthor,
+): Promise<Admission> {
+  const notice = draft ? {} : { notice: await postNotice(github, intake) };
+  return {
+    status: 200,
+    outcome: "ignored",
+    details: { reason: "author has no write access", ...gated, ...notice },
+  };
+}
+
+function noticeMarker(repository: string, pullRequest: number): string {
   return `access-guild:write-access-notice repository=${repository} pr=${pullRequest}`;
 }
 
-export function noticeBody(repository: string, pullRequest: number): string {
+function noticeBody(repository: string, pullRequest: number): string {
   return [
     `<!-- ${noticeMarker(repository, pullRequest)} -->`,
     "The PR author does not have write access to this repository, so the hub starts no review or walkthrough automatically for this pull request.",
@@ -23,8 +39,10 @@ export function noticeBody(repository: string, pullRequest: number): string {
   ].join("\n");
 }
 
-export async function postNotice(github: GitHubApp, target: NoticeTarget): Promise<NoticeResult> {
-  const { installationId, repository, number } = target;
+async function postNotice(
+  github: GitHubApp,
+  { installationId, repository, number }: AdmissionIntake,
+): Promise<NoticeResult> {
   try {
     const token = await github.installationToken(installationId, repository.id, NOTICE_PERMISSIONS);
     const bot = await github.botLogin();
