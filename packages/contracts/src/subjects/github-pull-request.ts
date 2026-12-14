@@ -2,7 +2,6 @@ import { z } from "zod";
 
 export const GITHUB_PULL_REQUEST = "github-pull-request";
 
-export const MAX_REQUIREMENT_REFERENCES = 10;
 const MAX_URL_LENGTH = 500;
 
 const commitSha = z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/, "full commit SHA");
@@ -12,18 +11,6 @@ const httpsUrl = z
   .max(MAX_URL_LENGTH)
   .refine((url) => !/[\s`]/.test(url), "URL without whitespace or backticks");
 const repositoryFullName = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
-
-export const requirementReference = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("issue"),
-      repository: repositoryFullName,
-      number: positiveId,
-      url: httpsUrl,
-    })
-    .strict(),
-  z.object({ kind: z.literal("link"), url: httpsUrl }).strict(),
-]);
 
 export const gitHubPullRequest = z
   .object({
@@ -54,11 +41,9 @@ export const gitHubPullRequest = z
         checkoutRef: z.string().regex(/^refs\/pull\/\d+\/head$/),
       })
       .strict(),
-    requirements: z.array(requirementReference).max(MAX_REQUIREMENT_REFERENCES),
     description: z.object({ title: z.string(), body: z.string() }).strict().exactOptional(),
     spec: z.string().min(1).exactOptional(),
   })
   .strict();
 
 export type GitHubPullRequest = z.infer<typeof gitHubPullRequest>;
-export type RequirementReference = z.infer<typeof requirementReference>;

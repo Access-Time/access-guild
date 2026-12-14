@@ -36,7 +36,6 @@ export function taskRequest(
         fromFork: false,
         checkoutRef: `refs/pull/${number}/head`,
       },
-      requirements: [],
     },
   };
 }
