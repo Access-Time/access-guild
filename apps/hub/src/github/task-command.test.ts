@@ -160,6 +160,35 @@ function manualExplainKey(commentId: number, head = HEAD): string {
   return `${SUBJECT_KEY}@${head}:manual:${commentId}:explain`;
 }
 
+describe("a /review command without a spec", () => {
+  beforeEach(() => {
+    github.addPullRequest({ ...OPENED, body: "Fix a typo in the footer." });
+  });
+
+  it("admits a manual review task from a person with write access", async () => {
+    const command = comment();
+
+    const response = await deliver(t, issueCommentEvent(OPENED, command), {
+      event: "issue_comment",
+    });
+
+    expect(response.status).toBe(202);
+    const [review] = await tasksOf("review");
+    expect(review).toMatchObject({ key: manualKey(command.id), version: HEAD, state: "ready" });
+    expect(review?.request.subject).not.toHaveProperty("spec");
+  });
+
+  it("starts nothing for a person without write access", async () => {
+    github.grantRole(REPOSITORY, "stranger", "read");
+
+    await deliver(t, issueCommentEvent(OPENED, comment("/review", "stranger")), {
+      event: "issue_comment",
+    });
+
+    expect(await tasksOf("review")).toEqual([]);
+  });
+});
+
 describe("a /explain command from a person with write access", () => {
   it("admits a manual explain task of the current head and puts 👀 on the command comment", async () => {
     const command = comment("/explain");
