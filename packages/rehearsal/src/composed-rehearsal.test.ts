@@ -367,8 +367,8 @@ const heldWhile =
       ]),
     );
 
-function openPullRequest(author?: PullRequestFixture["author"]): void {
-  github.addPullRequest(pullRequest(repo.headSha, author));
+function openPullRequest(fixture = pullRequest()): void {
+  github.addPullRequest(fixture);
   github.install(INSTALLATION, [1], {
     metadata: "read",
     contents: "read",
@@ -537,7 +537,7 @@ describe("a /review comment on a reviewed pull request", () => {
 
 describe("a pull request from an author without write access", () => {
   it("admits nothing, posts the notice and publishes a walkthrough after a maintainer's /explain", async () => {
-    openPullRequest({ login: OUTSIDER, role: "read" });
+    openPullRequest(pullRequest(repo.headSha, { login: OUTSIDER, role: "read" }));
     await startAgent("reviewer", reviewTurn, startReviewer);
     await startAgent("explainer", explainTurn, startExplainer);
 
@@ -602,5 +602,126 @@ describe("a pull request from an author without write access", () => {
     );
     expect(comments[2]?.body).toContain(walkthrough.body);
     expect(github.reviews(REPOSITORY, PR)).toEqual([]);
+  }, 60_000);
+});
+
+const NO_SPEC = "Refunds now take dollars.";
+
+const specReviewTurn: ScriptedTurn = {
+  ...reviewTurn,
+  result: {
+    ...review,
+    assessments: {
+      spec: { verdict: "PASS", rationale: "The change is in the web app, as the spec asks." },
+    },
+  },
+};
+
+const noSpecReviewTurn: ScriptedTurn = {
+  calls: (reviewTurn.calls ?? []).filter((call) => call.agent !== "spec"),
+  result: {
+    ...review,
+    explanation: "Refunds now take float dollars; there is no spec to check them against.",
+    specification: undefined,
+  },
+};
+
+const specNoticeMarker = `<!-- access-guild:spec-notice repository=${REPOSITORY} pr=${PR} -->`;
+
+const walkthroughMarker = `access-guild:pr-walkthrough repository=${REPOSITORY} pr=${PR}`;
+
+describe("the spec in the pull request description", () => {
+  it("gives a pull request with a spec a spec review and a walkthrough", async () => {
+    openPullRequest();
+    await startAgent("reviewer", specReviewTurn, startReviewer);
+    await startAgent("explainer", explainTurn, startExplainer);
+
+    await deliver(t, pullRequestEvent(pullRequest(), { installationId: INSTALLATION }));
+    await settled(2);
+
+    expect(
+      (await tasksOfPullRequest()).map((task) => [task.kind, task.state, task.publication?.status]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["review", "completed", "published"],
+        ["explain", "completed", "published"],
+      ]),
+    );
+    const [published] = github.reviews(REPOSITORY, PR);
+    expect(github.reviews(REPOSITORY, PR)).toHaveLength(1);
+    expect(published?.body).toContain(
+      "_Spec review: **PASS**. The change is in the web app, as the spec asks._",
+    );
+    const comments = github.issueComments(REPOSITORY, PR);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain(walkthroughMarker);
+  }, 60_000);
+
+  it("gives a pull request without a spec one spec notice and a walkthrough, and no review", async () => {
+    openPullRequest({ ...pullRequest(), body: NO_SPEC });
+    await startAgent("reviewer", noSpecReviewTurn, startReviewer);
+    await startAgent("explainer", explainTurn, startExplainer);
+
+    const opened = await deliver(
+      t,
+      pullRequestEvent({ ...pullRequest(), body: NO_SPEC }, { installationId: INSTALLATION }),
+    );
+    expect(opened.status).toBe(202);
+    expect(await opened.json()).toMatchObject({
+      outcome: "admitted",
+      reviewNotAdmitted: { reason: "no spec", notice: "posted" },
+    });
+    await settled(1);
+
+    const tasks = await tasksOfPullRequest();
+    expect(tasks.map((task) => [task.kind, task.state, task.publication?.status])).toEqual([
+      ["explain", "completed", "published"],
+    ]);
+    const comments = github.issueComments(REPOSITORY, PR);
+    expect(comments).toHaveLength(2);
+    expect(comments.filter((comment) => comment.body.includes(specNoticeMarker))).toEqual([
+      expect.objectContaining({ login: BOT }),
+    ]);
+    expect(comments.filter((comment) => comment.body.includes(walkthroughMarker))).toEqual([
+      expect.objectContaining({ login: BOT }),
+    ]);
+    expect(github.reviews(REPOSITORY, PR)).toEqual([]);
+  }, 60_000);
+
+  it("publishes a /review without a spec as a review that states the maintainer's confirmation", async () => {
+    openPullRequest({ ...pullRequest(), body: NO_SPEC });
+    await startAgent("reviewer", noSpecReviewTurn, startReviewer);
+    await startAgent("explainer", explainTurn, startExplainer);
+    await deliver(
+      t,
+      pullRequestEvent({ ...pullRequest(), body: NO_SPEC }, { installationId: INSTALLATION }),
+    );
+    await settled(1);
+
+    const { id: commentId, response } = await commentTaskCommand("/review");
+    expect(await response.json()).toMatchObject({ outcome: "admitted", kind: "review" });
+    await settled(2);
+
+    const task = await manualReviewTask();
+    expect(task).toMatchObject({
+      kind: "review",
+      version: repo.headSha,
+      state: "completed",
+      publication: { status: "published" },
+      request: { trigger: { kind: "manual", commentId, sender: MAINTAINER } },
+    });
+    const [published] = github.reviews(REPOSITORY, PR);
+    expect(github.reviews(REPOSITORY, PR)).toHaveLength(1);
+    expect(published?.body).toContain(
+      `access-guild:review-publication task=${task._id} attempt=${task.result?.attempt} report=${task.result?.sha256}`,
+    );
+    expect(published?.body).toContain(
+      `_No spec: ${MAINTAINER}, a person with write access, confirmed a review without a spec._`,
+    );
+    expect(
+      github
+        .issueComments(REPOSITORY, PR)
+        .filter((comment) => comment.body.includes(specNoticeMarker)),
+    ).toHaveLength(1);
   }, 60_000);
 });
