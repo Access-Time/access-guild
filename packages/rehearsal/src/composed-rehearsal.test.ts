@@ -161,7 +161,7 @@ const reviewTurn: ScriptedTurn = {
       input: { path: "CODING_STANDARDS.md", side: "base" },
       agent: "standards",
     },
-    { name: "read_requirement_source", input: { id: "SPEC" }, agent: "spec" },
+    { name: "read_pr_description", input: { id: "SPEC" }, agent: "spec" },
   ],
   result: review,
 };

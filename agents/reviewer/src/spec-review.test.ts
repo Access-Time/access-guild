@@ -88,7 +88,7 @@ const readCode = [
 ].map((call) => ({ ...call, agent: "standards" as const }));
 
 const readRequirements = (...ids: string[]) =>
-  ids.map((id) => ({ name: "read_requirement_source", input: { id }, agent: "spec" as const }));
+  ids.map((id) => ({ name: "read_pr_description", input: { id }, agent: "spec" as const }));
 
 const windowMiss = {
   axis: "spec",
@@ -285,7 +285,7 @@ describe("review against the spec", () => {
       repo,
       firstThen(
         {
-          calls: [...readCode, { name: "read_requirement_source", input: { id: "SPEC" } }],
+          calls: [...readCode, { name: "read_pr_description", input: { id: "SPEC" } }],
           result: specPass,
         },
         {
