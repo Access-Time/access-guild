@@ -55,6 +55,8 @@ export const gitHubPullRequest = z
       })
       .strict(),
     requirements: z.array(requirementReference).max(MAX_REQUIREMENT_REFERENCES),
+    description: z.object({ title: z.string(), body: z.string() }).strict().exactOptional(),
+    spec: z.string().min(1).exactOptional(),
   })
   .strict();
 

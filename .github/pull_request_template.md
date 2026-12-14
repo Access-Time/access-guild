@@ -1,6 +1,10 @@
 ## Problem and change
 
-<!-- Describe the problem and the resulting behavior. Link the issue with "Fixes #123" when this PR completes it. -->
+<!-- Describe the problem and the resulting behavior. -->
+
+## Spec
+
+<!-- Paste the approved spec or ticket text here. A short ticket text is enough for a small change. The review checks the change against this section only. -->
 
 ## Issue and approval
 

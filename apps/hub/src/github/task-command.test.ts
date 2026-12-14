@@ -134,6 +134,28 @@ describe("a /review command from a person with write access", () => {
   });
 });
 
+describe("the description a /review command admits", () => {
+  it("takes the description as it is at the command, after an edit since the push", async () => {
+    github.addPullRequest({ ...OPENED, title: "Retry", body: "Retry failed payments." });
+    await deliver(t, pullRequestEvent(OPENED));
+    await endTasks("completed");
+    const edited = "Retry failed payments.\n\n## Spec\n\nRetry a failed payment three times.";
+    github.updatePullRequest(REPOSITORY, OPENED.number, {
+      title: "Retry failed payments",
+      body: edited,
+    });
+    const command = comment();
+
+    await deliver(t, issueCommentEvent(OPENED, command), { event: "issue_comment" });
+
+    const manual = (await tasksOf("review")).find((task) => task.key === manualKey(command.id));
+    expect(manual?.request.subject).toMatchObject({
+      description: { title: "Retry failed payments", body: edited },
+      spec: "Retry a failed payment three times.",
+    });
+  });
+});
+
 function manualExplainKey(commentId: number, head = HEAD): string {
   return `${SUBJECT_KEY}@${head}:manual:${commentId}:explain`;
 }

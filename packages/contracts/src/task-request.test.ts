@@ -45,6 +45,31 @@ describe("the task request a Board task carries", () => {
   });
 
   it.each([
+    ["the description and its spec", { spec: "Retry a failed payment three times." }],
+    ["the description without a spec", {}],
+  ])("reads back a subject with %s", (_label, spec) => {
+    const described: TaskRequest = {
+      ...request,
+      subject: {
+        ...request.subject,
+        description: { title: "Retry failed payments", body: "## Spec\n\nRetry." },
+        ...spec,
+      },
+    };
+
+    expect(taskRequest.parse(JSON.parse(JSON.stringify(described)))).toEqual(described);
+  });
+
+  it.each([
+    ["a description without its title", { description: { body: "Retry." } }],
+    ["an empty spec", { description: { title: "Retry", body: "" }, spec: "" }],
+  ])("refuses a subject with %s", (_label, fields) => {
+    expect(() =>
+      taskRequest.parse({ ...request, subject: { ...request.subject, ...fields } }),
+    ).toThrow();
+  });
+
+  it.each([
     ["an unknown kind", { kind: "scheduled" }],
     ["a manual trigger without its command comment", { kind: "manual", sender: "octocat" }],
     ["a manual trigger without its sender", { kind: "manual", commentId: 7001 }],

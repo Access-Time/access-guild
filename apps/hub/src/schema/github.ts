@@ -34,6 +34,8 @@ export const gitHubPullRequest = v.object({
     checkoutRef: v.string(),
   }),
   requirements: v.array(requirementReference),
+  description: v.optional(v.object({ title: v.string(), body: v.string() })),
+  spec: v.optional(v.string()),
 });
 
 export const gitHubDelivered = v.union(

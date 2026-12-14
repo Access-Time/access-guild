@@ -24,6 +24,7 @@ export interface PullRequestState {
   url: string;
   state: string;
   draft: boolean;
+  title: string;
   body: string | null;
   author: string;
   head: {
@@ -71,6 +72,7 @@ const pullRequestResponse = z.object({
   html_url: z.string(),
   state: z.string(),
   draft: z.boolean().optional(),
+  title: z.string(),
   body: z.string().nullable().optional(),
   user: z.object({ login: z.string() }),
   head: z.object({
@@ -217,6 +219,7 @@ export class GitHubApp {
       url: pr.html_url,
       state: pr.state,
       draft: pr.draft === true,
+      title: pr.title,
       body: pr.body ?? null,
       author: pr.user.login,
       head: {

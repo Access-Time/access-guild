@@ -98,6 +98,35 @@ describe("the task request contract", () => {
   });
 });
 
+describe("the description and the spec in the subject", () => {
+  it("keeps the PR title, the whole body and its spec section in the subject of both tasks", async () => {
+    const body = [
+      "## Problem and change",
+      "",
+      `Retry failed payments. ${"Context. ".repeat(5_000)}`,
+      "",
+      "## Spec",
+      "",
+      "Retry a failed payment three times.",
+      "",
+      "## Validation",
+      "",
+      "pnpm validate",
+    ].join("\n");
+    github.addPullRequest({ ...OPENED, title: "Retry failed payments", body });
+
+    expect(await admit()).toMatchObject({ status: 202, outcome: "admitted" });
+
+    for (const kind of ["review", "explain"] as const) {
+      const [task] = await tasksOf(kind);
+      expect(task?.request.subject).toMatchObject({
+        description: { title: "Retry failed payments", body },
+        spec: "Retry a failed payment three times.",
+      });
+    }
+  });
+});
+
 describe("each kind is admitted on its own", () => {
   it.each([
     ["explain", "review"],
