@@ -147,6 +147,7 @@ const review = {
       detail: "Allows float dollars, the rule this PR breaks.",
     },
   ],
+  specification: { scope: "The spec asks to change the web app; the refund change is in scope." },
   limitations: [],
 };
 
@@ -160,6 +161,7 @@ const reviewTurn: ScriptedTurn = {
       input: { path: "CODING_STANDARDS.md", side: "base" },
       agent: "standards",
     },
+    { name: "read_requirement_source", input: { id: "SPEC" }, agent: "spec" },
   ],
   result: review,
 };
