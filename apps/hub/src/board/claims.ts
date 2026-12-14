@@ -14,6 +14,7 @@ import {
   spentBudget,
 } from "./budget.ts";
 import { holdTask, taskById } from "./held-task.ts";
+import { choosePreviousReview } from "./previous-review.ts";
 import { failTask } from "./task-failure.ts";
 
 export type ClaimAnswer =
@@ -59,11 +60,16 @@ export async function claimTask(
   const epoch = task.epoch + 1;
   const budget = claimedBudget(task.budget, input.deadlineMs, now);
   const until = leaseUntil(budget, now, input.leaseMs);
+  const previousReview =
+    task.kind === "review" && task.budget.startedAt === undefined
+      ? await choosePreviousReview(db, task.subjectKey)
+      : undefined;
   await db.patch(task._id, {
     state: "claimed",
     claim: { agent: agent.id, until, epoch },
     epoch,
     budget,
+    ...(previousReview === undefined ? {} : { previousReview }),
   });
   await db.insert("taskEvents", {
     task: task._id,

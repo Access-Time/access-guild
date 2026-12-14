@@ -150,6 +150,7 @@ export function hubBoardClient(hub: HubConnection, machineKey: () => string): Bo
     },
     repositoryAccess: (input) =>
       called(() => hub.action(api.repositories.repositoryAccess, held(input))),
+    previousReview: (input) => called(() => hub.action(api.board.previousReview, held(input))),
     close: () => hub.close(),
   };
 }
