@@ -53,6 +53,7 @@ export type RepositoryRole = "admin" | "maintain" | "write" | "triage" | "read";
 export const APP_SLUG = "access-guild-review";
 export const DEFAULT_PULL_REQUEST_AUTHOR = "pr-author";
 export const DEFAULT_PULL_REQUEST_TITLE = "Change the web app";
+export const DEFAULT_PULL_REQUEST_BODY = "## Spec\n\nChange the web app.";
 const DEFAULT_AUTHOR: PullRequestAuthor = { login: DEFAULT_PULL_REQUEST_AUTHOR, role: "write" };
 export const GITHUB_DOUBLE_URL = "https://github.test";
 
@@ -215,7 +216,7 @@ export function gitHubDouble(): GitHubDouble {
       draft: pr.draft ?? false,
       merged: false,
       title: pr.title ?? DEFAULT_PULL_REQUEST_TITLE,
-      body: pr.body ?? null,
+      body: pr.body === undefined ? DEFAULT_PULL_REQUEST_BODY : pr.body,
       user: userObject(authorOf(pr).login),
       head: { sha: pr.headSha, ref: pr.headRef ?? "feature", repo: headRepo },
       base: {

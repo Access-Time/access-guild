@@ -1,5 +1,9 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { DEFAULT_PULL_REQUEST_TITLE, type PullRequestFixture } from "./github-double.ts";
+import {
+  DEFAULT_PULL_REQUEST_BODY,
+  DEFAULT_PULL_REQUEST_TITLE,
+  type PullRequestFixture,
+} from "./github-double.ts";
 import { WEBHOOK_SECRET } from "./github-environment.ts";
 import type { HubTest } from "./hub.ts";
 
@@ -22,7 +26,7 @@ export function pullRequestEvent(
       state: pr.state ?? "open",
       draft: pr.draft ?? false,
       title: pr.title ?? DEFAULT_PULL_REQUEST_TITLE,
-      body: pr.body ?? null,
+      body: pr.body === undefined ? DEFAULT_PULL_REQUEST_BODY : pr.body,
       head: { sha: pr.headSha, ref: pr.headRef ?? "feature", repo: headRepo },
       base: { sha: pr.baseSha, ref: pr.baseRef ?? "main", repo: { id: pr.repositoryId } },
     },

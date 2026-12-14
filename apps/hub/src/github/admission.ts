@@ -25,6 +25,7 @@ import type { GitHubConfig } from "./github-config.ts";
 import type { ApprovalScope } from "./obsolete-approvals.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
 import { requirementReferences, specSection } from "./requirements.ts";
+import { gateSpec } from "./spec-gate.ts";
 import { gitHubPullRequestIdentity } from "./subject.ts";
 import { hasWriteAccess, WRITE_ACCESS_TOKEN_PERMISSIONS } from "./write-access.ts";
 
@@ -63,6 +64,7 @@ export interface AdmissionContext {
 }
 
 const RETRY = "retry the delivery";
+const AUTOMATIC_KINDS_WITHOUT_SPEC: readonly TaskKind[] = ["explain"];
 
 export class DeadlineExceeded extends Error {}
 
@@ -142,11 +144,12 @@ type KindAdmission = { kind: TaskKind; key: string } & (
 
 async function admitKinds(
   request: TaskRequestDraft,
+  kinds: readonly TaskKind[],
   board: AdmissionBoard,
   deadline: AbortSignal,
 ): Promise<KindAdmission[]> {
   return Promise.all(
-    TASK_KINDS.map(async (kind): Promise<KindAdmission> => {
+    kinds.map(async (kind): Promise<KindAdmission> => {
       const key = taskKey(request, kind, 0);
       try {
         return { kind, key, admitted: await withinDeadline(board.admit(kind, request), deadline) };
@@ -226,7 +229,8 @@ export async function admitPullRequest(
     trigger: { kind: "automatic" },
     subject,
   };
-  const admissions = pr.draft ? null : await admitKinds(request, board, deadline);
+  const kinds = subject.spec === undefined ? AUTOMATIC_KINDS_WITHOUT_SPEC : TASK_KINDS;
+  const admissions = pr.draft ? null : await admitKinds(request, kinds, board, deadline);
   const ids = idsOf(admissions);
   if (deadline.aborted && admissions?.some((entry) => "failure" in entry)) {
     return answer(admissions, [], null);
@@ -246,7 +250,9 @@ export async function admitPullRequest(
   if (admissions === null) {
     return result(200, "ignored", { reason: "draft deferred until ready", superseded });
   }
-  return answer(admissions, superseded, head);
+  const answered = answer(admissions, superseded, head);
+  if (subject.spec !== undefined || answered.outcome === "failed") return answered;
+  return { ...answered, details: { ...answered.details, ...(await gateSpec(github, intake)) } };
 }
 
 async function supersedeEarlierHeads(

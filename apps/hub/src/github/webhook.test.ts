@@ -865,10 +865,8 @@ describe("requirement references", () => {
     github.addPullRequest({ ...OPENED, body });
     const response = await deliver(t, pullRequestEvent(OPENED));
     expect(response.status).toBe(202);
-    const [review] = await tasksOf("review");
     const [explain] = await tasksOf("explain");
-    expect(explain?.request.subject.requirements).toEqual(review?.request.subject.requirements);
-    return review?.request.subject.requirements;
+    return explain?.request.subject.requirements;
   }
 
   it("keeps issues the PR closes and links it labels as specifications", async () => {
