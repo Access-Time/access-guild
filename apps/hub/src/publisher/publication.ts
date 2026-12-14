@@ -19,6 +19,7 @@ import {
 } from "../github/github-app.ts";
 import { type GitHubConfig, HubConfigError } from "../github/github-config.ts";
 import { isRepositoryEnabled } from "../github/repository-policy.ts";
+import { followUpsOf, type PreviousReviewLookup } from "./follow-ups.ts";
 import {
   type Delivered,
   failed,
@@ -47,13 +48,18 @@ export type PublisherDependencies = {
   config: () => GitHubConfig;
   github: (config: GitHubConfig) => GitHubApp;
   log: PublicationLog;
+  previousReview: PreviousReviewLookup;
 };
 
 type KindSpec<Report extends { binding: ReportBinding }> = {
   name: string;
   schema: z.ZodType<Report>;
   marker: (task: PublicationTask) => string;
-  publish: (report: Report, target: PublicationTarget) => Promise<Delivered>;
+  publish: (
+    report: Report,
+    target: PublicationTarget,
+    dependencies: PublisherDependencies,
+  ) => Promise<Delivered>;
   publishes: string;
   covers: string;
   targetRepository: string;
@@ -63,7 +69,8 @@ const REVIEW: KindSpec<StoredReviewReport> = {
   name: "review report",
   schema: storedReviewReport,
   marker: ({ taskId, result }) => publicationMarker(taskId, result.attempt, result.sha256),
-  publish: publishReview,
+  publish: async (report, target, { previousReview }) =>
+    publishReview(report, target, await followUpsOf(report, previousReview)),
   publishes: "reviews",
   covers: "the review",
   targetRepository: "the reviewed repository",
@@ -160,7 +167,7 @@ async function publishKind<Report extends { binding: ReportBinding }>(
     },
   };
   try {
-    return await kind.publish(report, target);
+    return await kind.publish(report, target, dependencies);
   } catch (error) {
     if (error instanceof GitHubAccessDenied) {
       throw failed(

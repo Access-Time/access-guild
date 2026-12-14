@@ -1,6 +1,7 @@
 import type { ReviewFinding, StoredReviewReport } from "@access-guild/contracts/review-report";
 import type { WalkthroughReport } from "@access-guild/contracts/walkthrough-report";
 import type { PullRequestFile, ReviewComment } from "../github/github-app.ts";
+import type { ClosedFollowUp, FollowUps } from "./follow-ups.ts";
 
 const MAX_BODY = 60_000;
 const MAX_COMMENT = 16_000;
@@ -89,7 +90,7 @@ function grounds(finding: ReviewFinding): string[] {
   return lines.map(safeInline);
 }
 
-function where(finding: ReviewFinding): string {
+function where(finding: Pick<ReviewFinding, "location">): string {
   const location = finding.location;
   if (!location) return "";
   if (location.line === undefined) return ` (${code(location.path)})`;
@@ -249,38 +250,84 @@ interface Placed {
   why?: string;
 }
 
+type ListName = "resolved" | "withdrawn" | "stillOpen" | "issues" | "notes";
+
+interface Entry {
+  list: ListName;
+  lines: string[];
+}
+
 interface Kept {
-  findings: number;
+  entries: number;
   details: boolean;
 }
 
-function findingSection(
-  heading: string,
-  placed: readonly Placed[],
-  shown: number,
-  blocking: boolean,
-): string[] {
-  const own = placed.filter(({ finding }) => (finding.severity === "blocking") === blocking);
-  if (own.length === 0) return [];
-  const listed = placed
-    .slice(0, shown)
-    .filter(({ finding }) => (finding.severity === "blocking") === blocking);
-  const lines = [`### ${heading}`, ""];
-  for (const { finding, inline, why } of listed) {
-    const placement = inline ? " (inline comment)" : why ? ` (kept here: ${why})` : "";
-    lines.push(`- ${label(finding)}${where(finding)}${placement}`);
-    if (!inline) {
-      lines.push(`  ${safe(clip(finding.detail, 4000)).replaceAll("\n", "\n  ")}`);
-      for (const ground of grounds(finding)) lines.push(`  ${ground}`);
-    }
+function findingEntry(list: ListName, { finding, inline, why }: Placed): Entry {
+  const placement = inline ? " (inline comment)" : why ? ` (kept here: ${why})` : "";
+  const lines = [`- ${label(finding)}${where(finding)}${placement}`];
+  if (!inline || list === "stillOpen") {
+    lines.push(`  ${safe(clip(finding.detail, 4000)).replaceAll("\n", "\n  ")}`);
   }
+  if (!inline) for (const ground of grounds(finding)) lines.push(`  ${ground}`);
+  return { list, lines };
+}
+
+function closedEntry(list: ListName, { earlier, reason }: ClosedFollowUp): Entry {
+  return {
+    list,
+    lines: [`- ${safeInline(earlier.title)}${where(earlier)}: ${safeInline(reason)}`],
+  };
+}
+
+function entriesOf(placed: readonly Placed[], followUps: FollowUps | undefined): Entry[] {
+  const carried = placed.filter(({ finding }) => finding.earlier !== undefined);
+  const fresh = placed.filter(({ finding }) => finding.earlier === undefined);
+  return [
+    ...(followUps?.resolved ?? []).map((entry) => closedEntry("resolved", entry)),
+    ...(followUps?.withdrawn ?? []).map((entry) => closedEntry("withdrawn", entry)),
+    ...carried.map((entry) => findingEntry("stillOpen", entry)),
+    ...fresh.map((entry) =>
+      findingEntry(entry.finding.severity === "blocking" ? "issues" : "notes", entry),
+    ),
+  ];
+}
+
+function listSection(
+  heading: string,
+  list: ListName,
+  noun: string,
+  entries: readonly Entry[],
+  shown: number,
+): string[] {
+  const own = entries.filter((entry) => entry.list === list);
+  if (own.length === 0) return [];
+  const listed = entries.slice(0, shown).filter((entry) => entry.list === list);
+  const lines = [heading, "", ...listed.flatMap((entry) => entry.lines)];
   const hidden = own.length - listed.length;
   if (hidden > 0) {
     lines.push(
-      `- ${hidden} more ${hidden === 1 ? "finding is" : "findings are"} only in the full report on Board (cut to GitHub's size limit).`,
+      `- ${hidden} more ${noun}${hidden === 1 ? " is" : "s are"} only in the full report on Board (cut to GitHub's size limit).`,
     );
   }
   return [...lines, ""];
+}
+
+function followUpSection(
+  followUps: FollowUps | undefined,
+  entries: readonly Entry[],
+  shown: number,
+): string[] {
+  if (followUps === undefined) return [];
+  const { url, headSha } = followUps.previous;
+  return [
+    "### Since the previous review",
+    "",
+    `Follow-ups on the [previous review](${url}) of ${code(headSha.slice(0, 7))}.`,
+    "",
+    ...listSection("**Resolved**", "resolved", "follow-up", entries, shown),
+    ...listSection("**Withdrawn**", "withdrawn", "follow-up", entries, shown),
+    ...listSection("**Still open**", "stillOpen", "follow-up", entries, shown),
+  ];
 }
 
 function specLine(report: StoredReviewReport): string {
@@ -346,6 +393,7 @@ export function renderReview(
     files: readonly PullRequestFile[];
     filesTruncated?: boolean;
     inline: boolean;
+    followUps?: FollowUps;
   },
 ): RenderedReview {
   const files = new Map(context.files.map((file) => [file.filename, file]));
@@ -367,9 +415,10 @@ export function renderReview(
       body: commentBody(finding),
     });
   }
-  const full: Kept = { findings: placed.length, details: true };
+  const entries = entriesOf(placed, context.followUps);
+  const full: Kept = { entries: entries.length, details: true };
   const compose = (kept: Kept) => {
-    const cut = kept.findings < full.findings || !kept.details;
+    const cut = kept.entries < full.entries || !kept.details;
     return [
       `<!-- ${context.marker} -->`,
       headline(report),
@@ -382,8 +431,9 @@ export function renderReview(
             "",
           ]
         : []),
-      ...findingSection("Issues", placed, kept.findings, true),
-      ...findingSection("Notes", placed, kept.findings, false),
+      ...followUpSection(context.followUps, entries, kept.entries),
+      ...listSection("### Issues", "issues", "finding", entries, kept.entries),
+      ...listSection("### Notes", "notes", "finding", entries, kept.entries),
       specLine(report),
       "",
       ...evidenceSection(report, kept.details),
@@ -398,14 +448,14 @@ export function renderReview(
 
 function shortest(full: Kept, fits: (kept: Kept) => boolean): Kept {
   if (fits(full)) return full;
-  if (!fits({ ...full, findings: 0 })) return { findings: 0, details: false };
-  let [low, top] = [0, full.findings];
+  if (!fits({ ...full, entries: 0 })) return { entries: 0, details: false };
+  let [low, top] = [0, full.entries];
   while (low < top) {
     const mid = Math.ceil((low + top) / 2);
-    if (fits({ ...full, findings: mid })) low = mid;
+    if (fits({ ...full, entries: mid })) low = mid;
     else top = mid - 1;
   }
-  return { ...full, findings: low };
+  return { ...full, entries: low };
 }
 
 export function walkthroughMarker(repository: string, pullRequest: number): string {

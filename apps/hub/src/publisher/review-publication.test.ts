@@ -1,4 +1,4 @@
-import type { ReviewReport } from "@access-guild/contracts/review-report";
+import type { ReviewFinding, ReviewReport } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { storedTask, taskEvents } from "../../testing/board.ts";
 import { type GitHubDouble, gitHubDouble } from "../../testing/github-double.ts";
@@ -162,6 +162,36 @@ describe("publishing a completed review task", () => {
     }
     const visible = JSON.stringify([task, logs]);
     for (const token of github.mintedTokens) expect(visible).not.toContain(token);
+  });
+
+  it("publishes a review with follow-ups as one review with its marker, never replying in or resolving a review thread", async () => {
+    await published();
+    github.updatePullRequest(REPOSITORY, PR, { headSha: NEW_HEAD });
+    const before = github.calls.length;
+
+    const { marker, task } = await published({
+      head: NEW_HEAD,
+      report: (bound) => ({
+        ...failingReviewReport(bound),
+        findings: [{ ...(failingReviewReport(bound).findings[0] as ReviewFinding), earlier: "E1" }],
+        resolved: [{ earlier: "E2", reason: "The shared validator is called again." }],
+        withdrawn: [{ earlier: "E3", reason: "The logged value is the refund id." }],
+      }),
+    });
+
+    const writes = github.calls
+      .slice(before)
+      .filter((call) => call.method !== "GET" && !call.path.endsWith("/access_tokens"));
+    expect(writes.filter((call) => call.path.endsWith("/reviews"))).toHaveLength(1);
+    for (const call of writes) {
+      expect(call.path).toMatch(
+        /^\/repos\/acme\/web\/(pulls\/12\/reviews|issues\/12\/reactions(\/\d+)?)$/,
+      );
+    }
+    const review = reviewsOnPr().at(-1);
+    expect(review?.body).toContain(`<!-- ${marker} -->`);
+    expect(review?.body).toContain("### Since the previous review");
+    expect(task.publication).toMatchObject({ status: "published", deliveryAttempts: 1 });
   });
 });
 
