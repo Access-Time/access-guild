@@ -140,6 +140,8 @@ Some changes also need an acceptance run. Unit tests and container health alone 
 
 `pnpm local-acceptance` needs Docker, but no Convex account, no hosted deployment and no model API cost. It starts a local Convex backend from the pinned `convex` package and pushes the hub's functions to it. It points the hub at local doubles: a GitHub double, a git server over HTTPS with a throwaway CA, and a model API double with fixed answers. It runs the real reviewer and explainer containers in their own Compose project, each with a machine key made by the hub's internal function. It sends a signed webhook, then checks that both tasks are claimed, completed and published (one review with its publication marker and one walkthrough comment), and that the task events show each path. Then it revokes the reviewer's machine key and checks that the reviewer halts as `blocked` with the reason, while the explainer keeps working.
 
+For a change to the previous review or its follow-ups, the hosted run is one real PR with two heads. Push a second head after the first review is published, and check that the second review has the section "Since the previous review" with a link to the first review.
+
 Say in the pull request which acceptance runs you did and which you could not do. A hosted run needs your own Convex dev deployment and test GitHub App. Documentation-only changes need a check of links, commands and accuracy. They do not need the test suites.
 
 ## Submit a pull request
