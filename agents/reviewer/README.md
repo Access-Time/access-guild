@@ -75,6 +75,18 @@ The agent decides how to review:
 
 The agent reads the subagents' answers critically, merges findings that are the same problem and writes the whole report, verdict included.
 
+### Follow-ups on the previous review
+
+In each attempt, the code asks the hub for the task's previous review (`previousReview`). The hub fixes it at the task's first claim, so every attempt of one task gets the same previous review. When there is one, the brief lists its earlier findings as `E1` to `En`, in their order in the previous report, with severity, axis, title, detail and location. The brief also names the previous head SHA, as information only. The agent judges each earlier finding against the current snapshot, so the follow-ups stay correct after a force push. Without a previous review, the brief is the same as for a first review.
+
+The agent decides each follow-up:
+
+- `open`: the finding is still there, fully or partly. The agent carries it as a finding with `earlier: "En"`. Its title, detail, severity and location can change, for example when a partial fix lowers the severity or the lines move.
+- `resolved`: the change fixed it. The agent gives a one-line reason.
+- `withdrawn`: the agent now finds it wrong or no longer relevant. The agent gives a one-line reason.
+
+In a full review, the agent gives the earlier findings to `standards` and `spec`, so that they do not report them again as new findings. They tell the agent what they found for each earlier finding on their axis. In a trivial review, the agent decides alone. The earlier findings do not change which depth is allowed.
+
 The code then checks the report. It never rewrites it. When the code finds an issue, it sends the issue back to the same session, and the agent fixes its own report. After two corrections that fail, the attempt fails and a fresh attempt follows. The code checks that:
 
 - The report matches the schema, and the verdict agrees with the findings: FAIL needs a blocking finding, and PASS cannot keep one.

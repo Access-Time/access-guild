@@ -1,4 +1,5 @@
 import { type ReadEntry, readCoverage } from "@access-guild/agent-runtime/read-log";
+import type { PreviousReview } from "@access-guild/agent-worker/board-client";
 import {
   closedFollowUp,
   earlierFindingId,
@@ -115,6 +116,7 @@ export type ReviewReportFields = Omit<ReviewReport, "schema" | "binding">;
 
 export interface ReviewFacts extends PullRequestFacts {
   rules: ProjectRule[];
+  previous?: PreviousReview;
   earlierIds?: string[];
 }
 

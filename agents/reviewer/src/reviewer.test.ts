@@ -10,7 +10,9 @@ import {
 } from "@access-guild/agent-runtime/testing/scripted-eve";
 import { agentAttempt, agentTaskType } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
+import type { BoardClient, PreviousReview } from "@access-guild/agent-worker/board-client";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
+import { type BoardFake, startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
 import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
 import type { RequirementReference } from "@access-guild/contracts/subjects/github-pull-request";
@@ -35,6 +37,7 @@ const CLEAN_HEAD = {
 let repo: FixtureRepository;
 let root: string;
 let eve: ScriptedEve | undefined;
+let fake: BoardFake | undefined;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "review-workspace-"));
@@ -44,6 +47,8 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   await eve?.close();
   eve = undefined;
+  fake?.close();
+  fake = undefined;
 });
 
 function requestFor(
@@ -187,6 +192,7 @@ async function analyze(
     request?: PullRequestTaskRequest;
     source?: RepositorySource;
     attemptId?: string;
+    held?: HeldReview;
   } = {},
 ): Promise<{
   result: ReviewReportFields;
@@ -199,18 +205,35 @@ async function analyze(
     workspace: reviewWorkspace.at({
       root,
       sourceFor: () => options.source ?? localSource(fixture),
+      ...(options.held ? { board: options.held.board } : {}),
     }),
   });
   const recorded: string[] = [];
   const input: AttemptInput<PullRequestTaskRequest> = {
     request: options.request ?? requestFor(fixture),
-    taskId: "812",
-    epoch: 1,
+    taskId: options.held?.taskId ?? "812",
+    epoch: options.held?.epoch ?? 1,
     attemptId: options.attemptId ?? "review-812-e1-a1",
     signal: AbortSignal.timeout(30_000),
     recordSession: (sessionId) => recorded.push(sessionId),
   };
   return { result: await analysis(input), recorded, input };
+}
+
+interface HeldReview {
+  board: BoardClient;
+  taskId: string;
+  epoch: number;
+}
+
+async function heldReview(previous?: PreviousReview): Promise<HeldReview> {
+  fake = startBoardFake();
+  const board = fake.client(fake.machineKey("reviewer-machine", "reviewer"));
+  const taskId = fake.admit("review");
+  if (previous) fake.setPreviousReview(taskId, previous);
+  const claim = await board.claim({ taskId, leaseMs: 300_000, deadlineMs: 20 * 60_000 });
+  if (claim.status !== "claimed") throw new Error(`the fake answered ${claim.status}`);
+  return { board, taskId, epoch: claim.epoch };
 }
 
 function accepted(result: ReviewReportFields, input: AttemptInput<PullRequestTaskRequest>) {
@@ -688,6 +711,99 @@ describe("general review of a pinned PR snapshot", () => {
       "PASS needs every required file read in full by standards; not read: secret-link, src/payments.ts, AGENTS.md, CODING_STANDARDS.md, GLOSSARY.md.",
     );
     expect(result.verdict).toBe("INCOMPLETE");
+  });
+});
+
+const PREVIOUS_HEAD = "c".repeat(40);
+
+const previousReview: PreviousReview = {
+  headSha: PREVIOUS_HEAD,
+  url: "https://github.com/acme/web/pull/12#pullrequestreview-7",
+  findings: [
+    {
+      id: "E1",
+      axis: "standards",
+      severity: "blocking",
+      title: "Refund amounts become floating-point dollars",
+      detail: "refund() multiplies a dollar float by 100.",
+      location: { path: "src/payments.ts", line: 4, endLine: 5 },
+    },
+    {
+      id: "E2",
+      axis: "spec",
+      severity: "note",
+      title: "Refund reason is not recorded",
+      detail: "The spec asks for a reason on every refund.",
+    },
+  ],
+};
+
+const followingUp = {
+  ...failingResult,
+  findings: [{ ...floatRefund, earlier: "E1" }],
+  resolved: [{ earlier: "E2", reason: "The refund now records its reason." }],
+};
+
+describe("follow-ups on the previous review", () => {
+  it("lists the earlier findings as E1 to En in the brief, with the previous head as information only", async () => {
+    repo = createFixtureRepository();
+    const held = await heldReview(previousReview);
+    const { result, input } = await analyze(
+      repo,
+      () => ({ calls: thoroughReading(), result: followingUp }),
+      { held },
+    );
+
+    const brief = eve?.messages[0]?.message ?? "";
+    expect(brief).toContain(`Previous review at head ${PREVIOUS_HEAD}`);
+    expect(brief).toContain(
+      '- E1 (blocking, standards) at src/payments.ts lines 4-5: "Refund amounts become floating-point dollars". "refund() multiplies a dollar float by 100."',
+    );
+    expect(brief).toContain(
+      '- E2 (note, spec) with no location: "Refund reason is not recorded". "The spec asks for a reason on every refund."',
+    );
+    expect(brief.indexOf("- E1 ")).toBeLessThan(brief.indexOf("- E2 "));
+    expect(eve?.messages).toHaveLength(1);
+    const report = accepted(result, input);
+    expect(report.findings).toEqual([{ ...floatRefund, earlier: "E1" }]);
+    expect(report.resolved).toEqual(followingUp.resolved);
+  });
+
+  it("gives a review without a previous review the same brief as before, and corrects follow-ups it names", async () => {
+    repo = createFixtureRepository();
+    const held = await heldReview();
+    const { result } = await analyze(
+      repo,
+      (message) =>
+        message.turn === 0
+          ? { calls: thoroughReading(), result: followingUp }
+          : { result: failingResult },
+      { held },
+    );
+
+    expect(eve?.messages[0]?.message).not.toMatch(/previous review|earlier finding/i);
+    expect(eve?.messages[0]?.message).not.toMatch(/\bE1\b/);
+    expect(eve?.messages[1]?.message).toContain(
+      "there is no previous review: remove earlier from the findings and remove resolved and withdrawn",
+    );
+    expect(result.resolved).toBeUndefined();
+  });
+
+  it("asks the Board for the previous review in every attempt of one task and briefs each attempt alike", async () => {
+    repo = createFixtureRepository();
+    const held = await heldReview(previousReview);
+    const script = () => ({ calls: thoroughReading(), result: followingUp });
+    await analyze(repo, script, { held, attemptId: "review-1-e1-a1" });
+    await analyze(repo, script, { held, attemptId: "review-1-e1-a2" });
+
+    expect(fake?.calls("previousReview").map((call) => call.input)).toEqual([
+      { taskId: held.taskId, epoch: held.epoch },
+      { taskId: held.taskId, epoch: held.epoch },
+    ]);
+    const [first, second] = eve?.messages ?? [];
+    expect(second?.message.replaceAll("review-1-e1-a2", "")).toBe(
+      first?.message.replaceAll("review-1-e1-a1", ""),
+    );
   });
 });
 
