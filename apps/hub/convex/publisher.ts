@@ -1,6 +1,7 @@
 "use node";
 
 import { v } from "convex/values";
+import { loadPreviousReview } from "../src/board/previous-review.ts";
 import { gitHubApp } from "../src/github/github-client.ts";
 import { gitHubConfig } from "../src/github/github-config.ts";
 import {
@@ -42,6 +43,11 @@ export const deliver = internalAction({
       config: () => gitHubConfig(process.env),
       github: (config) => gitHubApp(config, AbortSignal.timeout(PUBLICATION_DEADLINE_MS)),
       log,
+      previousReview: async () =>
+        loadPreviousReview(
+          await ctx.runQuery(internal.board.previousReviewSource, { taskId }),
+          (id) => ctx.storage.get(id),
+        ),
     });
     log({ event: "delivery", kind: task.kind, taskId, deliveryAttempt, ...outcomeLog(outcome) });
     await ctx.runMutation(internal.publications.endDelivery, { taskId, deliveryAttempt, outcome });
