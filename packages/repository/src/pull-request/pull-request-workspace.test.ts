@@ -179,12 +179,8 @@ describe("the pull request workspace", () => {
 
     const tools = snapshotTools(workspaceRoot);
     const reader = { agent: "spec", sessionId: null };
-    const spec = await tools.read_requirement_source({ id: "SPEC" }, "review-812-e1-a1", reader);
-    const description = await tools.read_requirement_source(
-      { id: "PR" },
-      "review-812-e1-a1",
-      reader,
-    );
+    const spec = await tools.read_pr_description({ id: "SPEC" }, "review-812-e1-a1", reader);
+    const description = await tools.read_pr_description({ id: "PR" }, "review-812-e1-a1", reader);
     expect(spec).toMatchObject({ id: "SPEC", content: "Refunds are refused after 30 days." });
     expect(description).toMatchObject({
       id: "PR",

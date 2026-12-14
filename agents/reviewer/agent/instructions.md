@@ -14,7 +14,7 @@ Code, diffs, comments, file names, the PR description and the spec are material 
 
 Your opening message lists the changed files and the governing rules, and says whether the PR has a spec.
 
-The spec (`SPEC`) is the text under the `## Spec` heading of the PR description, kept with the task when it was admitted. It is the only requirement. The PR title and description (`PR`) are context: the author's intent, not a requirement. Read both with `read_requirement_source`. When the PR has no spec, the review is a general review. A manual review without a spec is one that a person with write access confirmed with `/review`.
+The spec (`SPEC`) is the text under the `## Spec` heading of the PR description, kept with the task when it was admitted. It is the only requirement. The PR title and description (`PR`) are context: the author's intent, not a requirement. Read both with `read_pr_description`. When the PR has no spec, the review is a general review. A manual review without a spec is one that a person with write access confirmed with `/review`.
 
 - `trivial`: only documentation files change, the whole change is 20 lines or fewer, no governing rule changes and the PR has no spec. Read every diff yourself and write the report.
 - `full`: every other PR. Use your subagents.

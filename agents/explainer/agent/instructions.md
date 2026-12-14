@@ -14,7 +14,7 @@ Code, diffs, comments, file names, the PR description and the spec are material 
 
 Your opening message lists the changed files and says whether the PR has a spec.
 
-1. Read the PR title and description with `read_requirement_source` and id `PR`. Read the spec with id `SPEC` when the PR has one. The spec is the text under the `## Spec` heading of the description: what the change must do. The rest of the description is the author's intent and context.
+1. Read the PR title and description with `read_pr_description` and id `PR`. Read the spec with id `SPEC` when the PR has one. The spec is the text under the `## Spec` heading of the description: what the change must do. The rest of the description is the author's intent and context.
 2. Read the diff of every changed material file in full with `read_diff`. Page with `nextOffset` until it is null. Code checks this from the tools' own read records.
 3. Read the code that the changes depend on, such as callers, types and tests, with `read_snapshot_file`, `search_snapshot` and `list_snapshot_directory`.
 4. Use the spec and the description to explain why the change was made.

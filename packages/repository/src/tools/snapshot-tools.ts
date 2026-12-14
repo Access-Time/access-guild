@@ -42,7 +42,7 @@ const toolInputs = {
   }),
   list_project_rules: z.object({}),
   read_ci_evidence: z.object({}),
-  read_requirement_source: z.object({
+  read_pr_description: z.object({
     id: z
       .enum(["SPEC", "PR"])
       .describe('"SPEC" for the spec, "PR" for the PR title and description.'),
@@ -66,7 +66,7 @@ export const SNAPSHOT_TOOL_NAMES = [
   "search_snapshot",
   "list_project_rules",
   "read_ci_evidence",
-  "read_requirement_source",
+  "read_pr_description",
 ] as const satisfies readonly SnapshotToolName[];
 
 export type SnapshotToolHandler = (
@@ -113,8 +113,8 @@ export function snapshotTools(root: string): Record<SnapshotToolName, SnapshotTo
       handle("list_project_rules", input, attemptId, reader),
     read_ci_evidence: (input, attemptId, reader) =>
       handle("read_ci_evidence", input, attemptId, reader),
-    read_requirement_source: (input, attemptId, reader) =>
-      handle("read_requirement_source", input, attemptId, reader),
+    read_pr_description: (input, attemptId, reader) =>
+      handle("read_pr_description", input, attemptId, reader),
   };
 }
 
@@ -184,7 +184,7 @@ function toolHandlers(root: string): Handlers {
         ? { attribution, ...snapshot.ci }
         : { attribution, unavailable: snapshot.ciUnavailable ?? "No CI results could be read." };
     },
-    async read_requirement_source(input, attemptId) {
+    async read_pr_description(input, attemptId) {
       await bound(attemptId);
       const kept = await requirements.load(attemptId);
       const id = input.id;

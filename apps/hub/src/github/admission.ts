@@ -24,8 +24,8 @@ import {
 import type { GitHubConfig } from "./github-config.ts";
 import type { ApprovalScope } from "./obsolete-approvals.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
-import { specSection } from "./requirements.ts";
 import { gateSpec } from "./spec-gate.ts";
+import { specSection } from "./spec-section.ts";
 import { gitHubPullRequestIdentity } from "./subject.ts";
 import { hasWriteAccess, WRITE_ACCESS_TOKEN_PERMISSIONS } from "./write-access.ts";
 

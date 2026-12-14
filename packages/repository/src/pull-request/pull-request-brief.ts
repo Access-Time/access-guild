@@ -19,9 +19,9 @@ export function requirementLines({ spec, description }: AttemptRequirements): st
   return [
     spec === undefined
       ? "No spec is present: the PR description has no ## Spec section."
-      : `The spec is "SPEC" (read_requirement_source; ${spec.length} characters): the text under the ## Spec heading of the PR description.`,
+      : `The spec is "SPEC" (read_pr_description; ${spec.length} characters): the text under the ## Spec heading of the PR description.`,
     description
-      ? `The PR title and description are "PR" (read_requirement_source): the author's stated intent and context, not a requirement.`
+      ? `The PR title and description are "PR" (read_pr_description): the author's stated intent and context, not a requirement.`
       : "No PR description was kept with this task.",
   ];
 }

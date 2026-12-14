@@ -62,7 +62,7 @@ describe("snapshot tools over a pinned snapshot", () => {
       "list_snapshot_directory",
       "read_ci_evidence",
       "read_diff",
-      "read_requirement_source",
+      "read_pr_description",
       "read_snapshot_file",
       "search_snapshot",
     ]);
@@ -226,7 +226,7 @@ describe("snapshot tools over a pinned snapshot", () => {
     await expect(call("read_diff", { path: "src/payments.ts", offset: -1 })).rejects.toThrow(
       /offset/,
     );
-    await expect(call("read_requirement_source", {})).rejects.toThrow(/id/);
+    await expect(call("read_pr_description", {})).rejects.toThrow(/id/);
   });
 
   it("returns existing CI results as external evidence the agent did not produce", async () => {
@@ -247,7 +247,7 @@ describe("snapshot tools over a pinned snapshot", () => {
             ? { path: "AGENTS.md" }
             : name === "search_snapshot"
               ? { pattern: "x" }
-              : name === "read_requirement_source"
+              : name === "read_pr_description"
                 ? { id: "SPEC" }
                 : {},
       );
@@ -257,7 +257,7 @@ describe("snapshot tools over a pinned snapshot", () => {
   });
 
   it("reads the spec in pages and records what was read", async () => {
-    const first = (await call("read_requirement_source", { id: "SPEC" })) as {
+    const first = (await call("read_pr_description", { id: "SPEC" })) as {
       content: string;
       nextOffset: number | null;
       inspection: { path: string; scope: string; from: number; to: number; total: number };
@@ -270,7 +270,7 @@ describe("snapshot tools over a pinned snapshot", () => {
       to: 40_000,
       total: 70_011,
     });
-    const second = (await call("read_requirement_source", {
+    const second = (await call("read_pr_description", {
       id: "SPEC",
       offset: first.nextOffset,
     })) as { nextOffset: number | null; inspection: { to: number } };
@@ -279,7 +279,7 @@ describe("snapshot tools over a pinned snapshot", () => {
   });
 
   it("reads the PR title and description as PR", async () => {
-    const description = await call("read_requirement_source", { id: "PR" });
+    const description = await call("read_pr_description", { id: "PR" });
     expect(description).toMatchObject({
       id: "PR",
       kind: "pull-request-description",
@@ -289,16 +289,16 @@ describe("snapshot tools over a pinned snapshot", () => {
   });
 
   it("says a PR without a spec has none, and reads nothing but SPEC and PR", async () => {
-    await expect(call("read_requirement_source", { id: "SPEC" }, NO_SPEC_ATTEMPT)).rejects.toThrow(
+    await expect(call("read_pr_description", { id: "SPEC" }, NO_SPEC_ATTEMPT)).rejects.toThrow(
       /no spec.*## Spec.*Do not assume/,
     );
-    await expect(
-      call("read_requirement_source", { id: "PR" }, NO_SPEC_ATTEMPT),
-    ).resolves.toMatchObject({ content: "# Fix a typo\n\n" });
-    await expect(call("read_requirement_source", { id: "ISSUE-7" })).rejects.toThrow();
-    await expect(
-      call("read_requirement_source", { id: "SPEC" }, "review-999-e1-a1"),
-    ).rejects.toThrow(/No PR snapshot/);
+    await expect(call("read_pr_description", { id: "PR" }, NO_SPEC_ATTEMPT)).resolves.toMatchObject(
+      { content: "# Fix a typo\n\n" },
+    );
+    await expect(call("read_pr_description", { id: "ISSUE-7" })).rejects.toThrow();
+    await expect(call("read_pr_description", { id: "SPEC" }, "review-999-e1-a1")).rejects.toThrow(
+      /No PR snapshot/,
+    );
   });
 });
 

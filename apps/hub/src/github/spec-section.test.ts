@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { specSection } from "./requirements.ts";
+import { specSection } from "./spec-section.ts";
 
 const TEMPLATE = new URL("../../../../.github/pull_request_template.md", import.meta.url);
 
