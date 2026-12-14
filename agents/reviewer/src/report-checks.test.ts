@@ -13,6 +13,7 @@ import {
   quotedIn,
   type ReviewFacts,
   reportIssues,
+  reportResult,
   trivialAllowed,
 } from "./report-checks.ts";
 
@@ -349,6 +350,104 @@ describe("report checks", () => {
         facts([]),
       );
       expect(issues).toEqual(["a PASS verdict needs every axis to PASS (standards is INCOMPLETE)"]);
+    });
+  });
+
+  describe("follow-ups on a previous review", () => {
+    const withPrevious = facts([], { earlierIds: ["E1", "E2", "E3"] });
+    const carried = finding({ earlier: "E1" });
+    const resolved = [{ earlier: "E2", reason: "Zero amounts are now rejected." }];
+    const withdrawn = [{ earlier: "E3", reason: "The helper is used only in tests." }];
+
+    it("accepts exactly one follow-up for each earlier finding", async () => {
+      const issues = await reportIssues(
+        report({ findings: [carried, finding({ title: "New note" })], resolved, withdrawn }),
+        [],
+        withPrevious,
+      );
+      expect(issues).toEqual([]);
+    });
+
+    it("asks for a follow-up for an earlier finding it left out", async () => {
+      const issues = await reportIssues(
+        report({ findings: [carried], resolved }),
+        [],
+        withPrevious,
+      );
+      expect(issues).toEqual([
+        "earlier finding E3 has no follow-up: carry it as a finding with earlier E3, or list it in resolved or withdrawn",
+      ]);
+    });
+
+    it("asks to keep one follow-up for an earlier finding followed up twice", async () => {
+      const issues = await reportIssues(
+        report({
+          findings: [carried],
+          resolved: [...resolved, { earlier: "E1", reason: "Fixed." }],
+          withdrawn,
+        }),
+        [],
+        withPrevious,
+      );
+      expect(issues).toEqual([
+        "earlier finding E1 has 2 follow-ups (finding, resolved): keep exactly one",
+      ]);
+    });
+
+    it("asks to drop a follow-up for an earlier finding that does not exist", async () => {
+      const issues = await reportIssues(
+        report({
+          findings: [carried, finding({ title: "New note", earlier: "E4" })],
+          resolved,
+          withdrawn,
+        }),
+        [],
+        withPrevious,
+      );
+      expect(issues).toEqual(["E4 is not an earlier finding: the previous review has E1, E2, E3"]);
+    });
+
+    it("asks to drop every follow-up when there is no previous review", async () => {
+      const issues = await reportIssues(
+        report({ findings: [carried], resolved, withdrawn }),
+        [],
+        facts([]),
+      );
+      expect(issues).toEqual([
+        "there is no previous review: remove earlier from the findings and remove resolved and withdrawn",
+      ]);
+    });
+
+    it("asks to drop an empty resolved or withdrawn list when there is no previous review", async () => {
+      const issues = await reportIssues(report({ resolved: [], withdrawn: [] }), [], facts([]));
+      expect(issues).toEqual([
+        "there is no previous review: remove earlier from the findings and remove resolved and withdrawn",
+      ]);
+    });
+
+    it("carries the follow-ups into the review report", () => {
+      const fields = reportResult(report({ findings: [carried], resolved, withdrawn }), {
+        facts: facts([], { snapshot, earlierIds: ["E1", "E2", "E3"] }),
+        reads: [],
+        sessions: ["ses_1"],
+      });
+      expect(fields.findings).toEqual([carried]);
+      expect(fields.resolved).toEqual(resolved);
+      expect(fields.withdrawn).toEqual(withdrawn);
+    });
+
+    it("refuses a PASS that keeps a carried blocking finding", async () => {
+      const issues = await reportIssues(
+        report({
+          verdict: "PASS",
+          findings: [{ ...blockingStandards, earlier: "E1" }],
+          resolved,
+          withdrawn,
+        }),
+        [],
+        withPrevious,
+      );
+      expect(issues).toContain("a PASS verdict cannot keep blocking findings");
     });
   });
 

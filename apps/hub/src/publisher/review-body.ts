@@ -1,4 +1,4 @@
-import type { ReviewFinding, ReviewReport } from "@access-guild/contracts/review-report";
+import type { ReviewFinding, StoredReviewReport } from "@access-guild/contracts/review-report";
 import type { WalkthroughReport } from "@access-guild/contracts/walkthrough-report";
 import type { PullRequestFile, ReviewComment } from "../github/github-app.ts";
 
@@ -202,7 +202,7 @@ const MERGE_ADVICE = [
   "safe to merge",
 ];
 
-function headline(report: ReviewReport): string {
+function headline(report: StoredReviewReport): string {
   const blocking = report.findings.filter((finding) => finding.severity === "blocking");
   const notes = report.findings.filter((finding) => finding.severity !== "blocking");
   if (report.verdict === "PASS") {
@@ -283,7 +283,7 @@ function findingSection(
   return [...lines, ""];
 }
 
-function specLine(report: ReviewReport): string {
+function specLine(report: StoredReviewReport): string {
   if (report.coverage.spec === "unavailable") return "_No linked spec: general review._";
   if (report.coverage.spec === "not-performed") return "_Spec review not performed._";
   const result = report.assessments?.spec;
@@ -292,7 +292,7 @@ function specLine(report: ReviewReport): string {
     : "_Spec review performed._";
 }
 
-function evidenceSection(report: ReviewReport, details: boolean): string[] {
+function evidenceSection(report: StoredReviewReport, details: boolean): string[] {
   const lines = ["<details><summary>Evidence and limitations</summary>", ""];
   if (report.inspection) {
     lines.push(`- Inspected ${report.inspection.files.length} files of the reviewed snapshot.`);
@@ -339,7 +339,7 @@ function evidenceSection(report: ReviewReport, details: boolean): string[] {
 }
 
 export function renderReview(
-  report: ReviewReport,
+  report: StoredReviewReport,
   context: {
     marker: string;
     taskId: string;

@@ -83,6 +83,7 @@ The code then checks the report. It never rewrites it. When the code finds an is
 - Each finding points at a file an agent read and a line that exists. Each spec finding quotes words that are in its source, and cites a source assessed as applied.
 - Every governing rule the PR changes and every retrieved source is assessed.
 - Each axis result agrees with the findings: a FAIL result needs a blocking finding on its axis, and PASS needs every axis to pass. A spec result needs an applied source.
+- Each earlier finding of the previous review gets exactly one follow-up. The follow-up is a carried finding (`earlier: "En"`, follow-up `open`), or an entry in `resolved` or `withdrawn` with a one-line reason. A follow-up names only an earlier finding that exists. A review without a previous review has no `earlier`, `resolved` or `withdrawn` entries. A carried finding counts for the verdict and the axis results like any other finding.
 
 The code adds what only it knows: the binding to the task and snapshot, the sessions, the files read and the gaps, the CI evidence, each source's version and read status, and the standard limits (static inspection, CI unavailable, sources that could not be read). Then it binds the report to its contract. If the contract refuses it there, the attempt fails at once and the code sends no correction. The agent cannot fix what code made.
 

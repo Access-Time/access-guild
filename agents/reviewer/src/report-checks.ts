@@ -1,8 +1,10 @@
 import { type ReadEntry, readCoverage } from "@access-guild/agent-runtime/read-log";
-import type {
-  RequirementSource,
-  ReviewInspection,
-  ReviewReport,
+import {
+  closedFollowUp,
+  earlierFindingId,
+  type RequirementSource,
+  type ReviewInspection,
+  type ReviewReport,
 } from "@access-guild/contracts/review-report";
 import { lineCount } from "@access-guild/repository";
 import type { ProjectRule } from "@access-guild/repository/project-rules";
@@ -45,10 +47,13 @@ export const agentReport = z
               .object({ source: text(10), quote: text(500) })
               .strict()
               .optional(),
+            earlier: earlierFindingId.optional(),
           })
           .strict(),
       )
       .max(100),
+    resolved: z.array(closedFollowUp).max(200).optional(),
+    withdrawn: z.array(closedFollowUp).max(200).optional(),
     ruleChanges: z
       .array(
         z
@@ -110,6 +115,7 @@ export type ReviewReportFields = Omit<ReviewReport, "schema" | "binding">;
 
 export interface ReviewFacts extends PullRequestFacts {
   rules: ProjectRule[];
+  earlierIds?: string[];
 }
 
 const TRIVIAL_MAX_LINES = 20;
@@ -241,6 +247,7 @@ export async function reportIssues(
       `merge confidence ${score} means the PR can be merged: a ${report.verdict} needs 1 or 2`,
     );
   issues.push(...assessmentIssues(report, retrieved));
+  issues.push(...followUpIssues(report, facts.earlierIds));
 
   const inspection = inspectionOf(reads, facts, report.depth);
   if (report.verdict === "PASS" && inspection.gaps.length > 0) {
@@ -342,6 +349,45 @@ function assessmentIssues(
     if (report.verdict === "PASS" && result.verdict !== "PASS") {
       issues.push(`a PASS verdict needs every axis to PASS (${axis} is ${result.verdict})`);
     }
+  }
+  return issues;
+}
+
+const NO_PREVIOUS_REVIEW =
+  "there is no previous review: remove earlier from the findings and remove resolved and withdrawn";
+
+function followUpIssues(report: AgentReport, earlierIds: string[] | undefined): string[] {
+  const followUps = [
+    ...report.findings.flatMap((finding) =>
+      finding.earlier ? [{ earlier: finding.earlier, where: "finding" }] : [],
+    ),
+    ...(report.resolved ?? []).map(({ earlier }) => ({ earlier, where: "resolved" })),
+    ...(report.withdrawn ?? []).map(({ earlier }) => ({ earlier, where: "withdrawn" })),
+  ];
+  if (earlierIds === undefined) {
+    const named = followUps.length > 0 || report.resolved || report.withdrawn;
+    return named ? [NO_PREVIOUS_REVIEW] : [];
+  }
+  const issues: string[] = [];
+  for (const id of earlierIds) {
+    const places = followUps.filter((entry) => entry.earlier === id).map((entry) => entry.where);
+    if (places.length === 0) {
+      issues.push(
+        `earlier finding ${id} has no follow-up: carry it as a finding with earlier ${id}, or list it in resolved or withdrawn`,
+      );
+    } else if (places.length > 1) {
+      issues.push(
+        `earlier finding ${id} has ${places.length} follow-ups (${places.join(", ")}): keep exactly one`,
+      );
+    }
+  }
+  const unknown = new Set(
+    followUps.map((entry) => entry.earlier).filter((id) => !earlierIds.includes(id)),
+  );
+  for (const id of unknown) {
+    issues.push(
+      `${id} is not an earlier finding: the previous review has ${earlierIds.join(", ") || "none"}`,
+    );
   }
   return issues;
 }
@@ -467,6 +513,8 @@ export function reportResult(
         }
       : {}),
     ...(report.contradictions?.length ? { contradictions: report.contradictions } : {}),
+    ...(report.resolved?.length ? { resolved: report.resolved } : {}),
+    ...(report.withdrawn?.length ? { withdrawn: report.withdrawn } : {}),
   };
 }
 

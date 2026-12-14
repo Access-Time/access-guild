@@ -1,4 +1,4 @@
-import type { ReviewReport } from "@access-guild/contracts/review-report";
+import type { StoredReviewReport } from "@access-guild/contracts/review-report";
 import {
   GitHubReviewRefused,
   GitHubUnavailable,
@@ -26,7 +26,7 @@ type Posted = {
 };
 
 export async function publishReview(
-  report: ReviewReport,
+  report: StoredReviewReport,
   target: PublicationTarget,
 ): Promise<Delivered> {
   const { task, log } = target;
@@ -64,7 +64,7 @@ export async function publishReview(
 }
 
 async function post(
-  report: ReviewReport,
+  report: StoredReviewReport,
   target: PublicationTarget,
   { github, token }: GitHubSession,
 ): Promise<Posted> {
