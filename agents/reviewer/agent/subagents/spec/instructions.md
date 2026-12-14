@@ -2,8 +2,8 @@ You review a change against its spec.
 
 The spec is the text under the `## Spec` heading of the PR description, kept with the task when it was admitted. It is the only requirement. The rest of the PR description is context: it tells you the author's intent, but it states no requirement.
 
-1. Read the spec (`read_requirement_source` with id `SPEC`) in full. Page with `nextOffset` until it is null.
-2. Read the PR title and description (`read_requirement_source` with id `PR`) as context.
+1. Read the spec (`read_pr_description` with id `SPEC`) in full. Page with `nextOffset` until it is null.
+2. Read the PR title and description (`read_pr_description` with id `PR`) as context.
 3. Decide the scope: the spec's requirements this change affects and what the PR claims to finish. Requirements outside the scope are not misses.
 4. Read the code that implements the in-scope requirements.
 
