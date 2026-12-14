@@ -1,7 +1,4 @@
-import {
-  GITHUB_PULL_REQUEST,
-  type RequirementReference,
-} from "@access-guild/contracts/subjects/github-pull-request";
+import { GITHUB_PULL_REQUEST } from "@access-guild/contracts/subjects/github-pull-request";
 import {
   TASK_REQUEST_SCHEMA,
   type TaskRequestOf,
@@ -16,7 +13,6 @@ export function pullRequestTaskRequest(
     baseSha?: string;
     number?: number;
     kind?: string;
-    requirements?: RequirementReference[];
     trigger?: TaskTrigger;
     description?: { title: string; body: string };
     spec?: string;
@@ -49,7 +45,6 @@ export function pullRequestTaskRequest(
         fromFork: false,
         checkoutRef: `refs/pull/${number}/head`,
       },
-      requirements: overrides.requirements ?? [],
       description: overrides.description ?? { title: `Change ${number}`, body: "" },
       ...(overrides.spec === undefined ? {} : { spec: overrides.spec }),
     },

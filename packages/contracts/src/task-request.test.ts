@@ -20,13 +20,12 @@ const subject = {
     fromFork: true,
     checkoutRef: "refs/pull/2/head",
   },
-  requirements: [{ kind: "link", url: "https://docs.acme.dev/spec.md" }],
 } as const;
 const request: TaskRequest = {
   schema: TASK_REQUEST_SCHEMA,
   requestId: `github:1:pr:2@${HEAD}:automatic`,
   trigger: { kind: "automatic" },
-  subject: { ...subject, requirements: [...subject.requirements] },
+  subject,
 };
 
 describe("the task request a Board task carries", () => {
@@ -103,10 +102,13 @@ describe("the task request a Board task carries", () => {
       },
     ],
     [
-      "a non-HTTP requirement link",
+      "requirement references beside its description",
       {
         ...request,
-        subject: { ...subject, requirements: [{ kind: "link", url: "file:///etc/passwd" }] },
+        subject: {
+          ...subject,
+          requirements: [{ kind: "link", url: "https://docs.acme.dev/spec.md" }],
+        },
       },
     ],
     ["an unknown schema version", { ...request, schema: "access-guild.review-request/v1" }],
