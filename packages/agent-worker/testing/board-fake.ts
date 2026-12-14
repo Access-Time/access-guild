@@ -17,6 +17,7 @@ import {
   type CompletionSummary,
   type ExecutionBudget,
   type HeldTask,
+  type PreviousReview,
   type RepositoryGrant,
   type TaskKind,
   type TaskState,
@@ -91,6 +92,7 @@ export interface BoardFake {
   calls(name?: FakeCall): { name: FakeCall; input: unknown }[];
   fault(name: FakeCall, fault: Fault, times?: number): void;
   grantRepositoryAccess(answer: (task: FakeTask) => RepositoryGrant): void;
+  setPreviousReview(taskId: string, review: PreviousReview): void;
   close(): void;
 }
 
@@ -149,6 +151,7 @@ export function startBoardFake(): BoardFake {
   const faults = new Map<FakeCall, { fault: Fault; times: number }>();
   const log: { name: FakeCall; input: unknown }[] = [];
   let grant: ((task: FakeTask) => RepositoryGrant) | null = null;
+  const previousReviews = new Map<string, PreviousReview>();
   let sequence = 0;
 
   const notify = () => {
@@ -574,6 +577,15 @@ export function startBoardFake(): BoardFake {
           }
           return grant(task);
         }),
+      previousReview: (input) =>
+        guarded("previousReview", input, () => {
+          const agent = access(machineKey);
+          if (agent.role !== "reviewer") {
+            refuse("role-refused", `the ${agent.role} role gets no Previous review`);
+          }
+          const { task } = hold(agent, input, Date.now());
+          return previousReviews.get(task.id) ?? null;
+        }),
       close: async () => {},
     };
   }
@@ -631,6 +643,9 @@ export function startBoardFake(): BoardFake {
     },
     grantRepositoryAccess(answer) {
       grant = answer;
+    },
+    setPreviousReview(taskId, review) {
+      previousReviews.set(taskId, review);
     },
     close() {
       for (const timer of expiries) clearTimeout(timer);

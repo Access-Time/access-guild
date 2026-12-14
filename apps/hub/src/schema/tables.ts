@@ -46,6 +46,7 @@ export default defineSchema({
     attempts: v.number(),
     budget,
     supersededBy: v.optional(supersededBy),
+    previousReview: v.optional(v.object({ task: v.id("tasks"), sha256: v.string() })),
     failure: v.optional(
       v.object({ reason: v.string(), marker: v.optional(v.literal("review-incomplete")) }),
     ),

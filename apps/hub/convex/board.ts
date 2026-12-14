@@ -11,6 +11,12 @@ import {
 } from "../src/board/completion.ts";
 import { holdTask } from "../src/board/held-task.ts";
 import { expireLease as expire } from "../src/board/lease-expiry.ts";
+import {
+  heldPreviousReviewSource,
+  loadPreviousReview,
+  type PreviousReview,
+  previousReviewSource as sourceOf,
+} from "../src/board/previous-review.ts";
 import { releaseTask } from "../src/board/release.ts";
 import { checkReport } from "../src/board/report-check.ts";
 import { deleteUnusedReports as deleteUnused } from "../src/board/report-cleanup.ts";
@@ -19,6 +25,8 @@ import {
   agentRole,
   budget,
   completionSummary,
+  previousReview as previousReviewAnswer,
+  previousReviewSource as reportSource,
   reviewSummary,
   taskKind,
   taskRequest,
@@ -223,6 +231,30 @@ export const heldSubject = internalQuery({
     const task = await holdTask({ db: ctx.db, now: Date.now() }, agent, input);
     return { machine: agent.machine, role: agent.role, subject: task.request.subject };
   },
+});
+
+export const previousReview = action({
+  args: heldTask,
+  returns: v.union(previousReviewAnswer, v.null()),
+  handler: async (ctx, args): Promise<PreviousReview | null> => {
+    const source = await ctx.runQuery(internal.board.heldPreviousReview, args);
+    return loadPreviousReview(source, (report) => ctx.storage.get(report));
+  },
+});
+
+export const heldPreviousReview = internalQuery({
+  args: heldTask,
+  returns: v.union(reportSource, v.null()),
+  handler: async (ctx, { machineKey, ...input }) => {
+    const agent = await checkAgentAccess(ctx.db, machineKey);
+    return heldPreviousReviewSource({ db: ctx.db, now: Date.now() }, agent, input);
+  },
+});
+
+export const previousReviewSource = internalQuery({
+  args: { taskId: v.id("tasks") },
+  returns: v.union(reportSource, v.null()),
+  handler: (ctx, { taskId }) => sourceOf(ctx.db, taskId),
 });
 
 export const expireLease = internalMutation({

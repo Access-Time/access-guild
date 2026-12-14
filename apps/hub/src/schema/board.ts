@@ -64,3 +64,30 @@ export const publicationCause = v.union(
   v.literal("refused"),
   v.literal("unavailable"),
 );
+
+const findingLocation = v.object({
+  path: v.string(),
+  line: v.optional(v.number()),
+  endLine: v.optional(v.number()),
+});
+
+export const previousReview = v.object({
+  headSha: v.string(),
+  url: v.string(),
+  findings: v.array(
+    v.object({
+      id: v.string(),
+      axis: v.union(v.literal("standards"), v.literal("spec")),
+      severity: v.union(v.literal("blocking"), v.literal("note")),
+      title: v.string(),
+      detail: v.string(),
+      location: v.optional(findingLocation),
+    }),
+  ),
+});
+
+export const previousReviewSource = v.object({
+  report: v.id("_storage"),
+  sha256: v.string(),
+  url: v.string(),
+});
