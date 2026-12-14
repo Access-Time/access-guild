@@ -76,11 +76,11 @@ function grounds(finding: ReviewFinding): string[] {
   const lines: string[] = [];
   if (finding.source) lines.push(`Rule: ${finding.source}`);
   if (finding.requirement) {
-    lines.push(`Requirement ${finding.requirement.source}: "${finding.requirement.quote}"`);
+    lines.push(`${finding.requirement.source}: "${finding.requirement.quote}"`);
   }
   for (const merged of finding.merged ?? []) {
     const cite = merged.requirement
-      ? ` (requirement ${merged.requirement.source}: "${merged.requirement.quote}")`
+      ? ` (${merged.requirement.source}: "${merged.requirement.quote}")`
       : merged.source
         ? ` (rule: ${merged.source})`
         : "";
@@ -284,7 +284,11 @@ function findingSection(
 }
 
 function specLine(report: ReviewReport): string {
-  if (report.coverage.spec === "unavailable") return "_No linked spec: general review._";
+  const spec = report.specification?.spec;
+  if (spec?.status === "absent") {
+    return `_No spec: ${safeInline(spec.confirmedBy)}, a person with write access, confirmed a review without a spec._`;
+  }
+  if (report.coverage.spec === "unavailable") return "_No spec: general review._";
   if (report.coverage.spec === "not-performed") return "_Spec review not performed._";
   const result = report.assessments?.spec;
   return result
@@ -300,7 +304,7 @@ function evidenceSection(report: ReviewReport, details: boolean): string[] {
   for (const limitation of report.limitations) lines.push(`- ${safeInline(limitation)}`);
   if (!details) {
     lines.push(
-      "- Further evidence (inspection gaps, rule changes, CI evidence, requirement sources, contradictions) is only in the full report on Board (cut to GitHub's size limit).",
+      "- Further evidence (inspection gaps, rule changes, CI evidence, the spec entry, contradictions) is only in the full report on Board (cut to GitHub's size limit).",
     );
     return [...lines, "", "</details>"];
   }
@@ -321,14 +325,9 @@ function evidenceSection(report: ReviewReport, details: boolean): string[] {
       `- CI evidence (not run by the reviewer), ${safeInline(evidence.source)}: ${safeInline(evidence.summary)}`,
     );
   }
-  for (const source of report.specification?.sources ?? []) {
-    const status =
-      source.status === "inaccessible"
-        ? `not readable: ${source.detail ?? "no reason recorded"}`
-        : `read ${source.read ?? "unknown"}${source.assessment ? `, ${source.assessment.use}: ${source.assessment.detail}` : ""}`;
-    lines.push(
-      `- Requirement source ${source.id} (${safeInline(source.url)}): ${safeInline(status)}`,
-    );
+  const spec = report.specification?.spec;
+  if (spec?.status === "present") {
+    lines.push(`- Spec: present in the PR description, ${spec.bytes} bytes, read ${spec.read}.`);
   }
   for (const contradiction of report.contradictions ?? []) {
     lines.push(

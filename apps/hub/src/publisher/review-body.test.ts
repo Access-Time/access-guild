@@ -134,7 +134,7 @@ describe("the review body", () => {
     expect(body).toContain(`<!-- ${marker} -->`);
     expect(body).toContain("## ❌ Failed: Long finding 0");
     expect(body).toContain("### Merge confidence 2/5: do not merge yet");
-    expect(body).toContain("_No linked spec: general review._");
+    expect(body).toContain("_No spec: general review._");
     expect(body).toContain("- Generated files.");
     expect(body).not.toContain("Long finding 199");
     expect(body).toContain(`full report is attached to Board task ${taskId}`);
@@ -159,7 +159,7 @@ describe("the review body", () => {
     expect(body).not.toContain("Approved");
   });
 
-  it("lists Standards and Spec issues by axis, with the Spec result and each requirement citation", async () => {
+  it("lists Standards and Spec issues by axis, with the Spec result, the spec entry and each SPEC citation", async () => {
     const { body, comments } = await publishedReview((report) => ({
       ...report,
       coverage: { standards: "performed", spec: "performed" },
@@ -169,22 +169,7 @@ describe("the review body", () => {
       },
       specification: {
         scope: "Phase 1 refunds.",
-        sources: [
-          {
-            id: "R1",
-            kind: "issue",
-            url: "https://github.com/acme/web/issues/3",
-            status: "retrieved",
-            version: {
-              retrievedAt: "2026-11-24T10:00:00.000Z",
-              sha256: "d".repeat(64),
-              bytes: 120,
-              truncated: false,
-            },
-            read: "complete",
-            assessment: { use: "applied", detail: "States the phase 1 requirements." },
-          },
-        ],
+        spec: { status: "present", sha256: "d".repeat(64), bytes: 120, read: "complete" },
       },
       findings: [
         ...report.findings,
@@ -194,7 +179,7 @@ describe("the review body", () => {
           title: "Refund window not enforced",
           detail: "Refunds after 30 days are accepted.",
           location: { path: "src/payments.py", line: 43 },
-          requirement: { source: "R1", quote: "Refunds are allowed within 30 days." },
+          requirement: { source: "SPEC", quote: "Refunds are allowed within 30 days." },
         },
       ],
     }));
@@ -203,9 +188,20 @@ describe("the review body", () => {
     expect(body).toContain("**[blocking · standards]** Zero refund accepted");
     expect(body).toContain("**[blocking · spec]** Refund window not enforced");
     expect(body).toContain("_Spec review: **FAIL**. The refund window is missing._");
-    expect(body).toContain("Requirement source R1");
+    expect(body).toContain("Spec: present in the PR description, 120 bytes, read complete.");
     expect(comments.find((comment) => comment.line === 43)?.body).toContain(
-      'Requirement R1: "Refunds are allowed within 30 days."',
+      'SPEC: "Refunds are allowed within 30 days."',
+    );
+  });
+
+  it("states that a person with write access confirmed a review without a spec", async () => {
+    const { body } = await publishedReview((report) => ({
+      ...report,
+      specification: { spec: { status: "absent", confirmedBy: "octo-maintainer" } },
+    }));
+
+    expect(body).toContain(
+      "_No spec: octo-maintainer, a person with write access, confirmed a review without a spec._",
     );
   });
 

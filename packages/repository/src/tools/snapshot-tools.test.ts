@@ -12,6 +12,7 @@ import { requirementStore, snapshotStore } from "../snapshot/attempt-workspace.t
 import { SNAPSHOT_TOOL_NAMES, snapshotTools } from "./snapshot-tools.ts";
 
 const ATTEMPT = "review-812-e1-a1";
+const NO_SPEC_ATTEMPT = "review-814-e1-a1";
 const READER = { agent: "reviewer", sessionId: null };
 let repo: FixtureRepository;
 let root: string;
@@ -37,32 +38,12 @@ beforeAll(async () => {
   };
   await snapshotStore(root).save(snapshot);
   await requirementStore(root).save(ATTEMPT, {
-    sources: [
-      {
-        id: "R1",
-        kind: "link",
-        url: "https://docs.example.org/spec.md",
-        status: "retrieved",
-        text: `# Spec\n\n${"Refunds are refused after 30 days. ".repeat(2000)}`,
-        version: {
-          retrievedAt: "2026-11-24T10:00:00.000Z",
-          sha256: "d".repeat(64),
-          bytes: 70_008,
-          truncated: false,
-        },
-      },
-      {
-        id: "R2",
-        kind: "link",
-        url: "https://www.notion.so/acme/x",
-        status: "inaccessible",
-        detail: "Notion needs an integration this reviewer does not have",
-      },
-    ],
-    description: {
-      status: "unavailable",
-      detail: "the installation does not grant Pull requests read",
-    },
+    description: { title: "Refuse late refunds", body: "Closes the refund gap." },
+    spec: `# Refunds\n\n${"Refunds are refused after 30 days. ".repeat(2000)}`,
+  });
+  await snapshotStore(root).save({ ...snapshot, attemptId: NO_SPEC_ATTEMPT });
+  await requirementStore(root).save(NO_SPEC_ATTEMPT, {
+    description: { title: "Fix a typo", body: "" },
   });
   tools = snapshotTools(root);
 });
@@ -267,7 +248,7 @@ describe("snapshot tools over a pinned snapshot", () => {
             : name === "search_snapshot"
               ? { pattern: "x" }
               : name === "read_requirement_source"
-                ? { id: "R1" }
+                ? { id: "SPEC" }
                 : {},
       );
     expect(fixtureGit(repo.dir, "for-each-ref")).toBe(refsBefore);
@@ -275,39 +256,49 @@ describe("snapshot tools over a pinned snapshot", () => {
     expect(readdirSync(repo.dir).sort()).toEqual(filesBefore);
   });
 
-  it("reads a retrieved requirement source in pages and records what was read, never guessing an unread one", async () => {
-    const first = (await call("read_requirement_source", { id: "R1" })) as {
+  it("reads the spec in pages and records what was read", async () => {
+    const first = (await call("read_requirement_source", { id: "SPEC" })) as {
       content: string;
       nextOffset: number | null;
       inspection: { path: string; scope: string; from: number; to: number; total: number };
     };
-    expect(first.content.startsWith("# Spec")).toBe(true);
+    expect(first.content.startsWith("# Refunds")).toBe(true);
     expect(first.inspection).toEqual({
-      path: "R1",
+      path: "SPEC",
       scope: "requirement",
       from: 0,
       to: 40_000,
-      total: 70_008,
+      total: 70_011,
     });
     const second = (await call("read_requirement_source", {
-      id: "R1",
+      id: "SPEC",
       offset: first.nextOffset,
     })) as { nextOffset: number | null; inspection: { to: number } };
     expect(second.nextOffset).toBeNull();
-    expect(second.inspection.to).toBe(70_008);
+    expect(second.inspection.to).toBe(70_011);
+  });
 
-    await expect(call("read_requirement_source", { id: "R2" })).rejects.toThrow(
-      /could not be retrieved.*integration.*do not assume/,
+  it("reads the PR title and description as PR", async () => {
+    const description = await call("read_requirement_source", { id: "PR" });
+    expect(description).toMatchObject({
+      id: "PR",
+      kind: "pull-request-description",
+      content: "# Refuse late refunds\n\nCloses the refund gap.",
+      nextOffset: null,
+    });
+  });
+
+  it("says a PR without a spec has none, and reads nothing but SPEC and PR", async () => {
+    await expect(call("read_requirement_source", { id: "SPEC" }, NO_SPEC_ATTEMPT)).rejects.toThrow(
+      /no spec.*## Spec.*Do not assume/,
     );
-    await expect(call("read_requirement_source", { id: "PR" })).rejects.toThrow(
-      /description could not be read.*Pull requests read/,
-    );
-    await expect(call("read_requirement_source", { id: "R9" })).rejects.toThrow(
-      /No requirement source R9/,
-    );
-    await expect(call("read_requirement_source", { id: "R1" }, "review-999-e1-a1")).rejects.toThrow(
-      /No PR snapshot/,
-    );
+    await expect(
+      call("read_requirement_source", { id: "PR" }, NO_SPEC_ATTEMPT),
+    ).resolves.toMatchObject({ content: "# Fix a typo\n\n" });
+    await expect(call("read_requirement_source", { id: "ISSUE-7" })).rejects.toThrow();
+    await expect(
+      call("read_requirement_source", { id: "SPEC" }, "review-999-e1-a1"),
+    ).rejects.toThrow(/No PR snapshot/);
   });
 });
 

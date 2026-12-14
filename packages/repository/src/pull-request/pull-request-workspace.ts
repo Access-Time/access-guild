@@ -9,12 +9,11 @@ import type { BoardClient } from "@access-guild/agent-worker/board-client";
 import type { AgentAccess } from "@access-guild/agent-worker/board-runtime";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
 import { type ChangedFile, changedFiles, type RepositorySnapshot } from "../repository-snapshot.ts";
-import { type PublicPageFetch, publicPageFetcher } from "../requirements/public-page.ts";
 import {
-  type RetrievedRequirements,
-  retrieveRequirements,
-} from "../requirements/requirement-sources.ts";
-import { attemptWorkspace, requirementStore } from "../snapshot/attempt-workspace.ts";
+  type AttemptRequirements,
+  attemptWorkspace,
+  requirementStore,
+} from "../snapshot/attempt-workspace.ts";
 import { hubRepositorySource } from "../snapshot/repository-access.ts";
 import {
   RepositoryAccessRefused,
@@ -28,7 +27,7 @@ import type { PullRequestTaskRequest } from "./pull-request-task.ts";
 export interface PullRequestFacts {
   snapshot: RepositorySnapshot;
   changed: ChangedFile[];
-  requirements: RetrievedRequirements;
+  requirements: AttemptRequirements;
 }
 
 export type RepositorySourceFor = (input: AttemptInput<PullRequestTaskRequest>) => RepositorySource;
@@ -41,7 +40,6 @@ export interface WorkspaceDir {
 export interface PullRequestWorkspaceAt {
   root: string;
   sourceFor: RepositorySourceFor;
-  fetchPage?: PublicPageFetch;
 }
 
 export interface PullRequestWorkspace<Facts> extends AgentWorkspace<PullRequestTaskRequest, Facts> {
@@ -59,7 +57,7 @@ export function pullRequestWorkspace<Facts>(
 ): PullRequestWorkspace<Facts | PullRequestFacts> {
   const facts = options.facts ?? (async (pullRequest: PullRequestFacts) => pullRequest);
   const dir = (env: NodeJS.ProcessEnv = process.env) => env[options.setting] ?? options.dir;
-  const at = ({ root, sourceFor, fetchPage = publicPageFetcher() }: PullRequestWorkspaceAt) => {
+  const at = ({ root, sourceFor }: PullRequestWorkspaceAt) => {
     const workspace = attemptWorkspace(root);
     const reads = readLog(root);
     return {
@@ -67,7 +65,7 @@ export function pullRequestWorkspace<Facts>(
         const source = sourceFor(input);
         const snapshot = await prepareSnapshot(workspace, input, source);
         const changed = await changedFiles(snapshot);
-        const requirements = await retrieveAttemptRequirements(workspace, input, source, fetchPage);
+        const requirements = await keepRequirements(workspace, input);
         return facts({ snapshot, changed, requirements });
       },
       reads: (attemptId: string) => reads.load(attemptId),
@@ -123,18 +121,15 @@ async function prepareSnapshot(
   }
 }
 
-async function retrieveAttemptRequirements(
+async function keepRequirements(
   workspace: RepositoryWorkspace,
-  input: AttemptInput<PullRequestTaskRequest>,
-  source: RepositorySource,
-  fetchPage: PublicPageFetch,
-): Promise<RetrievedRequirements> {
-  const requirements = await retrieveRequirements({
-    subject: input.request.subject,
-    ...(source.github ? { github: source.github } : {}),
-    fetchPage,
-    signal: input.signal,
-  });
-  await requirementStore(workspace.root).save(input.attemptId, requirements);
+  { attemptId, request }: AttemptInput<PullRequestTaskRequest>,
+): Promise<AttemptRequirements> {
+  const { description, spec } = request.subject;
+  const requirements: AttemptRequirements = {
+    ...(description ? { description } : {}),
+    ...(spec === undefined ? {} : { spec }),
+  };
+  await requirementStore(workspace.root).save(attemptId, requirements);
   return requirements;
 }

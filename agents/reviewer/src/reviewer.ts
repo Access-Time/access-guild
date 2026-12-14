@@ -7,12 +7,9 @@ import {
   REVIEW_REPORT_SCHEMA,
   type ReviewReport,
 } from "@access-guild/contracts/review-report";
+import type { TaskTrigger } from "@access-guild/contracts/task-request";
 import { type ProjectRule, projectRules } from "@access-guild/repository/project-rules";
-import {
-  changedFileLines,
-  descriptionLines,
-  requirementSourceLine,
-} from "@access-guild/repository/pull-request-brief";
+import { changedFileLines, requirementLines } from "@access-guild/repository/pull-request-brief";
 import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import { pullRequestTask } from "@access-guild/repository/pull-request-task";
 import { pullRequestWorkspace } from "@access-guild/repository/pull-request-workspace";
@@ -117,7 +114,7 @@ function unreviewable(
     explanation,
     coverage: {
       standards: "not-performed",
-      spec: request.subject.requirements.length === 0 ? "unavailable" : "not-performed",
+      spec: request.subject.spec === undefined ? "unavailable" : "not-performed",
     },
     findings: [],
     limitations: [reason.slice(0, 1000)],
@@ -148,9 +145,13 @@ function reviewBrief(
       ? `Existing CI results are available as external evidence (read_ci_evidence): ${snapshot.ci.summary}.`
       : `Existing CI results are not available: ${snapshot.ciUnavailable ?? "none could be read"}.`,
     "",
-    requirements.sources.length > 0
-      ? `Requirement sources (read_requirement_source):\n${requirements.sources.map(requirementSourceLine).join("\n")}`
-      : "No requirement source is linked: this is a general review, not a spec review.",
-    ...descriptionLines(requirements),
+    ...requirementLines(requirements),
+    ...(requirements.spec === undefined ? [noSpecLine(request.trigger)] : []),
   ].join("\n");
+}
+
+function noSpecLine(trigger: TaskTrigger): string {
+  return trigger.kind === "manual"
+    ? `${trigger.sender}, a person with write access, confirmed a review without a spec with a task command: this is a general review, not a spec review.`
+    : "This is a general review, not a spec review.";
 }
