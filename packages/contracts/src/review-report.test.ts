@@ -197,14 +197,7 @@ describe("review report accepted on a review task", () => {
 });
 
 describe("review report with a spec review", () => {
-  const RETRIEVED = {
-    retrievedAt: "2026-11-24T10:00:00.000Z",
-    sha256: "d".repeat(64),
-    bytes: 812,
-    truncated: false,
-    revision: "issue updated 2026-11-20T09:00:00Z, 2 comments",
-    title: "Refund window",
-  };
+  const QUOTE = "Refunds are refused more than 30 days after capture.";
   const specReport: ReviewReport = {
     ...report,
     coverage: { standards: "performed", spec: "performed" },
@@ -215,11 +208,8 @@ describe("review report with a spec review", () => {
         title: "Refunds after 30 days are still accepted",
         detail: "The window check uses 60 days.",
         location: { path: "src/payments.py", line: 42 },
-        source: 'R1 (acme/web#7): "Refunds are refused more than 30 days after capture."',
-        requirement: {
-          source: "R1",
-          quote: "Refunds are refused more than 30 days after capture.",
-        },
+        source: `SPEC: "${QUOTE}"`,
+        requirement: { source: "SPEC", quote: QUOTE },
         merged: [
           {
             axis: "standards",
@@ -235,98 +225,60 @@ describe("review report with a spec review", () => {
       spec: { verdict: "FAIL", rationale: "The in-scope window requirement is missed." },
     },
     specification: {
-      scope: "The PR claims to close acme/web#7 (refund window); R1's window rule is in scope.",
-      description: {
-        status: "retrieved",
-        version: { updatedAt: "2026-11-21T09:00:00Z", sha256: "e".repeat(64) },
-      },
-      sources: [
-        {
-          id: "R1",
-          kind: "issue",
-          url: "https://github.com/acme/web/issues/7",
-          status: "retrieved",
-          version: RETRIEVED,
-          read: "complete",
-          assessment: { use: "applied", detail: "States the refund window this PR implements." },
-        },
-        {
-          id: "R2",
-          kind: "link",
-          url: "https://www.notion.so/acme/Refunds-123",
-          status: "inaccessible",
-          detail: "Notion needs an integration this reviewer does not have.",
-        },
-      ],
+      scope: "The spec's refund window rule is in scope.",
+      spec: { status: "present", sha256: "d".repeat(64), bytes: 812, read: "complete" },
     },
     contradictions: [
       {
         findings: ["Refunds after 30 days are still accepted"],
-        detail: "The PR description says 60 days was agreed; R1 says 30.",
+        detail: "The PR description says 60 days was agreed; SPEC says 30.",
         resolution: "unresolved",
       },
     ],
   };
 
-  it("reads back the spec assessment, its sources with versions, scope and merged findings", () => {
+  it("reads back the spec assessment, the spec entry, its scope and merged findings", () => {
     expect(parseReviewReport(JSON.parse(JSON.stringify(specReport)))).toEqual(specReport);
   });
 
-  it("rejects a performed spec review with no applied, retrieved requirement source", () => {
-    const sources = specReport.specification?.sources ?? [];
+  it("rejects a performed spec review without a spec", () => {
     expect(() =>
       parseReviewReport({
         ...specReport,
-        specification: {
-          ...specReport.specification,
-          sources: sources.map((source) =>
-            source.assessment
-              ? { ...source, assessment: { use: "not-requirements", detail: "Unrelated page." } }
-              : source,
-          ),
-        },
+        specification: { spec: { status: "absent", confirmedBy: "octo-maintainer" } },
       }),
-    ).toThrow(/applied/);
-    const { specification: _, ...unsourced } = specReport;
-    expect(() => parseReviewReport(unsourced)).toThrow(/spec/);
+    ).toThrow(/performed spec review needs a spec/);
+    const { specification: _, ...unspecified } = specReport;
+    expect(() => parseReviewReport(unspecified)).toThrow(/performed spec review needs a spec/);
   });
 
-  it("rejects a spec finding that cites no retrieved requirement source", () => {
+  it("rejects a performed spec review that states no scope", () => {
+    expect(() =>
+      parseReviewReport({
+        ...specReport,
+        specification: { spec: specReport.specification?.spec },
+      }),
+    ).toThrow(/scope/);
+  });
+
+  it("rejects a spec finding that does not cite a quote from SPEC", () => {
     const [finding] = specReport.findings;
     expect(() =>
-      parseReviewReport({
-        ...specReport,
-        findings: [{ ...finding, requirement: undefined }],
-      }),
-    ).toThrow(/requirement/);
+      parseReviewReport({ ...specReport, findings: [{ ...finding, requirement: undefined }] }),
+    ).toThrow(/must cite SPEC/);
     expect(() =>
       parseReviewReport({
         ...specReport,
-        findings: [{ ...finding, requirement: { source: "R2", quote: "anything" } }],
+        findings: [{ ...finding, requirement: { source: "ISSUE-7", quote: QUOTE } }],
       }),
-    ).toThrow(/R2/);
+    ).toThrow();
   });
 
-  it("rejects a retrieved source without its version, and an inaccessible one without why", () => {
-    const [retrieved, inaccessible] = specReport.specification?.sources ?? [];
-    for (const broken of [
-      { ...retrieved, version: undefined },
-      { ...inaccessible, detail: undefined },
-    ]) {
-      expect(() =>
-        parseReviewReport({
-          ...specReport,
-          specification: { ...specReport.specification, sources: [broken, inaccessible] },
-        }),
-      ).toThrow();
-    }
-  });
-
-  it("rejects a PASS while an applied requirement source was truncated or only partly read", () => {
-    const [retrieved, inaccessible] = specReport.specification?.sources ?? [];
+  it("rejects a PASS while the spec was only partly read", () => {
     const passing = {
       ...specReport,
       verdict: "PASS",
+      confidence: { score: 4, rationale: "The window matches." },
       findings: [],
       assessments: {
         standards: { verdict: "PASS", rationale: "Fine." },
@@ -335,17 +287,15 @@ describe("review report with a spec review", () => {
       contradictions: [],
     };
     expect(() => parseReviewReport(passing)).not.toThrow();
-    for (const gap of [
-      { ...retrieved, read: "partial" },
-      { ...retrieved, version: { ...RETRIEVED, truncated: true } },
-    ]) {
-      expect(() =>
-        parseReviewReport({
-          ...passing,
-          specification: { ...specReport.specification, sources: [gap, inaccessible] },
-        }),
-      ).toThrow(/PASS/);
-    }
+    expect(() =>
+      parseReviewReport({
+        ...passing,
+        specification: {
+          ...specReport.specification,
+          spec: { status: "present", sha256: "d".repeat(64), bytes: 812, read: "partial" },
+        },
+      }),
+    ).toThrow(/PASS/);
   });
 
   it("keeps axis results consistent with the overall verdict and the blocking findings", () => {
@@ -362,14 +312,30 @@ describe("review report with a spec review", () => {
       }),
     ).toThrow(/standards/);
   });
+});
 
-  it("rejects duplicate requirement source ids", () => {
-    const [retrieved] = specReport.specification?.sources ?? [];
+describe("review report without a spec", () => {
+  const confirmed: ReviewReport = {
+    ...report,
+    specification: { spec: { status: "absent", confirmedBy: "octo-maintainer" } },
+  };
+
+  it("reads back a manual review that a person with write access confirmed without a spec", () => {
+    expect(parseReviewReport(JSON.parse(JSON.stringify(confirmed)))).toEqual(confirmed);
+  });
+
+  it("rejects a review without a spec that does not state the confirmation", () => {
+    expect(() =>
+      parseReviewReport({ ...report, specification: { spec: { status: "absent" } } }),
+    ).toThrow();
+  });
+
+  it("rejects a spec scope without a spec", () => {
     expect(() =>
       parseReviewReport({
-        ...specReport,
-        specification: { ...specReport.specification, sources: [retrieved, retrieved] },
+        ...confirmed,
+        specification: { ...confirmed.specification, scope: "Everything." },
       }),
-    ).toThrow(/R1/);
+    ).toThrow(/scope needs a spec/);
   });
 });

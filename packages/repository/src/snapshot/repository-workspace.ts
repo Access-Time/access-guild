@@ -26,23 +26,9 @@ export interface RepositoryRemote {
   allowFile?: boolean;
 }
 
-export interface GitHubReader {
-  repository: string;
-  pullRequest(number: number): Promise<{ title: string; body: string; updatedAt: string }>;
-  issue(number: number): Promise<{
-    title: string;
-    body: string;
-    state: string;
-    updatedAt: string;
-    comments: { author: string; body: string; createdAt: string }[];
-  }>;
-  file(path: string, ref: string): Promise<{ content: Buffer; sha: string }>;
-}
-
 export interface RepositorySource {
   remote(options: { refresh: boolean }): Promise<RepositoryRemote>;
   ci?(): Promise<{ ci: CiEvidence | null; unavailable?: string }>;
-  github?: GitHubReader;
 }
 
 export class SnapshotUnavailable extends Error {

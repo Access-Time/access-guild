@@ -1,7 +1,6 @@
 import type { ReadEntry } from "@access-guild/agent-runtime/read-log";
 import type { ChangedFile, RepositorySnapshot } from "@access-guild/repository";
 import type { ProjectRule } from "@access-guild/repository/project-rules";
-import type { RetrievedRequirements } from "@access-guild/repository/requirement-sources";
 import {
   createFixtureRepository,
   fixtureGit,
@@ -33,7 +32,7 @@ const facts = (changed: ChangedFile[], more: Partial<ReviewFacts> = {}): ReviewF
   snapshot: {} as RepositorySnapshot,
   changed,
   rules: [],
-  requirements: { sources: [] },
+  requirements: { description: { title: "Refunds", body: "" } },
   ...more,
 });
 
@@ -80,32 +79,15 @@ const blockingStandards = finding({
 
 const WINDOW_QUOTE = "Refunds are refused more than 30 days after capture.";
 
-const requirements: RetrievedRequirements = {
-  sources: [
-    {
-      id: "R1",
-      kind: "issue",
-      url: "https://github.com/acme/web/issues/7",
-      status: "retrieved",
-      text: `# Refund window\n\n1. ${WINDOW_QUOTE}`,
-    },
-    {
-      id: "R2",
-      kind: "link",
-      url: "https://www.notion.so/acme/spec-0123",
-      status: "inaccessible",
-      detail: "Notion needs an integration this reviewer does not have",
-    },
-  ],
+const requirements: ReviewFacts["requirements"] = {
+  description: { title: "Refund window", body: "Adds the window." },
+  spec: `# Refund window\n\n1. ${WINDOW_QUOTE}`,
 };
 
-const appliedR1 = {
-  scope: "The refund window.",
-  sources: [{ id: "R1", assessment: "applied" as const, detail: "States the refund window." }],
-};
+const scoped = { scope: "The refund window." };
 
 const specFinding = (more: Partial<Finding> = {}): Finding =>
-  finding({ axis: "spec", requirement: { source: "R1", quote: WINDOW_QUOTE }, ...more });
+  finding({ axis: "spec", requirement: { source: "SPEC", quote: WINDOW_QUOTE }, ...more });
 
 const DELETED = "docs/adr/0002-event-sourcing.md";
 let snapshot: RepositorySnapshot;
@@ -246,22 +228,28 @@ describe("report checks", () => {
   describe("spec findings", () => {
     const specIssues = (findings: Finding[], verdict: AgentReport["verdict"] = "INCOMPLETE") =>
       reportIssues(
-        report({ verdict, findings, specification: appliedR1 }),
+        report({ verdict, findings, specification: scoped }),
         [],
         facts([], { requirements }),
       );
 
-    it("requires a spec finding to cite its requirement", async () => {
+    it("requires a spec finding to cite a quote from SPEC", async () => {
       const { requirement: _, ...uncited } = specFinding();
       expect(await specIssues([uncited])).toEqual([
-        `${WHERE} is a spec finding: cite its requirement (source and quote)`,
+        `${WHERE} is a spec finding: cite a quote from SPEC`,
       ]);
     });
 
-    it("refuses a spec finding that cites a source that was not retrieved", async () => {
+    it("refuses a quote that SPEC does not contain", async () => {
       expect(
-        await specIssues([specFinding({ requirement: { source: "R2", quote: WINDOW_QUOTE } })]),
-      ).toEqual([`${WHERE} cites R2, which is not a retrieved requirement source`]);
+        await specIssues([
+          specFinding({
+            requirement: { source: "SPEC", quote: "Refunds are refused after 14 days." },
+          }),
+        ]),
+      ).toEqual([
+        `${WHERE}: "Refunds are refused after 14 days." is not in SPEC; quote the requirement exactly (at most 3 parts joined by "...", each at least 12 characters)`,
+      ]);
     });
 
     it("requires a blocking spec finding to point at the code that misses the requirement", async () => {
@@ -270,38 +258,42 @@ describe("report checks", () => {
       ]);
     });
 
-    it("accepts a cited, quoted spec note against an applied source", async () => {
+    it("accepts a cited, quoted spec note", async () => {
       expect(await specIssues([specFinding()])).toEqual([]);
+    });
+
+    it("refuses a spec finding when the PR has no spec", async () => {
+      expect(await reportIssues(report({ findings: [specFinding()] }), [], facts([]))).toEqual([
+        `${WHERE} is a spec finding, but this PR has no spec: remove it`,
+      ]);
     });
   });
 
-  describe("requirement source assessments", () => {
-    it("refuses an assessment of a source that was not retrieved", async () => {
-      const issues = await reportIssues(
-        report({
-          specification: {
-            ...appliedR1,
-            sources: [
-              ...appliedR1.sources,
-              { id: "R2", assessment: "context-only", detail: "Could not be read." },
-            ],
-          },
-        }),
-        [],
-        facts([], { requirements }),
-      );
-      expect(issues).toEqual([
-        "specification.sources assesses R2, which is not a retrieved requirement source",
+  describe("the spec", () => {
+    it("requires a full review of a PR with a spec to state its scope", async () => {
+      expect(await reportIssues(report(), [], facts([], { requirements }))).toEqual([
+        "state in specification.scope which part of SPEC the change covers",
       ]);
     });
 
-    it("requires every retrieved source to be assessed", async () => {
-      const issues = await reportIssues(
-        report({ specification: { scope: "The refund window.", sources: [] } }),
-        [],
-        facts([], { requirements }),
-      );
-      expect(issues).toEqual(["requirement source R1 is not assessed in specification.sources"]);
+    it("refuses a specification when the PR has no spec", async () => {
+      expect(await reportIssues(report({ specification: scoped }), [], facts([]))).toEqual([
+        "this PR has no spec: remove specification",
+      ]);
+    });
+
+    it("refuses a PASS while spec did not read SPEC in full", async () => {
+      const pass = report({ verdict: "PASS", specification: scoped });
+      expect(await reportIssues(pass, [], facts([], { requirements }))).toEqual([
+        "PASS needs SPEC read in full by spec. Have spec read it, or report INCOMPLETE",
+      ]);
+      expect(
+        await reportIssues(
+          pass,
+          [read("spec", "SPEC", "requirement", 0, 60, 60)],
+          facts([], { requirements }),
+        ),
+      ).toEqual([]);
     });
   });
 
@@ -334,7 +326,7 @@ describe("report checks", () => {
       );
       expect(issues).toEqual([
         "a standards result with a blocking standards finding must be FAIL",
-        "assessments.spec needs a spec review against an applied requirement source: remove it",
+        "this PR has no spec: remove assessments.spec",
         "a spec FAIL result needs a blocking spec finding",
       ]);
     });
@@ -362,7 +354,7 @@ describe("report checks", () => {
         facts([file("src/payments.ts", 1)]),
       );
       expect(issues).toEqual([
-        "depth trivial is only for a small documentation-only change with no rule change and no requirement source: run a full review",
+        "depth trivial is only for a small documentation-only change with no rule change and no spec: run a full review",
       ]);
     });
 
@@ -436,17 +428,7 @@ describe("trivial depth eligibility", () => {
     expect(trivialAllowed(facts([file("docs/notes.md", 15, { deletions: 5 })]))).toBe(true);
   });
 
-  it("allows a change whose only requirement source could not be read", () => {
-    expect(
-      trivialAllowed(
-        facts([file("docs/notes.md", 1)], {
-          requirements: { sources: requirements.sources.filter((source) => source.id === "R2") },
-        }),
-      ),
-    ).toBe(true);
-  });
-
-  it("refuses code, a large change, a changed rule, an unreadable document or a retrieved source", () => {
+  it("refuses code, a large change, a changed rule, an unreadable document or a spec", () => {
     expect(trivialAllowed(facts([file("src/payments.ts", 1)]))).toBe(false);
     expect(trivialAllowed(facts([file("docs/notes.md", 21)]))).toBe(false);
     expect(trivialAllowed(facts([file("docs/notes.md", 1, { additions: null })]))).toBe(false);
@@ -461,15 +443,7 @@ describe("trivial depth eligibility", () => {
       changedByPr: "modified",
     };
     expect(trivialAllowed(facts([file("AGENTS.md", 1)], { rules: [rule] }))).toBe(false);
-    expect(
-      trivialAllowed(
-        facts([file("docs/notes.md", 1)], {
-          requirements: {
-            sources: [{ id: "R1", kind: "link", url: "https://example.org", status: "retrieved" }],
-          },
-        }),
-      ),
-    ).toBe(false);
+    expect(trivialAllowed(facts([file("docs/notes.md", 1)], { requirements }))).toBe(false);
   });
 });
 

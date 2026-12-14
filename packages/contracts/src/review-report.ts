@@ -6,10 +6,10 @@ export const REVIEW_REPORT_SCHEMA = "access-guild.review-report/v1";
 const MAX_TEXT = 4000;
 const text = (max = MAX_TEXT) => z.string().trim().min(1).max(max);
 
-const requirementSourceId = z.string().regex(/^R([1-9]|10)$/, "requirement source id R1-R10");
+export const SPEC_ID = "SPEC";
 
 export const requirementCitation = z
-  .object({ source: requirementSourceId, quote: text(500) })
+  .object({ source: z.literal(SPEC_ID), quote: text(500) })
   .strict();
 
 const axis = z.enum(["standards", "spec"]);
@@ -48,55 +48,20 @@ export const reviewFinding = z
   })
   .strict();
 
-export const requirementSource = z
-  .object({
-    id: requirementSourceId,
-    kind: z.enum(["issue", "link"]),
-    url: text(500),
-    status: z.enum(["retrieved", "inaccessible"]),
-    detail: text(1000).optional(),
-    version: z
-      .object({
-        retrievedAt: z.iso.datetime(),
-        sha256: z.string().regex(/^[0-9a-f]{64}$/),
-        bytes: z.number().int().nonnegative(),
-        truncated: z.boolean(),
-        revision: text(300).optional(),
-        title: text(300).optional(),
-        resolvedUrl: text(500).optional(),
-      })
-      .strict()
-      .optional(),
-    read: z.enum(["complete", "partial", "none"]).optional(),
-    assessment: z
-      .object({
-        use: z.enum(["applied", "context-only", "not-requirements", "ambiguous", "conflicting"]),
-        detail: text(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
+export const reviewSpec = z.discriminatedUnion("status", [
+  z
+    .object({
+      status: z.literal("present"),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      bytes: z.number().int().nonnegative(),
+      read: z.enum(["complete", "partial", "none"]),
+    })
+    .strict(),
+  z.object({ status: z.literal("absent"), confirmedBy: text(100) }).strict(),
+]);
 
 export const reviewSpecification = z
-  .object({
-    scope: text().optional(),
-    description: z
-      .object({
-        status: z.enum(["retrieved", "unavailable"]),
-        version: z
-          .object({
-            updatedAt: text(100).optional(),
-            sha256: z.string().regex(/^[0-9a-f]{64}$/),
-          })
-          .strict()
-          .optional(),
-        detail: text(1000).optional(),
-      })
-      .strict()
-      .optional(),
-    sources: z.array(requirementSource).max(10),
-  })
+  .object({ scope: text().optional(), spec: reviewSpec })
   .strict();
 
 const axisResult = z
@@ -223,52 +188,19 @@ export const reviewReport = z
       }
     }
 
-    const sources = report.specification?.sources ?? [];
-    const ids = new Set<string>();
-    for (const source of sources) {
-      if (ids.has(source.id)) issue(`requirement source ${source.id} is listed twice`);
-      ids.add(source.id);
-      if (source.status === "retrieved" && !source.version) {
-        issue(`retrieved requirement source ${source.id} must record its version`);
-      }
-      if (source.status === "inaccessible" && !source.detail) {
-        issue(`inaccessible requirement source ${source.id} must say why`);
-      }
-      if (source.status === "inaccessible" && (source.version || source.assessment)) {
-        issue(`inaccessible requirement source ${source.id} cannot have been read or assessed`);
-      }
-    }
-    const applied = sources.filter(
-      (source) => source.status === "retrieved" && source.assessment?.use === "applied",
-    );
+    const spec = report.specification?.spec;
     if (report.coverage.spec === "performed") {
-      if (!report.specification) issue("a performed spec review must record its specification");
-      else if (applied.length === 0) {
-        issue("a performed spec review needs an applied, retrieved requirement source");
-      }
-      if (report.specification && !report.specification.scope) {
-        issue("a performed spec review must state its scope");
-      }
+      if (spec?.status !== "present") issue("a performed spec review needs a spec");
+      else if (!report.specification?.scope) issue("a performed spec review must state its scope");
     }
-    if (report.coverage.spec !== "performed" && applied.length > 0) {
-      issue("applied requirement sources need a performed spec review");
+    if (spec?.status !== "present" && report.specification?.scope) {
+      issue("a spec scope needs a spec");
     }
-    if (report.verdict === "PASS") {
-      for (const source of applied) {
-        if (source.version?.truncated || source.read !== "complete") {
-          issue(`a PASS verdict cannot rest on requirement source ${source.id} read only in part`);
-        }
+    if (report.verdict === "PASS" && report.coverage.spec === "performed") {
+      if (spec?.status === "present" && spec.read !== "complete") {
+        issue("a PASS verdict cannot rest on a spec read only in part");
       }
     }
-    const citable = new Set(
-      sources
-        .filter(
-          (source) =>
-            source.status === "retrieved" &&
-            (source.assessment?.use === "applied" || source.assessment?.use === "context-only"),
-        )
-        .map((source) => source.id),
-    );
     for (const finding of report.findings) {
       const citations = [
         ...(finding.axis === "spec" ? [finding.requirement] : []),
@@ -276,14 +208,8 @@ export const reviewReport = z
           .filter((entry) => entry.axis === "spec")
           .map((entry) => entry.requirement),
       ];
-      for (const citation of citations) {
-        if (!citation) {
-          issue(`spec finding "${finding.title.slice(0, 80)}" must cite its requirement`);
-        } else if (!citable.has(citation.source)) {
-          issue(
-            `spec finding "${finding.title.slice(0, 80)}" cites ${citation.source}, not an applied requirement source`,
-          );
-        }
+      if (citations.some((citation) => !citation)) {
+        issue(`spec finding "${finding.title.slice(0, 80)}" must cite SPEC with a quote`);
       }
     }
   });
@@ -292,7 +218,7 @@ export type ReviewReport = z.infer<typeof reviewReport>;
 export type ReviewFinding = z.infer<typeof reviewFinding>;
 export type ReviewInspection = z.infer<typeof reviewInspection>;
 export type RuleChange = z.infer<typeof ruleChange>;
-export type RequirementSource = z.infer<typeof requirementSource>;
+export type ReviewSpec = z.infer<typeof reviewSpec>;
 export type ReviewSpecification = z.infer<typeof reviewSpecification>;
 export type ReviewContradiction = z.infer<typeof reviewContradiction>;
 

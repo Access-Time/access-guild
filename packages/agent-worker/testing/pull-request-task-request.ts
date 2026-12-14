@@ -2,7 +2,11 @@ import {
   GITHUB_PULL_REQUEST,
   type RequirementReference,
 } from "@access-guild/contracts/subjects/github-pull-request";
-import { TASK_REQUEST_SCHEMA, type TaskRequestOf } from "@access-guild/contracts/task-request";
+import {
+  TASK_REQUEST_SCHEMA,
+  type TaskRequestOf,
+  type TaskTrigger,
+} from "@access-guild/contracts/task-request";
 
 let sequence = 0;
 
@@ -13,16 +17,20 @@ export function pullRequestTaskRequest(
     number?: number;
     kind?: string;
     requirements?: RequirementReference[];
+    trigger?: TaskTrigger;
+    description?: { title: string; body: string };
+    spec?: string;
   } = {},
 ): TaskRequestOf<typeof GITHUB_PULL_REQUEST> {
   sequence += 1;
   const head = overrides.head ?? sequence.toString(16).padStart(40, "a");
   const number = overrides.number ?? sequence;
+  const trigger = overrides.trigger ?? { kind: "automatic" };
   const suffix = overrides.kind && overrides.kind !== "review" ? `:${overrides.kind}` : "";
   return {
     schema: TASK_REQUEST_SCHEMA,
-    requestId: `github:1:pr:${number}@${head}:automatic${suffix}`,
-    trigger: { kind: "automatic" },
+    requestId: `github:1:pr:${number}@${head}:${trigger.kind}${suffix}`,
+    trigger,
     subject: {
       source: GITHUB_PULL_REQUEST,
       webhook: {
@@ -42,6 +50,8 @@ export function pullRequestTaskRequest(
         checkoutRef: `refs/pull/${number}/head`,
       },
       requirements: overrides.requirements ?? [],
+      description: overrides.description ?? { title: `Change ${number}`, body: "" },
+      ...(overrides.spec === undefined ? {} : { spec: overrides.spec }),
     },
   };
 }

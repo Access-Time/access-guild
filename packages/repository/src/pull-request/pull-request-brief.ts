@@ -1,8 +1,5 @@
 import type { ChangedFile } from "../repository-snapshot.ts";
-import type {
-  RetrievedRequirements,
-  RetrievedSource,
-} from "../requirements/requirement-sources.ts";
+import type { AttemptRequirements } from "../snapshot/attempt-workspace.ts";
 
 const MAX_LISTED_FILES = 300;
 
@@ -18,16 +15,13 @@ export function changedFileLines(changed: ChangedFile[]): string[] {
   ];
 }
 
-export const requirementSourceLine = (source: RetrievedSource) =>
-  source.status === "retrieved"
-    ? `- ${source.id}: ${source.kind} ${source.url} (retrieved; ${source.text?.length ?? 0} characters${source.version?.truncated ? "; truncated at retrieval" : ""})`
-    : `- ${source.id}: ${source.kind} ${source.url} (could not be read: ${source.detail})`;
-
-export function descriptionLines({ description }: RetrievedRequirements): string[] {
-  if (!description) return [];
+export function requirementLines({ spec, description }: AttemptRequirements): string[] {
   return [
-    description.status === "retrieved"
-      ? `The PR description is "PR" (author-stated intent, not a requirement).`
-      : `The PR description could not be read: ${description.detail}.`,
+    spec === undefined
+      ? "No spec is present: the PR description has no ## Spec section."
+      : `The spec is "SPEC" (read_requirement_source; ${spec.length} characters): the text under the ## Spec heading of the PR description.`,
+    description
+      ? `The PR title and description are "PR" (read_requirement_source): the author's stated intent and context, not a requirement.`
+      : "No PR description was kept with this task.",
   ];
 }

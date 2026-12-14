@@ -1,6 +1,6 @@
 # Reviewer
 
-The reviewer reviews pull requests. When someone opens a PR in an enabled repository, the reviewer reads the change against the repository's own rules and against the requirements the PR links. Then the hub posts one review on GitHub.
+The reviewer reviews pull requests. When someone opens a PR in an enabled repository, the reviewer reads the change against the repository's own rules and against the spec in the PR description. Then the hub posts one review on GitHub.
 
 The reviewer only reads. It never runs, builds or installs the code it reviews.
 
@@ -45,12 +45,12 @@ The hub does not look for missed work:
 
 ```mermaid
 flowchart TD
-    W[Board worker code<br/>claim, snapshot, requirements] --> R[Reviewer agent<br/>one Eve session]
+    W[Board worker code<br/>claim, snapshot, spec] --> R[Reviewer agent<br/>one Eve session]
     R --> D{Depth}
     D -- trivial --> RR[Reviewer reads every diff itself]
     D -- full --> EXP[explorer<br/>maps the change]
     EXP --> ST[standards<br/>rules and correctness]
-    EXP --> SP[spec<br/>linked requirements]
+    EXP --> SP[spec<br/>the spec section]
     ST --> REP[Report<br/>written by the agent]
     SP --> REP
     RR --> REP
@@ -62,16 +62,16 @@ flowchart TD
     V --> INC["INCOMPLETE → comment 😕"]
 ```
 
-The Board worker code claims the task. It pins one snapshot for the attempt: the PR head, the target branch and the diff between them. It fetches the requirement sources the PR links, such as a closing issue or a repository file. The model never fetches. Then the code opens one Eve session with the `reviewer` agent and waits for its report.
+The Board worker code claims the task. It pins one snapshot for the attempt: the PR head, the target branch and the diff between them. It writes the spec and the PR description from the task's subject to the attempt. The hub kept both when it admitted the task: the spec is the text under the `## Spec` heading of the PR description. The worker makes no GitHub or web call for them, and the model never fetches. The agents read the spec as `SPEC` and the title and description as `PR`. The spec is the only requirement; the description is context. Then the code opens one Eve session with the `reviewer` agent and waits for its report.
 
 Before it opens the session, the code checks the size of the PR. In a full review, one `standards` session must hold every material changed file. So the code adds up the bytes of these files, at the head (at the base for a deleted file). If the total is more than 2 bytes for each token of `REVIEWER_CONTEXT_WINDOW_TOKENS` (400 KB with the default), the review ends at once as INCOMPLETE and asks the author to split the PR. No model call is made.
 
 The agent decides how to review:
 
-1. **Depth.** `trivial` is only for a small documentation change: 20 changed lines or fewer, no governing rule changed and no requirement source retrieved. The agent then reads every diff itself. Every other PR gets a `full` review.
+1. **Depth.** `trivial` is only for a small documentation change: 20 changed lines or fewer, no governing rule changed and no spec. The agent then reads every diff itself. Every other PR gets a `full` review.
 2. **explorer.** It maps the change first: what each changed module does, who calls it and where a defect is most likely. It judges nothing.
-3. **standards.** It reads every changed file's diff in full and the target branch's agent guides, coding standards and glossary in full. The target branch's rules are the baseline. If the PR edits a rule, the subagent assesses that edit (clarifies, strengthens, weakens or unclear) and still reviews against the old rule. So a PR cannot weaken a rule to excuse itself. A finding is blocking only when it breaks a project rule, an accepted ADR, a glossary meaning or correctness. A note names a concrete risk and says what could go wrong. The subagents and the agent drop a note when tests pin the behavior on purpose, a linked requirement, the PR description or the target branch's glossary asks for it, the cited rule is met, or no rule applies and nothing can go wrong. When the agent resolves a contradiction about a note as intended or compliant, it removes the note and keeps the contradiction as resolved. These reasons never drop a blocking finding.
-4. **spec.** It runs only when a requirement source was retrieved. It decides the scope from what the PR claims: `Closes #7` claims the issue, and "part of #7" claims less. Work outside the scope is not a miss. Each finding quotes the requirement's exact words.
+3. **standards.** It reads every changed file's diff in full and the target branch's agent guides, coding standards and glossary in full. The target branch's rules are the baseline. If the PR edits a rule, the subagent assesses that edit (clarifies, strengthens, weakens or unclear) and still reviews against the old rule. So a PR cannot weaken a rule to excuse itself. A finding is blocking only when it breaks a project rule, an accepted ADR, a glossary meaning or correctness. A note names a concrete risk and says what could go wrong. The subagents and the agent drop a note when tests pin the behavior on purpose, the spec, the PR description or the target branch's glossary asks for it, the cited rule is met, or no rule applies and nothing can go wrong. When the agent resolves a contradiction about a note as intended or compliant, it removes the note and keeps the contradiction as resolved. These reasons never drop a blocking finding.
+4. **spec.** It runs only when the PR has a spec. It decides the scope from what the PR claims to finish. Work outside the scope is not a miss. Each finding quotes the spec's exact words and cites `SPEC`. Without a spec, the review is a general review. A manual review without a spec states that a person with write access confirmed it with `/review`.
 
 The agent reads the subagents' answers critically, merges findings that are the same problem and writes the whole report, verdict included.
 
@@ -79,12 +79,12 @@ The code then checks the report. It never rewrites it. When the code finds an is
 
 - The report matches the schema, and the verdict agrees with the findings: FAIL needs a blocking finding, and PASS cannot keep one.
 - The depth is allowed. A `trivial` depth for a code change is refused.
-- PASS has full coverage. In a full review, `standards` read every material changed file and every required rule in full. In a trivial review, the agent itself read them. Each applied requirement source was read in full by `spec` and was not truncated at retrieval. The code checks this from the tools' own read records, not from what the model says it read.
-- Each finding points at a file an agent read and a line that exists. Each spec finding quotes words that are in its source, and cites a source assessed as applied.
-- Every governing rule the PR changes and every retrieved source is assessed.
-- Each axis result agrees with the findings: a FAIL result needs a blocking finding on its axis, and PASS needs every axis to pass. A spec result needs an applied source.
+- PASS has full coverage. In a full review, `standards` read every material changed file and every required rule in full. In a trivial review, the agent itself read them. When the PR has a spec, `spec` read it in full. The code checks this from the tools' own read records, not from what the model says it read.
+- Each finding points at a file an agent read and a line that exists. Each spec finding quotes words that are in `SPEC`. A PR without a spec has no spec findings.
+- Every governing rule the PR changes is assessed, and a spec review states its scope.
+- Each axis result agrees with the findings: a FAIL result needs a blocking finding on its axis, and PASS needs every axis to pass. A spec result needs a spec.
 
-The code adds what only it knows: the binding to the task and snapshot, the sessions, the files read and the gaps, the CI evidence, each source's version and read status, and the standard limits (static inspection, CI unavailable, sources that could not be read). Then it binds the report to its contract. If the contract refuses it there, the attempt fails at once and the code sends no correction. The agent cannot fix what code made.
+The code adds what only it knows: the binding to the task and snapshot, the sessions, the files read and the gaps, the CI evidence, the spec entry (present with its hash, size and read status, or absent with the person who confirmed the review) and the standard limits (static inspection, CI unavailable, no spec). Then it binds the report to its contract. If the contract refuses it there, the attempt fails at once and the code sends no correction. The agent cannot fix what code made.
 
 The hub posts the findings as one GitHub review. A finding goes inline when its lines are in the PR's diff. Other findings go in the review body, with the reason they are not inline. The body also lists what the reviewer could not establish, for example files it did not read in full or CI results it could not get. When a new commit gets its review, the hub dismisses its own earlier approvals, so the PR shows only the latest verdict as an approval.
 
@@ -119,4 +119,4 @@ The reviewer and the explainer share code in `packages/`:
 
 - `packages/agent-runtime`: the model settings, the Eve channel, Eve sessions, the agent lifecycle, and the attempt records with the read log of each attempt.
 - `packages/agent-worker`: the agent worker pipeline (`defineAgentWorker`), the `BoardClient` interface and its Convex client for the hub, the start-up runtime, the Board task lifecycle and the checked Eve session with its corrections. It knows nothing about pull requests or repositories.
-- `packages/repository`: snapshots, retrieved requirements, the read-only snapshot tools with their Eve definitions, and the pull request parts: the task subject, the workspace (snapshot and requirements, and the sweep that removes them after 7 days), the brief lines and repository access through the hub.
+- `packages/repository`: snapshots, the attempt's spec and description, the read-only snapshot tools with their Eve definitions, and the pull request parts: the task subject, the workspace (snapshot, spec and description, and the sweep that removes them after 7 days), the brief lines and repository access through the hub.

@@ -393,6 +393,5 @@ The Convex dashboard of the hub's deployment shows everything the hub does. You 
 
 - **Nothing has run on a hosted hub yet.** The proof so far is local: the hub's functions in `convex-test`, the agents on the `BoardClient` fake, the composed rehearsal and `pnpm local-acceptance`. Step 7 on a real deployment is still to do.
 - **The tests do not check the Convex runtime split.** `convex-test` runs every function in Node. A file without `"use node"` that imports a `node:` module passes the tests but fails on deploy. Review keeps that rule, and `pnpm local-acceptance` pushes the functions to a real local backend.
-- **A refused grant during requirement reads is not a failure.** When the repository snapshot is already cached, the first repository access grant happens while the agent reads requirement sources. Any error there, also a hub refusal, makes that source `inaccessible` after one retry.
 - **No manual redelivery.** A `failed` or `withheld` publication is never delivered again. A new task replaces it: a task command, or a new push when the PR author has write access.
 - **A self-hosted Convex backend is not tried.** The hub uses no Convex Cloud-only feature, but no one has run it on a self-hosted backend.

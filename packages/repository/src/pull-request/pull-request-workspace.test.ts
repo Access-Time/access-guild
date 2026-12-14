@@ -7,7 +7,7 @@ import { BoardRefusal } from "@access-guild/agent-worker/board-client";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
 import { startBoardFake } from "@access-guild/agent-worker/testing/board-fake";
 import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createFixtureRepository,
   type FixtureRepository,
@@ -16,6 +16,7 @@ import {
   RepositoryAccessRefused,
   type RepositorySource,
 } from "../snapshot/repository-workspace.ts";
+import { snapshotTools } from "../tools/snapshot-tools.ts";
 import type { PullRequestTaskRequest } from "./pull-request-task.ts";
 import { pullRequestWorkspace } from "./pull-request-workspace.ts";
 
@@ -138,6 +139,58 @@ describe("the pull request workspace", () => {
 
     expect(facts.snapshot.headSha).toBe(fixture.headSha);
     expect(facts.paths).toContain("src/payments.ts");
-    expect(facts.requirements).toEqual({ sources: [] });
+    expect(facts.requirements).toEqual({ description: { title: "Change 12", body: "" } });
+  });
+
+  it("writes the spec and the description from the subject, with no GitHub or web call for them", async () => {
+    const fixture = createFixtureRepository();
+    const workspaceRoot = root();
+    const calls: string[] = [];
+    const recording = (fixture: FixtureRepository): RepositorySource => ({
+      remote: async () => {
+        calls.push("remote");
+        return { url: fixture.gitDir, allowFile: true };
+      },
+      ci: async () => {
+        calls.push("ci");
+        return { ci: null, unavailable: "The installation does not grant Checks read." };
+      },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const request = pullRequestTaskRequest({
+      head: fixture.headSha,
+      baseSha: fixture.baseSha,
+      number: 12,
+      description: {
+        title: "Refuse late refunds",
+        body: "Closes the refund gap.\n\n## Spec\n\nRefunds are refused after 30 days.",
+      },
+      spec: "Refunds are refused after 30 days.",
+    });
+
+    try {
+      await workspace
+        .at({ root: workspaceRoot, sourceFor: () => recording(fixture) })
+        .prepare(attemptInput(request));
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    const tools = snapshotTools(workspaceRoot);
+    const reader = { agent: "spec", sessionId: null };
+    const spec = await tools.read_requirement_source({ id: "SPEC" }, "review-812-e1-a1", reader);
+    const description = await tools.read_requirement_source(
+      { id: "PR" },
+      "review-812-e1-a1",
+      reader,
+    );
+    expect(spec).toMatchObject({ id: "SPEC", content: "Refunds are refused after 30 days." });
+    expect(description).toMatchObject({
+      id: "PR",
+      content:
+        "# Refuse late refunds\n\nCloses the refund gap.\n\n## Spec\n\nRefunds are refused after 30 days.",
+    });
+    expect(calls.every((call) => call === "remote" || call === "ci")).toBe(true);
   });
 });

@@ -131,6 +131,27 @@ describe("explain analysis", () => {
     });
   });
 
+  it("names the spec as SPEC and the description as PR, and says when there is no spec", async () => {
+    await explain(() => ({ calls: readDiffs(), result: walkthrough }), {
+      request: pullRequestTaskRequest({
+        head: repo.headSha,
+        baseSha: repo.baseSha,
+        number: 12,
+        kind: "explain",
+        description: { title: "Refund window", body: "## Spec\n\nRefunds end after 30 days." },
+        spec: "Refunds end after 30 days.",
+      }),
+    });
+    await explain(() => ({ calls: readDiffs(), result: walkthrough }));
+
+    const [withSpec, withoutSpec] = (eve?.messages ?? []).map((message) => message.message);
+    expect(withSpec).toMatch(/The spec is "SPEC"/);
+    expect(withSpec).toMatch(/"PR".*stated intent and context/);
+    expect(withSpec).not.toContain("Refunds end after 30 days.");
+    expect(withoutSpec).toMatch(/No spec is present/);
+    expect(withoutSpec).toMatch(/"PR"/);
+  });
+
   it("binds the walkthrough with the session and no CI evidence when CI could not be read", async () => {
     const { result, input } = await explain(() => ({ calls: readDiffs(), result: walkthrough }));
 

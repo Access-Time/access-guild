@@ -13,7 +13,6 @@ import type { AttemptInput } from "@access-guild/agent-worker/attempt";
 import { AnalysisError } from "@access-guild/agent-worker/checked-session";
 import { pullRequestTaskRequest } from "@access-guild/agent-worker/testing/pull-request-task-request";
 import { parseReviewReport, REVIEW_REPORT_SCHEMA } from "@access-guild/contracts/review-report";
-import type { RequirementReference } from "@access-guild/contracts/subjects/github-pull-request";
 import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import type { RepositorySource } from "@access-guild/repository/repository-workspace";
 import { snapshotTools } from "@access-guild/repository/snapshot-tools";
@@ -46,15 +45,12 @@ afterEach(async () => {
   eve = undefined;
 });
 
-function requestFor(
-  fixture: FixtureRepository,
-  requirements: RequirementReference[] = [],
-): PullRequestTaskRequest {
+function requestFor(fixture: FixtureRepository, spec?: string): PullRequestTaskRequest {
   return pullRequestTaskRequest({
     head: fixture.headSha,
     baseSha: fixture.baseSha,
     number: 12,
-    requirements,
+    ...(spec === undefined ? {} : { spec }),
   });
 }
 
@@ -263,14 +259,14 @@ describe("general review of a pinned PR snapshot", () => {
     const limits = report.limitations.join("\n");
     expect(limits).toMatch(/Static inspection only/);
     expect(limits).toMatch(/did not install dependencies, build, run tests/);
-    expect(limits).toMatch(/No specification is linked/);
+    expect(limits).toMatch(/No spec: the PR description has no ## Spec section/);
     expect(limits).toMatch(/CI results were not available.*Checks read/);
     expect(report.externalEvidence).toEqual([]);
     expect(recorded).toHaveLength(1);
     expect(report.sessions).toEqual([recorded[0], `${recorded[0]}_standards`]);
   });
 
-  it("states the standard static, specification and CI limits once, however the model words its own", async () => {
+  it("states the standard static, spec and CI limits once, however the model words its own", async () => {
     repo = createFixtureRepository();
     const { result } = await analyze(repo, () => ({
       calls: thoroughReading(),
@@ -278,7 +274,7 @@ describe("general review of a pinned PR snapshot", () => {
         ...failingResult,
         limitations: [
           "Static inspection only; no commands or tests were run.",
-          "No specification is linked; general review only.",
+          "No spec is present; general review only.",
           "CI evidence is unavailable for this fixture.",
           "Did not trace callers outside src/.",
         ],
@@ -286,7 +282,7 @@ describe("general review of a pinned PR snapshot", () => {
     }));
     const limits = result.limitations;
     expect(limits.filter((limit) => /^static inspection/i.test(limit))).toHaveLength(1);
-    expect(limits.filter((limit) => /^no specification/i.test(limit))).toHaveLength(1);
+    expect(limits.filter((limit) => /^no spec/i.test(limit))).toHaveLength(1);
     expect(limits.filter((limit) => /^CI (evidence|results)/i.test(limit))).toHaveLength(1);
     expect(limits).toContain("Did not trace callers outside src/.");
   });
@@ -539,23 +535,6 @@ describe("general review of a pinned PR snapshot", () => {
     expect(result.inspection?.gaps).toEqual([{ path: "GLOSSARY.md", reason: "not-inspected" }]);
   });
 
-  it("discloses a linked requirement it cannot read and stays a general review, claiming no spec compliance", async () => {
-    repo = createFixtureRepository();
-    const request = requestFor(repo, [
-      { kind: "link", url: "https://www.notion.so/acme/spec-0123" },
-    ]);
-    const { result } = await analyze(
-      repo,
-      () => ({ calls: thoroughReading(), result: failingResult }),
-      { request },
-    );
-
-    expect(eve?.sessions).toEqual(["ses_1"]);
-    expect(result.coverage).toEqual({ standards: "performed", spec: "unavailable" });
-    expect(result.limitations.join("\n")).toMatch(/No linked requirement source could be read/);
-    expect(result.limitations.join("\n")).toMatch(/R1 .*notion.*could not be read/i);
-  });
-
   it("attributes existing CI results as external evidence", async () => {
     repo = createFixtureRepository();
     const source: RepositorySource = {
@@ -625,7 +604,7 @@ describe("general review of a pinned PR snapshot", () => {
       ({
         snapshot: {},
         rules: [],
-        requirements: { sources: [] },
+        requirements: {},
         changed: [
           {
             path: "a.ts",
@@ -647,9 +626,9 @@ describe("general review of a pinned PR snapshot", () => {
     expect(tooLargeToReview(facts(900_000, "unreadable"), 200_000)).toBeUndefined();
   });
 
-  it("reports the spec review as not performed when a PR with linked requirements cannot be obtained", async () => {
+  it("reports the spec review as not performed when a PR with a spec cannot be obtained", async () => {
     repo = createFixtureRepository();
-    const request = requestFor(repo, [{ kind: "link", url: "https://docs.example.org/spec.md" }]);
+    const request = requestFor(repo, "Refunds are refused after 30 days.");
     const { subject } = request;
     const head = { ...subject.pullRequest.head, sha: "f".repeat(40) };
     const missing = {

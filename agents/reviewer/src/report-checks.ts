@@ -1,13 +1,17 @@
+import { createHash } from "node:crypto";
 import { type ReadEntry, readCoverage } from "@access-guild/agent-runtime/read-log";
-import type {
-  RequirementSource,
-  ReviewInspection,
-  ReviewReport,
+import type { ResultContext } from "@access-guild/agent-worker";
+import {
+  type ReviewInspection,
+  type ReviewReport,
+  type ReviewSpecification,
+  SPEC_ID,
 } from "@access-guild/contracts/review-report";
+import type { TaskTrigger } from "@access-guild/contracts/task-request";
 import { lineCount } from "@access-guild/repository";
 import type { ProjectRule } from "@access-guild/repository/project-rules";
+import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import type { PullRequestFacts } from "@access-guild/repository/pull-request-workspace";
-import type { RetrievedRequirements } from "@access-guild/repository/requirement-sources";
 import { z } from "zod";
 
 const text = (max = 4000) => z.string().trim().min(1).max(max);
@@ -42,7 +46,7 @@ export const agentReport = z
             location: findingLocation.optional(),
             source: text(500).optional(),
             requirement: z
-              .object({ source: text(10), quote: text(500) })
+              .object({ source: z.literal(SPEC_ID), quote: text(500) })
               .strict()
               .optional(),
           })
@@ -61,29 +65,7 @@ export const agentReport = z
           .strict(),
       )
       .max(100),
-    specification: z
-      .object({
-        scope: text(),
-        sources: z
-          .array(
-            z
-              .object({
-                id: text(10),
-                assessment: z.enum([
-                  "applied",
-                  "context-only",
-                  "not-requirements",
-                  "ambiguous",
-                  "conflicting",
-                ]),
-                detail: text(),
-              })
-              .strict(),
-          )
-          .max(10),
-      })
-      .strict()
-      .optional(),
+    specification: z.object({ scope: text() }).strict().optional(),
     assessments: z
       .object({ standards: axisResult.optional(), spec: axisResult.optional() })
       .strict()
@@ -125,16 +107,15 @@ export function trivialAllowed({ changed, rules, requirements }: ReviewFacts): b
     material.every((file) => file.readability === "material" && DOCUMENT.test(file.path)) &&
     lines <= TRIVIAL_MAX_LINES &&
     rules.every((rule) => rule.changedByPr === null) &&
-    !requirements.sources.some((source) => source.status === "retrieved")
+    requirements.spec === undefined
   );
 }
 
-export function requirementReads(reads: ReadEntry[], requirements: RetrievedRequirements) {
-  const bySpec = reads.filter((read) => read.agent === "spec");
-  return new Map(
-    requirements.sources
-      .filter((source) => source.status === "retrieved")
-      .map((source) => [source.id, readCoverage(bySpec, source.id, "requirement")]),
+export function specRead(reads: ReadEntry[]) {
+  return readCoverage(
+    reads.filter((read) => read.agent === "spec"),
+    SPEC_ID,
+    "requirement",
   );
 }
 
@@ -221,12 +202,12 @@ export async function reportIssues(
   facts: ReviewFacts,
 ): Promise<string[]> {
   const issues: string[] = [];
-  const retrieved = facts.requirements.sources.filter((source) => source.status === "retrieved");
+  const spec = facts.requirements.spec;
   const blocking = report.findings.some((finding) => finding.severity === "blocking");
 
   if (report.depth === "trivial" && !trivialAllowed(facts)) {
     issues.push(
-      "depth trivial is only for a small documentation-only change with no rule change and no requirement source: run a full review",
+      "depth trivial is only for a small documentation-only change with no rule change and no spec: run a full review",
     );
   }
   if (report.verdict === "FAIL" && !blocking)
@@ -240,7 +221,7 @@ export async function reportIssues(
     issues.push(
       `merge confidence ${score} means the PR can be merged: a ${report.verdict} needs 1 or 2`,
     );
-  issues.push(...assessmentIssues(report, retrieved));
+  issues.push(...assessmentIssues(report, spec !== undefined));
 
   const inspection = inspectionOf(reads, facts, report.depth);
   if (report.verdict === "PASS" && inspection.gaps.length > 0) {
@@ -262,7 +243,7 @@ export async function reportIssues(
       );
     }
     if (finding.axis === "spec") {
-      issues.push(...specFindingIssues(where, finding, report, facts));
+      issues.push(...specFindingIssues(where, finding, spec));
     }
   }
 
@@ -275,60 +256,25 @@ export async function reportIssues(
     }
   }
 
-  if (retrieved.length > 0) {
-    const sources = report.specification?.sources ?? [];
-    for (const source of retrieved) {
-      if (!sources.some((entry) => entry.id === source.id)) {
-        issues.push(`requirement source ${source.id} is not assessed in specification.sources`);
-      }
-    }
-    for (const entry of sources) {
-      if (!retrieved.some((source) => source.id === entry.id)) {
-        issues.push(
-          `specification.sources assesses ${entry.id}, which is not a retrieved requirement source`,
-        );
-      }
-    }
-    const reads_ = requirementReads(reads, facts.requirements);
-    const unread = sources
-      .filter((entry) => entry.assessment === "applied" && reads_.get(entry.id) !== "complete")
-      .map((entry) => entry.id);
-    if (report.verdict === "PASS" && unread.length > 0) {
-      issues.push(
-        `PASS needs every applied requirement source read in full by spec; not read: ${unread.join(", ")}. Have spec read them, or report INCOMPLETE`,
-      );
-    }
-    const truncated = sources
-      .filter(
-        (entry) =>
-          entry.assessment === "applied" &&
-          retrieved.some((source) => source.id === entry.id && source.version?.truncated),
-      )
-      .map((entry) => entry.id);
-    if (report.verdict === "PASS" && truncated.length > 0) {
-      issues.push(
-        `PASS cannot rest on a requirement source truncated at retrieval (${truncated.join(", ")}): report INCOMPLETE and say only its start was available`,
-      );
-    }
+  if (spec === undefined && report.specification) {
+    issues.push("this PR has no spec: remove specification");
+  }
+  if (spec !== undefined && report.depth === "full" && !report.specification) {
+    issues.push("state in specification.scope which part of SPEC the change covers");
+  }
+  if (spec !== undefined && report.verdict === "PASS" && specRead(reads) !== "complete") {
+    issues.push("PASS needs SPEC read in full by spec. Have spec read it, or report INCOMPLETE");
   }
   return issues;
 }
 
-function assessmentIssues(
-  report: AgentReport,
-  retrieved: RetrievedRequirements["sources"],
-): string[] {
+function assessmentIssues(report: AgentReport, hasSpec: boolean): string[] {
   const issues: string[] = [];
-  const applied = (report.specification?.sources ?? []).some(
-    (entry) => entry.assessment === "applied" && retrieved.some((source) => source.id === entry.id),
-  );
   for (const axis of ["standards", "spec"] as const) {
     const result = report.assessments?.[axis];
     if (!result) continue;
-    if (axis === "spec" && !applied) {
-      issues.push(
-        "assessments.spec needs a spec review against an applied requirement source: remove it",
-      );
+    if (axis === "spec" && !hasSpec) {
+      issues.push("this PR has no spec: remove assessments.spec");
     }
     const blocking = report.findings.some(
       (finding) => finding.axis === axis && finding.severity === "blocking",
@@ -375,26 +321,17 @@ async function locationIssues(
 function specFindingIssues(
   where: string,
   finding: AgentReport["findings"][number],
-  report: AgentReport,
-  facts: ReviewFacts,
+  spec: string | undefined,
 ): string[] {
-  if (!finding.requirement)
-    return [`${where} is a spec finding: cite its requirement (source and quote)`];
-  const { source, quote } = finding.requirement;
-  const cited = facts.requirements.sources.find(
-    (entry) => entry.id === source && entry.status === "retrieved",
-  );
-  if (!cited) return [`${where} cites ${source}, which is not a retrieved requirement source`];
-  const issues: string[] = [];
-  const use = report.specification?.sources.find((entry) => entry.id === source)?.assessment;
-  if (use !== "applied") {
-    issues.push(
-      `${where} cites ${source}, assessed as ${use ?? "unassessed"}: a spec finding needs an applied source`,
-    );
+  if (spec === undefined) {
+    return [`${where} is a spec finding, but this PR has no spec: remove it`];
   }
-  if (!quotedIn(quote, cited.text ?? "")) {
+  if (!finding.requirement) return [`${where} is a spec finding: cite a quote from SPEC`];
+  const issues: string[] = [];
+  const { quote } = finding.requirement;
+  if (!quotedIn(quote, spec)) {
     issues.push(
-      `${where}: "${quote.slice(0, 120)}" is not in ${source}; quote the requirement exactly (at most ${MAX_QUOTE_PARTS} parts joined by "...", each at least ${MIN_QUOTE_PART} characters)`,
+      `${where}: "${quote.slice(0, 120)}" is not in SPEC; quote the requirement exactly (at most ${MAX_QUOTE_PARTS} parts joined by "...", each at least ${MIN_QUOTE_PART} characters)`,
     );
   }
   if (finding.severity === "blocking" && !finding.location) {
@@ -406,17 +343,17 @@ function specFindingIssues(
 const STATIC_LIMIT =
   "Static inspection only: the reviewer read the code and did not install dependencies, build, run tests or scripts, or start the application.";
 
-const STANDARD_LIMIT = /^(static inspection|no specification|ci (evidence|results))/i;
+const STANDARD_LIMIT = /^(static inspection|no spec|ci (evidence|results))/i;
 
 export function reportResult(
   report: AgentReport,
-  { facts, reads, sessions }: { facts: ReviewFacts; reads: ReadEntry[]; sessions: string[] },
+  { facts, reads, sessions, input }: ResultContext<PullRequestTaskRequest, ReviewFacts>,
 ): ReviewReportFields {
-  const { snapshot, requirements } = facts;
+  const { snapshot } = facts;
   const inspection = inspectionOf(reads, facts, report.depth);
-  const sources = sourceRecords(requirements, reads, report);
-  const applied = sources.some((entry) => entry.assessment?.use === "applied");
-  const limitations = [STATIC_LIMIT, ...specStatements(requirements, sources, applied)];
+  const specification = specificationOf(facts, reads, report, input.request.trigger);
+  const performed = specification?.spec.status === "present";
+  const limitations = [STATIC_LIMIT, ...specStatements(specification)];
   if (!snapshot.ci) {
     limitations.push(
       `CI results were not available: ${snapshot.ciUnavailable ?? "none could be read"}`,
@@ -430,22 +367,17 @@ export function reportResult(
   for (const limit of report.limitations) {
     if (!STANDARD_LIMIT.test(limit.trim()) && !limitations.includes(limit)) limitations.push(limit);
   }
-  const urls = new Map(requirements.sources.map((entry) => [entry.id, entry.url]));
   return {
     verdict: report.verdict,
     confidence: report.confidence,
     explanation: report.explanation,
     ...(report.summary ? { summary: report.summary } : {}),
-    coverage: { standards: "performed", spec: applied ? "performed" : "unavailable" },
+    coverage: { standards: "performed", spec: performed ? "performed" : "unavailable" },
     findings: report.findings.map((finding) => ({
       ...finding,
       ...(finding.requirement && !finding.source
         ? {
-            source:
-              `${finding.requirement.source} (${urls.get(finding.requirement.source) ?? "?"}): "${finding.requirement.quote}"`.slice(
-                0,
-                500,
-              ),
+            source: `${finding.requirement.source}: "${finding.requirement.quote}"`.slice(0, 500),
           }
         : {}),
     })),
@@ -457,99 +389,51 @@ export function reportResult(
       ? [{ kind: "ci", source: snapshot.ci.source, summary: snapshot.ci.summary }]
       : [],
     ...(report.assessments ? { assessments: report.assessments } : {}),
-    ...(sources.length > 0
-      ? {
-          specification: {
-            ...(report.specification && applied ? { scope: report.specification.scope } : {}),
-            ...(requirements.description ? { description: descriptionRecord(requirements) } : {}),
-            sources,
-          },
-        }
-      : {}),
+    ...(specification ? { specification } : {}),
     ...(report.contradictions?.length ? { contradictions: report.contradictions } : {}),
   };
 }
 
-function descriptionRecord({ description }: RetrievedRequirements) {
-  if (!description) return undefined;
-  return description.status === "retrieved"
-    ? {
-        status: "retrieved" as const,
-        version: { updatedAt: description.updatedAt, sha256: description.sha256 },
-      }
-    : { status: "unavailable" as const, detail: description.detail };
-}
-
-function sourceRecords(
-  requirements: RetrievedRequirements,
+function specificationOf(
+  { requirements }: ReviewFacts,
   reads: ReadEntry[],
   report: AgentReport,
-): RequirementSource[] {
-  const read = requirementReads(reads, requirements);
-  return requirements.sources.map(({ text: _, ...source }) => {
-    const assessment = report.specification?.sources.find((entry) => entry.id === source.id);
-    return {
-      ...source,
-      ...(source.status === "retrieved" ? { read: read.get(source.id) ?? "none" } : {}),
-      ...(source.status === "retrieved" && assessment
-        ? { assessment: { use: assessment.assessment, detail: assessment.detail } }
-        : {}),
-    };
-  });
+  trigger: TaskTrigger,
+): ReviewSpecification | undefined {
+  const { spec } = requirements;
+  if (spec === undefined) {
+    return trigger.kind === "manual"
+      ? { spec: { status: "absent", confirmedBy: trigger.sender } }
+      : undefined;
+  }
+  return {
+    ...(report.specification ? { scope: report.specification.scope } : {}),
+    spec: {
+      status: "present",
+      sha256: createHash("sha256").update(spec).digest("hex"),
+      bytes: Buffer.byteLength(spec),
+      read: specRead(reads),
+    },
+  };
 }
 
 const GENERAL_ONLY =
-  "this is a general review against the repository's own rules and engineering correctness, not a spec review";
+  "This is a general review against the repository's own rules and engineering correctness, not a spec review.";
 
-const NO_SPECIFICATION = `No specification is linked to this PR: ${GENERAL_ONLY}.`;
-
-function specStatements(
-  requirements: RetrievedRequirements,
-  sources: RequirementSource[],
-  applied: boolean,
-): string[] {
-  if (sources.length === 0) return [NO_SPECIFICATION];
-  const label = (source: RequirementSource) => `${source.id} (${source.url})`;
-  const statements: string[] = [];
-  const retrieved = sources.filter((source) => source.status === "retrieved");
-  if (retrieved.length === 0) {
-    statements.push(`No linked requirement source could be read: ${GENERAL_ONLY}.`);
-  } else if (!applied) {
-    statements.push(
-      `No linked source states requirements for this change, so no spec compliance is claimed: ${GENERAL_ONLY}.`,
-    );
-  } else {
-    const used = retrieved.filter((source) => source.assessment?.use === "applied");
-    statements.push(
-      `Spec review against ${used.map(label).join(", ")} within the scope the change affects and claims to finish; requirements outside that scope were not reviewed as missing.`,
-    );
+function specStatements(specification: ReviewSpecification | undefined): string[] {
+  const spec = specification?.spec;
+  if (!spec) return [`No spec: the PR description has no ## Spec section. ${GENERAL_ONLY}`];
+  if (spec.status === "absent") {
+    return [
+      `No spec: a manual review that ${spec.confirmedBy}, a person with write access, confirmed without a spec. ${GENERAL_ONLY}`,
+    ];
   }
-  for (const source of sources) {
-    if (source.status === "inaccessible") {
-      statements.push(
-        `${label(source)} could not be read: ${source.detail}. Its requirements were not reviewed.`,
-      );
-      continue;
-    }
-    const use = source.assessment?.use;
-    if (use && use !== "applied") {
-      statements.push(
-        `${label(source)} was not reviewed against as requirements (${use}): ${source.assessment?.detail}`,
-      );
-    }
-    if (use === "applied" && source.version?.truncated) {
-      statements.push(
-        `${label(source)} was truncated at retrieval: only its first ${source.version.bytes} bytes were available.`,
-      );
-    } else if (use === "applied" && source.read !== "complete") {
-      statements.push(
-        `${label(source)} was ${source.read === "none" ? "not read" : "only partly read"} by the spec subagent.`,
-      );
-    }
-  }
-  if (requirements.description?.status === "unavailable" && retrieved.length > 0) {
+  const statements = [
+    "Spec review against SPEC within the scope the change affects and claims to finish; requirements outside that scope were not reviewed as missing.",
+  ];
+  if (spec.read !== "complete") {
     statements.push(
-      `The PR description could not be read (${requirements.description.detail}), so its stated scope was not considered.`,
+      `SPEC was ${spec.read === "none" ? "not read" : "only partly read"} by the spec subagent.`,
     );
   }
   return statements;

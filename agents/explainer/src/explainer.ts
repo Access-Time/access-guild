@@ -5,11 +5,7 @@ import {
   WALKTHROUGH_REPORT_SCHEMA,
   walkthrough,
 } from "@access-guild/contracts/walkthrough-report";
-import {
-  changedFileLines,
-  descriptionLines,
-  requirementSourceLine,
-} from "@access-guild/repository/pull-request-brief";
+import { changedFileLines, requirementLines } from "@access-guild/repository/pull-request-brief";
 import type { PullRequestTaskRequest } from "@access-guild/repository/pull-request-task";
 import { pullRequestTask } from "@access-guild/repository/pull-request-task";
 import {
@@ -56,9 +52,6 @@ function explainBrief(
     "",
     "Read the whole diff of every material file before you explain the change.",
     "",
-    requirements.sources.length > 0
-      ? `Requirement sources (read_requirement_source):\n${requirements.sources.map(requirementSourceLine).join("\n")}`
-      : "No requirement source is linked.",
-    ...descriptionLines(requirements),
+    ...requirementLines(requirements),
   ].join("\n");
 }
