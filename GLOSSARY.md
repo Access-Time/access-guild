@@ -46,7 +46,7 @@ The versioned record each task carries (`task-request/v1`): its request id, its 
 _Avoid_: Review request
 
 **Subject**:
-What a task works on, as its event source describes it. The `source` field names its shape. The only subject is `github-pull-request`: the repository, the PR, its pinned head and base, the webhook delivery and the requirement references. The hub keys its tasks by the subject's key (`github:<repository id>:pr:<number>`) and version (the head SHA). A new event source adds one subject shape in `packages/contracts/src/subjects/`, its validators in `apps/hub/src/schema/`, one entry in `apps/hub/src/schema/sources.ts` and one case in `subjectIdentity`.
+What a task works on, as its event source describes it. The `source` field names its shape. The only subject is `github-pull-request`: the repository, the PR, its pinned head and base, the webhook delivery, the PR title and description and the spec. The hub keys its tasks by the subject's key (`github:<repository id>:pr:<number>`) and version (the head SHA). A new event source adds one subject shape in `packages/contracts/src/subjects/`, its validators in `apps/hub/src/schema/`, one entry in `apps/hub/src/schema/sources.ts` and one case in `subjectIdentity`.
 
 **Explain task**:
 A Board task (`kind=explain`) to write the walkthrough of one fixed PR head. The hub admits it next to the review task, on its own. The explainer agent works it and returns a walkthrough report (`walkthrough-report/v2`). It never blocks or waits for the review.
@@ -58,9 +58,9 @@ _Avoid_: Checkout, working copy
 **Governing project rules**:
 The agent guides, coding standards, glossary and accepted ADRs on the PR's target branch. A review applies them. A PR's edits to them are reviewed, never used as the baseline.
 
-**Requirement source**:
-An issue or link the PR names as its specification, such as a closing issue. The reviewer's code reads it before the review. A source it cannot read is reported, never guessed at. A PR with no readable source gets a general review only.
-_Avoid_: Spec URL, ticket
+**Spec**:
+The text under the `## Spec` heading of the PR description, kept with the task at admission. The review checks the change against it only. The rest of the description is context, and a link in it is not a spec. The hub reads no issue tracker and no linked page. Without a spec, the hub admits no automatic review task and posts one spec notice on the PR. A person with write access then adds the section and comments `/review`, or comments `/review` to confirm a review without a spec, which is a general review.
+_Avoid_: Requirement source, ticket, spec URL
 
 **Review report**:
 The validated result of one review attempt: verdict, merge confidence, findings and limits, bound to the task, attempt and snapshot. It is accepted only when the reviewer completes the task under a valid claim. A stored report without that completion gives no right to publish.
@@ -103,7 +103,7 @@ A PR comment from a person with write access that asks for one task of the PR's 
 _Avoid_: Re-review, rerun
 
 **Manual task**:
-A task that a task command admitted. Its trigger is `manual`, so it never shares a request id with the automatic task of that head. A manual review is published as another GitHub review. A manual explain updates the PR's walkthrough comment. A new head never repeats it on its own: the PR author's write access decides whether the new head gets automatic tasks.
+A task that a task command admitted. Its trigger is `manual`, so it never shares a request id with the automatic task of that head. A manual review is published as another GitHub review. A manual review of a PR without a spec is also the confirmation of a review without a spec. A manual explain updates the PR's walkthrough comment. A new head never repeats it on its own: the PR author's write access decides whether the new head gets automatic tasks.
 _Avoid_: Re-review (it can be the first review of a PR from an author without write access)
 
 **Write access**:
@@ -119,7 +119,7 @@ _Avoid_: Bridge (the Vercel project it replaced), backend, server
 A person with access to the hub's Convex deployment, through the dashboard or a deploy key. Only a hub operator deploys the hub (by hand, or by a push to `master`, which runs the `Deploy hub` workflow), sets its environment variables and makes, lists or revokes machine keys.
 
 **Admission**:
-The hub turning a genuine, eligible event into tasks, such as a pull request event into a review task and an explain task. A pull request event is eligible only when the PR author has write access. A task command is eligible only from a person with write access. Each kind is admitted on its own and succeeds only when Board has that kind's task. A failed admission is reported to the sender, which can redeliver the event. Nothing is queued anywhere else.
+The hub turning a genuine, eligible event into tasks, such as a pull request event into a review task and an explain task. A pull request event is eligible only when the PR author has write access. Its review task also needs a spec. A task command is eligible only from a person with write access. Each kind is admitted on its own and succeeds only when Board has that kind's task. A failed admission is reported to the sender, which can redeliver the event. Nothing is queued anywhere else.
 _Avoid_: Enqueue
 
 **Repository access grant**:

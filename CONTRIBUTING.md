@@ -147,10 +147,25 @@ Say in the pull request which acceptance runs you did and which you could not do
 1. Update your branch with the latest changes from the repository's `master` branch.
 2. Review your diff. Remove generated output, debug code, credentials and unrelated changes.
 3. Push your branch to your fork and open a pull request against `master`.
-4. Give the pull request a clear title. Describe the problem and the resulting behavior. Link the issue and the approval comment, or explain why the change is a straightforward correction.
+4. Give the pull request a clear title. Describe the problem and the resulting behavior. Put the approved spec under the `## Spec` heading (see [The spec section](#the-spec-section)). Link the issue and the approval comment, or explain why the change is a straightforward correction.
 5. List the checks you ran and their results. Explain any skipped or failing checks.
 6. Respond to review comments and keep the pull request description current as the change evolves.
 
 Small pull requests are easier to review. Use a draft pull request when you want feedback before the work is complete.
+
+### The spec section
+
+The reviewer checks the change against the spec. The spec is the text under the `## Spec` heading of the pull request description. Paste the approved spec there, for example the scope that the maintainer approved in the issue. A short text is enough for a small change. A link is context, not a spec: the hub reads no issue and no linked page.
+
+- The heading is `## Spec`, in any case. The section ends at the next `#` or `##` heading. HTML comments, such as the template's placeholder, do not count.
+- The hub keeps the spec with the task when it admits the task. An edit to the description after that does not change a running review.
+- The rest of the description is context for the reviewer and the explainer, not a requirement.
+
+When the description has no spec, the automatic review does not run. The walkthrough still runs. The hub posts one spec notice on the pull request. To continue, do one of these:
+
+- Add the approved spec under a `## Spec` heading in the description, then comment `/review`.
+- As a person with write access, comment `/review` to confirm a review without a spec. The review is then a general review, and it says who confirmed it.
+
+Only a person with write access can run `/review`. A contributor without write access adds the section and asks a person with write access to comment `/review`.
 
 A merge to `master` deploys the hub: the `Deploy hub` workflow runs CI again, then deploys the functions to the hub's production deployment. Manual deployments of the hub, changes to its environment variables or machine keys, GitHub App changes and writes to the hosted Board are maintainer tasks.
