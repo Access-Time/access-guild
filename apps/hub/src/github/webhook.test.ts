@@ -45,7 +45,9 @@ beforeEach(() => {
   t = hubTest();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await t.finishInProgressScheduledFunctions();
   disconnectGitHubDouble();
 });
 
@@ -109,7 +111,6 @@ describe("signed pull request deliveries", () => {
           fromFork: false,
           checkoutRef: "refs/pull/12/head",
         },
-        requirements: [],
       },
     };
     expect(review).toMatchObject({
@@ -857,60 +858,6 @@ describe("review retry", () => {
     expect(retry).toMatchObject({ state: "canceled", supersededBy: { version: "c".repeat(40) } });
     const failed = (await tasksOf("review")).find((task) => task.key === REVIEW_KEY);
     expect(failed).toMatchObject({ state: "failed", supersededBy: { version: "c".repeat(40) } });
-  });
-});
-
-describe("requirement references", () => {
-  async function admittedRequirements(body: string | null) {
-    github.addPullRequest({ ...OPENED, body });
-    const response = await deliver(t, pullRequestEvent(OPENED));
-    expect(response.status).toBe(202);
-    const [explain] = await tasksOf("explain");
-    return explain?.request.subject.requirements;
-  }
-
-  it("keeps issues the PR closes and links it labels as specifications", async () => {
-    const body = [
-      "Adds retry to payments.",
-      "",
-      "Closes #5, fixes acme/api#7 and resolves https://github.com/acme/docs/issues/9",
-      "Spec: https://notion.so/acme/Payments-retry-123",
-      "See the [requirements](https://docs.acme.dev/payments/retry.md) for details.",
-      "Unrelated: https://example.com/cat.gif",
-    ].join("\n");
-
-    expect(await admittedRequirements(body)).toEqual([
-      {
-        kind: "issue",
-        repository: "acme/web",
-        number: 5,
-        url: "https://github.com/acme/web/issues/5",
-      },
-      {
-        kind: "issue",
-        repository: "acme/api",
-        number: 7,
-        url: "https://github.com/acme/api/issues/7",
-      },
-      {
-        kind: "issue",
-        repository: "acme/docs",
-        number: 9,
-        url: "https://github.com/acme/docs/issues/9",
-      },
-      { kind: "link", url: "https://notion.so/acme/Payments-retry-123" },
-      { kind: "link", url: "https://docs.acme.dev/payments/retry.md" },
-    ]);
-  });
-
-  it("admits PRs without a description or any identified specification", async () => {
-    expect(await admittedRequirements(null)).toEqual([]);
-  });
-
-  it("keeps a bounded number of references from an oversized description", async () => {
-    const body = Array.from({ length: 40 }, (_, n) => `Closes #${n + 1}`).join("\n");
-
-    expect(await admittedRequirements(body)).toHaveLength(10);
   });
 });
 

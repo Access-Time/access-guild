@@ -24,7 +24,7 @@ import {
 import type { GitHubConfig } from "./github-config.ts";
 import type { ApprovalScope } from "./obsolete-approvals.ts";
 import { isRepositoryEnabled } from "./repository-policy.ts";
-import { requirementReferences, specSection } from "./requirements.ts";
+import { specSection } from "./requirements.ts";
 import { gateSpec } from "./spec-gate.ts";
 import { gitHubPullRequestIdentity } from "./subject.ts";
 import { hasWriteAccess, WRITE_ACCESS_TOKEN_PERMISSIONS } from "./write-access.ts";
@@ -131,7 +131,6 @@ function pullRequestSubject(intake: AdmissionIntake, pr: PullRequestState): GitH
       fromFork: pr.head.repositoryId !== repository.id,
       checkoutRef: `refs/pull/${pr.number}/head`,
     },
-    requirements: requirementReferences(pr.body, repository.fullName),
     description: { title: pr.title, body: pr.body ?? "" },
     ...withSpec(specSection(pr.body)),
   };
