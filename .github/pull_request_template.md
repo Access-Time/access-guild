@@ -4,7 +4,7 @@
 
 ## Spec
 
-<!-- Paste the approved spec or ticket text here. A short ticket text is enough for a small change. The review checks the change against this section only. -->
+<!-- Paste the approved spec here. A short text is enough for a small change. The review checks the change against this section only. Without it, the automatic review does not run. See CONTRIBUTING.md#the-spec-section. -->
 
 ## Issue and approval
 

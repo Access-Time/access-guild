@@ -1,6 +1,6 @@
 # The PR description holds the spec
 
-Status: accepted. Not yet implemented.
+Status: accepted. Implemented.
 
 The spec of a PR is the text under the `## Spec` heading of its description. The review checks the change against that text only. The hub reads the description when it admits a task, and the task keeps that text. The hub reads no issue tracker and no linked page. A link in the description is context, not a spec.
 

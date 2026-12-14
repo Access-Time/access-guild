@@ -40,7 +40,7 @@ On any PR, a person with write access can comment `/explain` to write the walkth
 
 1. The Board worker code claims the explain task.
 2. It pins one snapshot for the attempt: the PR head, the target branch and the diff between them. This step is the same as in the reviewer.
-3. It writes the PR description and its spec from the task's subject to the attempt. The hub kept both when it admitted the task. This step is the same as in the reviewer. The worker makes no GitHub or web call for them.
+3. It writes the PR description and its spec from the task's subject to the attempt. The hub kept both when it admitted the task. This step is the same as in the reviewer. The worker makes no GitHub or web call for them. The agent reads the spec as `SPEC` and the title and description as `PR`.
 4. It opens one Eve session with the `explainer` agent. The agent has no subagents. The session must return the walkthrough as one Markdown field, `body`.
 5. The code checks the walkthrough. It never rewrites it.
 6. The code binds the walkthrough to the task, the attempt and the snapshot. It uploads it to the hub as one `walkthrough-report/v2` file and completes the task.
