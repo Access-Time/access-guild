@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseReviewReport, REVIEW_REPORT_SCHEMA, type ReviewReport } from "./review-report.ts";
+import {
+  parseReviewReport,
+  parseStoredReviewReport,
+  REVIEW_REPORT_SCHEMA,
+  type ReviewFinding,
+  type ReviewReport,
+  readPreviousReview,
+} from "./review-report.ts";
 
 const HEAD = "a".repeat(40);
 const report: ReviewReport = {
@@ -371,5 +378,193 @@ describe("review report with a spec review", () => {
         specification: { ...specReport.specification, sources: [retrieved, retrieved] },
       }),
     ).toThrow(/R1/);
+  });
+});
+
+describe("review report with follow-ups on a previous review", () => {
+  const carried: ReviewFinding = {
+    axis: "standards",
+    severity: "blocking",
+    title: "Zero refund still accepted for partial refunds",
+    detail: "Full refunds now reject zero; partial refunds still pass it to the provider.",
+    location: { path: "src/payments.py", line: 51 },
+    source: "AGENTS.md: validate money at the boundary",
+    earlier: "E1",
+  };
+  const followedUp: ReviewReport = {
+    ...report,
+    findings: [carried],
+    resolved: [{ earlier: "E2", reason: "The amount is now validated at the boundary." }],
+    withdrawn: [{ earlier: "E3", reason: "The helper is used only in tests." }],
+  };
+
+  it("is version v2 of the review report contract", () => {
+    expect(REVIEW_REPORT_SCHEMA).toBe("access-guild.review-report/v2");
+  });
+
+  it("reads back carried, resolved and withdrawn follow-ups exactly", () => {
+    expect(parseReviewReport(JSON.parse(JSON.stringify(followedUp)))).toEqual(followedUp);
+  });
+
+  it("accepts a FAIL whose only blocking finding is a carried finding", () => {
+    expect(parseReviewReport({ ...followedUp, findings: [carried] }).verdict).toBe("FAIL");
+  });
+
+  it("refuses a PASS that keeps a carried blocking finding", () => {
+    expect(() => parseReviewReport({ ...followedUp, verdict: "PASS" })).toThrow(/PASS/);
+  });
+
+  it("counts a carried blocking finding for its axis result", () => {
+    expect(() =>
+      parseReviewReport({
+        ...followedUp,
+        assessments: { standards: { verdict: "PASS", rationale: "Fine." } },
+      }),
+    ).toThrow(/standards result with a blocking standards finding must be FAIL/);
+    expect(
+      parseReviewReport({
+        ...followedUp,
+        assessments: { standards: { verdict: "FAIL", rationale: "Still accepts zero." } },
+      }).assessments?.standards?.verdict,
+    ).toBe("FAIL");
+  });
+
+  it("refuses a follow-up that names no earlier finding id", () => {
+    for (const earlier of ["1", "E0", "F1", "e1"]) {
+      expect(() =>
+        parseReviewReport({ ...followedUp, findings: [{ ...carried, earlier }] }),
+      ).toThrow();
+      expect(() =>
+        parseReviewReport({ ...followedUp, resolved: [{ earlier, reason: "Fixed." }] }),
+      ).toThrow();
+    }
+  });
+
+  it("refuses a resolved or withdrawn entry without a one-line reason", () => {
+    for (const reason of ["", "Fixed.\nAlso renamed."]) {
+      expect(() =>
+        parseReviewReport({ ...followedUp, withdrawn: [{ earlier: "E3", reason }] }),
+      ).toThrow();
+    }
+  });
+
+  it("refuses two follow-ups for one earlier finding", () => {
+    expect(() =>
+      parseReviewReport({
+        ...followedUp,
+        resolved: [{ earlier: "E1", reason: "Fixed." }],
+      }),
+    ).toThrow(/E1/);
+  });
+
+  it("refuses a report that still names the v1 contract", () => {
+    expect(() =>
+      parseReviewReport({ ...report, schema: "access-guild.review-report/v1" }),
+    ).toThrow();
+  });
+});
+
+describe("stored review report read as a previous review", () => {
+  const note: ReviewFinding = {
+    axis: "standards",
+    severity: "note",
+    title: "Refund helper is untested",
+    detail: "No test covers the partial refund branch.",
+    source: "CODING_STANDARDS.md: test behavior at public seams",
+  };
+  const v1 = JSON.parse(
+    JSON.stringify({
+      ...report,
+      schema: "access-guild.review-report/v1",
+      findings: [...report.findings, note],
+    }),
+  );
+  const v2: ReviewReport = {
+    ...report,
+    findings: [
+      { ...note, earlier: "E2" },
+      {
+        axis: "standards",
+        severity: "blocking",
+        title: "Refund reversal is not idempotent",
+        detail: "A retried webhook reverses the charge twice.",
+        location: { path: "src/payments.py", line: 77, endLine: 80 },
+        source: "AGENTS.md: webhooks are retried",
+      },
+    ],
+    resolved: [{ earlier: "E1", reason: "Zero amounts are now rejected." }],
+  };
+
+  it("reads a v1 report's findings in report order as E1 to En", () => {
+    expect(readPreviousReview(v1)).toEqual({
+      headSha: HEAD,
+      findings: [
+        {
+          id: "E1",
+          axis: "standards",
+          severity: "blocking",
+          title: "Zero refund accepted",
+          detail: "A zero amount reaches the payment provider.",
+          location: { path: "src/payments.py", line: 42 },
+        },
+        {
+          id: "E2",
+          axis: "standards",
+          severity: "note",
+          title: "Refund helper is untested",
+          detail: "No test covers the partial refund branch.",
+        },
+      ],
+    });
+  });
+
+  it("reads a v2 report's findings, carried ones included, and not its closed follow-ups", () => {
+    expect(readPreviousReview(JSON.parse(JSON.stringify(v2)))).toEqual({
+      headSha: HEAD,
+      findings: [
+        {
+          id: "E1",
+          axis: "standards",
+          severity: "note",
+          title: "Refund helper is untested",
+          detail: "No test covers the partial refund branch.",
+        },
+        {
+          id: "E2",
+          axis: "standards",
+          severity: "blocking",
+          title: "Refund reversal is not idempotent",
+          detail: "A retried webhook reverses the charge twice.",
+          location: { path: "src/payments.py", line: 77, endLine: 80 },
+        },
+      ],
+    });
+  });
+
+  it("reads a review without findings as a previous review with no earlier findings", () => {
+    const passed = {
+      ...report,
+      verdict: "PASS",
+      confidence: { score: 4, rationale: "Small and covered." },
+      findings: [],
+    };
+    expect(readPreviousReview(passed).findings).toEqual([]);
+  });
+
+  it("refuses a stored report that breaks its contract", () => {
+    expect(() => readPreviousReview({ ...v1, verdict: "PASS" })).toThrow(/PASS/);
+    expect(() => readPreviousReview({ ...v1, schema: "access-guild.review-report/v3" })).toThrow();
+  });
+
+  it("refuses follow-ups in a v1 report", () => {
+    expect(() =>
+      parseStoredReviewReport({ ...v1, resolved: [{ earlier: "E1", reason: "Fixed." }] }),
+    ).toThrow(/v1/);
+    expect(() => parseStoredReviewReport({ ...v1, withdrawn: [] })).toThrow(/v1/);
+  });
+
+  it("accepts both versions as stored reports", () => {
+    expect(parseStoredReviewReport(v1).schema).toBe("access-guild.review-report/v1");
+    expect(parseStoredReviewReport(JSON.parse(JSON.stringify(v2)))).toEqual(v2);
   });
 });
