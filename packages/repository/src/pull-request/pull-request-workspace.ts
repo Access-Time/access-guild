@@ -41,8 +41,16 @@ export interface WorkspaceDir {
 export interface PullRequestWorkspaceAt {
   root: string;
   sourceFor: RepositorySourceFor;
+  board?: BoardClient;
   fetchPage?: PublicPageFetch;
 }
+
+export interface FactsContext {
+  input: AttemptInput<PullRequestTaskRequest>;
+  board?: BoardClient;
+}
+
+type FactsOf<Facts> = (pullRequest: PullRequestFacts, context: FactsContext) => Promise<Facts>;
 
 export interface PullRequestWorkspace<Facts> extends AgentWorkspace<PullRequestTaskRequest, Facts> {
   dir(env?: NodeJS.ProcessEnv): string;
@@ -51,15 +59,20 @@ export interface PullRequestWorkspace<Facts> extends AgentWorkspace<PullRequestT
 }
 
 export function pullRequestWorkspace<Facts>(
-  options: WorkspaceDir & { facts(pullRequest: PullRequestFacts): Promise<Facts> },
+  options: WorkspaceDir & { facts: FactsOf<Facts> },
 ): PullRequestWorkspace<Facts>;
 export function pullRequestWorkspace(options: WorkspaceDir): PullRequestWorkspace<PullRequestFacts>;
 export function pullRequestWorkspace<Facts>(
-  options: WorkspaceDir & { facts?(pullRequest: PullRequestFacts): Promise<Facts> },
+  options: WorkspaceDir & { facts?: FactsOf<Facts> },
 ): PullRequestWorkspace<Facts | PullRequestFacts> {
   const facts = options.facts ?? (async (pullRequest: PullRequestFacts) => pullRequest);
   const dir = (env: NodeJS.ProcessEnv = process.env) => env[options.setting] ?? options.dir;
-  const at = ({ root, sourceFor, fetchPage = publicPageFetcher() }: PullRequestWorkspaceAt) => {
+  const at = ({
+    root,
+    sourceFor,
+    board,
+    fetchPage = publicPageFetcher(),
+  }: PullRequestWorkspaceAt) => {
     const workspace = attemptWorkspace(root);
     const reads = readLog(root);
     return {
@@ -68,7 +81,7 @@ export function pullRequestWorkspace<Facts>(
         const snapshot = await prepareSnapshot(workspace, input, source);
         const changed = await changedFiles(snapshot);
         const requirements = await retrieveAttemptRequirements(workspace, input, source, fetchPage);
-        return facts({ snapshot, changed, requirements });
+        return facts({ snapshot, changed, requirements }, { input, ...(board ? { board } : {}) });
       },
       reads: (attemptId: string) => reads.load(attemptId),
     };
@@ -77,7 +90,7 @@ export function pullRequestWorkspace<Facts>(
     dir,
     at,
     open: (env: NodeJS.ProcessEnv, { board }: AgentAccess) =>
-      at({ root: dir(env), sourceFor: hubSourceFor(board) }),
+      at({ root: dir(env), sourceFor: hubSourceFor(board), board }),
     sweep: async (env, signal) => sweepSummary(await attemptWorkspace(dir(env)).sweep({ signal })),
   };
 }

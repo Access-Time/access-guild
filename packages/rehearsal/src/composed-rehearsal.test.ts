@@ -213,7 +213,7 @@ const startReviewer: StartWorker = (board, root, eve) => {
     type: agentTaskType(reviewer),
     run: agentAttempt(reviewer, {
       sessions,
-      workspace: reviewWorkspace.at({ root, sourceFor: throughHub(board) }),
+      workspace: reviewWorkspace.at({ root, sourceFor: throughHub(board), board }),
     }),
     log,
     retryDelayMs: 0,
@@ -327,7 +327,17 @@ const incompleteReview = {
   limitations: ["src/generated.ts is binary and was not inspected."],
 };
 
-const incompleteReviewTurn: ScriptedTurn = { ...reviewTurn, result: incompleteReview };
+const carryingEarlierFinding = (report: Pick<typeof review, "findings">) => ({
+  ...report,
+  findings: report.findings.map((finding) => ({ ...finding, earlier: "E1" })),
+});
+
+const incompleteReviewTurn: ScriptedTurn = {
+  ...reviewTurn,
+  result: carryingEarlierFinding(incompleteReview),
+};
+
+const followUpReviewTurn: ScriptedTurn = { ...reviewTurn, result: carryingEarlierFinding(review) };
 
 function reviewSessions(...turns: ScriptedTurn[]) {
   const order: string[] = [];
@@ -485,7 +495,7 @@ describe("a /review comment on a reviewed pull request", () => {
   it("lets a push supersede an open manual review and publishes only the new head's review", async () => {
     openPullRequest();
     const manualReview = gate();
-    const sessions = reviewSessions(reviewTurn, reviewTurn, reviewTurn);
+    const sessions = reviewSessions(reviewTurn, followUpReviewTurn, followUpReviewTurn);
     await startAgent(
       "reviewer",
       sessions.script,
