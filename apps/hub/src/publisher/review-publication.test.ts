@@ -118,19 +118,6 @@ describe("publishing a completed review task", () => {
     ]);
   });
 
-  it("publishes a review completed with a v1 review report while reviewers update", async () => {
-    const { task } = await published({
-      report: (bound) => ({
-        ...failingReviewReport(bound),
-        schema: "access-guild.review-report/v1",
-      }),
-    });
-
-    const [review] = reviewsOnPr();
-    expect(review?.body).toContain("## ❌ Failed: Zero refund accepted");
-    expect(task.publication?.status).toBe("published");
-  });
-
   it("publishes a passing review as an approval", async () => {
     const { task } = await published({ report: passing });
 

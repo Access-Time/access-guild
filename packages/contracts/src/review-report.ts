@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { externalEvidence, reportBinding } from "./report-binding.ts";
 
-export const REVIEW_REPORT_SCHEMA = "access-guild.review-report/v2";
-export const REVIEW_REPORT_SCHEMA_V1 = "access-guild.review-report/v1";
+export const REVIEW_REPORT_SCHEMA = "access-guild.review-report/v1";
 
 const MAX_TEXT = 4000;
 const text = (max = MAX_TEXT) => z.string().trim().min(1).max(max);
@@ -153,7 +152,7 @@ export const ruleChange = z
 
 const reviewReportFields = z
   .object({
-    schema: z.enum([REVIEW_REPORT_SCHEMA, REVIEW_REPORT_SCHEMA_V1]),
+    schema: z.literal(REVIEW_REPORT_SCHEMA),
     binding: reportBinding,
     verdict: z.enum(["PASS", "FAIL", "INCOMPLETE"]),
     confidence: z.object({ score: z.number().int().min(1).max(5), rationale: text() }).strict(),
@@ -184,17 +183,7 @@ const reviewReportFields = z
 
 type ReviewReportFields = z.infer<typeof reviewReportFields>;
 
-export const reviewReport = reviewReportFields
-  .extend({ schema: z.literal(REVIEW_REPORT_SCHEMA) })
-  .superRefine(reportRules);
-
-export const storedReviewReport = reviewReportFields.superRefine((report, ctx) => {
-  reportRules(report, ctx);
-  const followUps = followUpIds(report).length > 0 || report.resolved || report.withdrawn;
-  if (report.schema === REVIEW_REPORT_SCHEMA_V1 && followUps) {
-    ctx.addIssue({ code: "custom", message: "a v1 review report has no follow-ups" });
-  }
-});
+export const reviewReport = reviewReportFields.superRefine(reportRules);
 
 function followUpIds(report: ReviewReportFields): string[] {
   return [
@@ -330,7 +319,6 @@ function reportRules(report: ReviewReportFields, ctx: z.RefinementCtx): void {
 }
 
 export type ReviewReport = z.infer<typeof reviewReport>;
-export type StoredReviewReport = z.infer<typeof storedReviewReport>;
 export type ReviewFinding = z.infer<typeof reviewFinding>;
 export type ReviewInspection = z.infer<typeof reviewInspection>;
 export type RuleChange = z.infer<typeof ruleChange>;
@@ -349,7 +337,7 @@ export const earlierFinding = z
   })
   .strict();
 
-export const previousReviewReport = storedReviewReport.transform((report) => ({
+export const previousReviewReport = reviewReport.transform((report) => ({
   headSha: report.binding.pullRequest.headSha,
   findings: report.findings.map(
     ({ axis, severity, title, detail, location }, index): EarlierFinding => ({
@@ -368,10 +356,6 @@ export type PreviousReviewReport = z.infer<typeof previousReviewReport>;
 
 export function parseReviewReport(value: unknown): ReviewReport {
   return reviewReport.parse(value);
-}
-
-export function parseStoredReviewReport(value: unknown): StoredReviewReport {
-  return storedReviewReport.parse(value);
 }
 
 export function readPreviousReview(value: unknown): PreviousReviewReport {

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   parseReviewReport,
-  parseStoredReviewReport,
   REVIEW_REPORT_SCHEMA,
   type ReviewFinding,
   type ReviewReport,
@@ -398,10 +397,6 @@ describe("review report with follow-ups on a previous review", () => {
     withdrawn: [{ earlier: "E3", reason: "The helper is used only in tests." }],
   };
 
-  it("is version v2 of the review report contract", () => {
-    expect(REVIEW_REPORT_SCHEMA).toBe("access-guild.review-report/v2");
-  });
-
   it("reads back carried, resolved and withdrawn follow-ups exactly", () => {
     expect(parseReviewReport(JSON.parse(JSON.stringify(followedUp)))).toEqual(followedUp);
   });
@@ -456,15 +451,9 @@ describe("review report with follow-ups on a previous review", () => {
       }),
     ).toThrow(/E1/);
   });
-
-  it("refuses a report that still names the v1 contract", () => {
-    expect(() =>
-      parseReviewReport({ ...report, schema: "access-guild.review-report/v1" }),
-    ).toThrow();
-  });
 });
 
-describe("stored review report read as a previous review", () => {
+describe("review report read as a previous review", () => {
   const note: ReviewFinding = {
     axis: "standards",
     severity: "note",
@@ -472,14 +461,8 @@ describe("stored review report read as a previous review", () => {
     detail: "No test covers the partial refund branch.",
     source: "CODING_STANDARDS.md: test behavior at public seams",
   };
-  const v1 = JSON.parse(
-    JSON.stringify({
-      ...report,
-      schema: "access-guild.review-report/v1",
-      findings: [...report.findings, note],
-    }),
-  );
-  const v2: ReviewReport = {
+  const first = JSON.parse(JSON.stringify({ ...report, findings: [...report.findings, note] }));
+  const followingUp: ReviewReport = {
     ...report,
     findings: [
       { ...note, earlier: "E2" },
@@ -495,8 +478,8 @@ describe("stored review report read as a previous review", () => {
     resolved: [{ earlier: "E1", reason: "Zero amounts are now rejected." }],
   };
 
-  it("reads a v1 report's findings in report order as E1 to En", () => {
-    expect(readPreviousReview(v1)).toEqual({
+  it("reads a report's findings in report order as E1 to En", () => {
+    expect(readPreviousReview(first)).toEqual({
       headSha: HEAD,
       findings: [
         {
@@ -518,8 +501,8 @@ describe("stored review report read as a previous review", () => {
     });
   });
 
-  it("reads a v2 report's findings, carried ones included, and not its closed follow-ups", () => {
-    expect(readPreviousReview(JSON.parse(JSON.stringify(v2)))).toEqual({
+  it("reads a report's findings, carried ones included, and not its closed follow-ups", () => {
+    expect(readPreviousReview(JSON.parse(JSON.stringify(followingUp)))).toEqual({
       headSha: HEAD,
       findings: [
         {
@@ -552,19 +535,9 @@ describe("stored review report read as a previous review", () => {
   });
 
   it("refuses a stored report that breaks its contract", () => {
-    expect(() => readPreviousReview({ ...v1, verdict: "PASS" })).toThrow(/PASS/);
-    expect(() => readPreviousReview({ ...v1, schema: "access-guild.review-report/v3" })).toThrow();
-  });
-
-  it("refuses follow-ups in a v1 report", () => {
+    expect(() => readPreviousReview({ ...first, verdict: "PASS" })).toThrow(/PASS/);
     expect(() =>
-      parseStoredReviewReport({ ...v1, resolved: [{ earlier: "E1", reason: "Fixed." }] }),
-    ).toThrow(/v1/);
-    expect(() => parseStoredReviewReport({ ...v1, withdrawn: [] })).toThrow(/v1/);
-  });
-
-  it("accepts both versions as stored reports", () => {
-    expect(parseStoredReviewReport(v1).schema).toBe("access-guild.review-report/v1");
-    expect(parseStoredReviewReport(JSON.parse(JSON.stringify(v2)))).toEqual(v2);
+      readPreviousReview({ ...first, schema: "access-guild.review-report/v2" }),
+    ).toThrow();
   });
 });

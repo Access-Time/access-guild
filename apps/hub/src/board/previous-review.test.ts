@@ -1,4 +1,3 @@
-import { REVIEW_REPORT_SCHEMA_V1 } from "@access-guild/contracts/review-report";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../../convex/_generated/api.js";
 import { claimAs, type HeldTask, heldTask, storedTask } from "../../testing/board.ts";
@@ -122,23 +121,6 @@ describe("Previous review", () => {
       findings: EARLIER_FINDINGS,
     });
     expect(previous.url).toMatch(/^https:\/\/github\.com\/acme\/web\/pull\/12#pullrequestreview-/);
-  });
-
-  it("reads a v1 report as a Previous review", async () => {
-    const previous = await publishedReview({
-      report: (bound: ReportBound) => ({
-        ...failingReviewReport(bound),
-        schema: REVIEW_REPORT_SCHEMA_V1,
-      }),
-    });
-
-    const held = await claimedReview();
-
-    expect(await previousReviewFor(held)).toEqual({
-      headSha: HEAD,
-      url: previous.url,
-      findings: EARLIER_FINDINGS,
-    });
   });
 
   it("is the latest published review across heads", async () => {

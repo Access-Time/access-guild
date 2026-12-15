@@ -4,7 +4,7 @@ import {
   sameBinding,
   taskBinding,
 } from "@access-guild/contracts/report-binding";
-import { type StoredReviewReport, storedReviewReport } from "@access-guild/contracts/review-report";
+import { type ReviewReport, reviewReport } from "@access-guild/contracts/review-report";
 import {
   type WalkthroughReport,
   walkthroughReport,
@@ -65,9 +65,9 @@ type KindSpec<Report extends { binding: ReportBinding }> = {
   targetRepository: string;
 };
 
-const REVIEW: KindSpec<StoredReviewReport> = {
+const REVIEW: KindSpec<ReviewReport> = {
   name: "review report",
-  schema: storedReviewReport,
+  schema: reviewReport,
   marker: ({ taskId, result }) => publicationMarker(taskId, result.attempt, result.sha256),
   publish: async (report, target, { previousReview }) =>
     publishReview(report, target, await followUpsOf(report, previousReview)),

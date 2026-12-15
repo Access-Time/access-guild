@@ -1,6 +1,6 @@
 import type { TaskKind } from "@access-guild/contracts/agent-roles";
 import { sameBinding, taskBinding } from "@access-guild/contracts/report-binding";
-import { type StoredReviewReport, storedReviewReport } from "@access-guild/contracts/review-report";
+import { type ReviewReport, reviewReport } from "@access-guild/contracts/review-report";
 import type { TaskRequest } from "@access-guild/contracts/task-request";
 import { walkthroughReport } from "@access-guild/contracts/walkthrough-report";
 import type { Infer } from "convex/values";
@@ -26,7 +26,7 @@ export type ReportExpectation = {
 };
 
 const CONTRACTS = {
-  review: { name: "review report", schema: storedReviewReport },
+  review: { name: "review report", schema: reviewReport },
   explain: { name: "walkthrough report", schema: walkthroughReport },
 } as const satisfies Record<TaskKind, { name: string; schema: unknown }>;
 
@@ -79,7 +79,7 @@ function parseJson(bytes: Uint8Array): unknown {
   }
 }
 
-function reviewSummaryOf(report: StoredReviewReport): ReviewSummary {
+function reviewSummaryOf(report: ReviewReport): ReviewSummary {
   const counts = new Map<string, number>();
   for (const { severity } of report.findings) {
     counts.set(severity, (counts.get(severity) ?? 0) + 1);

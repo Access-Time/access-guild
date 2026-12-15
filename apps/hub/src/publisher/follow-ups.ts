@@ -1,4 +1,4 @@
-import type { ReviewFinding, StoredReviewReport } from "@access-guild/contracts/review-report";
+import type { ReviewFinding, ReviewReport } from "@access-guild/contracts/review-report";
 import type { PreviousReview } from "../board/previous-review.ts";
 import { withheld } from "./publication-target.ts";
 
@@ -14,7 +14,7 @@ export interface FollowUps {
 export type PreviousReviewLookup = () => Promise<PreviousReview | null>;
 
 export async function followUpsOf(
-  report: StoredReviewReport,
+  report: ReviewReport,
   lookup: PreviousReviewLookup,
 ): Promise<FollowUps | undefined> {
   const stillOpen = report.findings.filter((finding) => finding.earlier !== undefined);
