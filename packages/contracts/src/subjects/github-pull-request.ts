@@ -12,6 +12,20 @@ const httpsUrl = z
   .refine((url) => !/[\s`]/.test(url), "URL without whitespace or backticks");
 const repositoryFullName = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
 
+const MAX_REQUIREMENT_REFERENCES = 10;
+
+const requirementReference = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("issue"),
+      repository: repositoryFullName,
+      number: positiveId,
+      url: httpsUrl,
+    })
+    .strict(),
+  z.object({ kind: z.literal("link"), url: httpsUrl }).strict(),
+]);
+
 export const gitHubPullRequest = z
   .object({
     source: z.literal(GITHUB_PULL_REQUEST),
@@ -43,7 +57,7 @@ export const gitHubPullRequest = z
       .strict(),
     description: z.object({ title: z.string(), body: z.string() }).strict().exactOptional(),
     spec: z.string().min(1).exactOptional(),
-    requirements: z.array(z.any()).exactOptional(),
+    requirements: z.array(requirementReference).max(MAX_REQUIREMENT_REFERENCES).exactOptional(),
   })
   .strict();
 

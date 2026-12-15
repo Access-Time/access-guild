@@ -339,6 +339,8 @@ Pause the agents before an update. The pause is kept across restarts and reboots
 
 To update the hub, merge to `master`, or run `pnpm factory hub-deploy` again. Tasks, events and machine keys stay.
 
+When a change adds a field to the task request, update the agents before you deploy the hub. The task request is strict, so an agent of the older version refuses a task with a field it does not know. The Board then fails that task, and nothing retries it.
+
 ## Cut over from the Vercel bridge
 
 Do this once, when you move a factory that ran on the Vercel bridge and Vercel Board to the hub. Board starts empty. Nothing is copied from Vercel Board.

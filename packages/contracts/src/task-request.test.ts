@@ -101,6 +101,23 @@ describe("the task request a Board task carries", () => {
         },
       },
     ],
+    [
+      "a requirement reference that is not a link or an issue",
+      { ...request, subject: { ...subject, requirements: [{ kind: "page", text: "Ship it." }] } },
+    ],
+    [
+      "more than ten requirement references",
+      {
+        ...request,
+        subject: {
+          ...subject,
+          requirements: Array.from({ length: 11 }, () => ({
+            kind: "link",
+            url: "https://docs.acme.dev/spec.md",
+          })),
+        },
+      },
+    ],
     ["an unknown schema version", { ...request, schema: "access-guild.review-request/v1" }],
   ])("refuses a request with %s", (_label, invalid) => {
     expect(() => taskRequest.parse(invalid)).toThrow();
