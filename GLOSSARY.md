@@ -70,6 +70,17 @@ _Avoid_: Review comment
 A review finding that is not blocking. It names a concrete risk or a likely defect that a person should act on or decide about, and says what could go wrong. Behavior that is intended, required or compliant is not a note.
 _Avoid_: Observation, comment (for a note)
 
+**Previous review**:
+The latest published review report of the same PR when a review task is first claimed, from any head and from an automatic or a manual task. The new review follows up on its findings. A result that was withheld, superseded or never published is not a previous review.
+_Avoid_: Last review, old review
+
+**Earlier finding**:
+A finding of the previous review. The new review gives it a follow-up and never reports it again as a new finding.
+_Avoid_: Old finding, prior finding
+
+**Follow-up**:
+The new review's state for one earlier finding: `resolved` when the change fixed it, `open` when it is still there or only partly fixed, or `withdrawn` when the reviewer now finds it wrong or no longer relevant. An open earlier finding stays a finding of the new review and counts for its verdict.
+
 **Merge confidence**:
 The review report's `confidence` score, from 1 to 5: how safe it is to merge the PR as it is. 5 is safe to merge and 1 is do not merge. A PASS has 3 to 5. A FAIL or an INCOMPLETE has 1 or 2. It is not the reviewer's certainty about its own verdict.
 _Avoid_: Confidence (alone)

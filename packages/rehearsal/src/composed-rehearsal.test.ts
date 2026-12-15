@@ -215,7 +215,7 @@ const startReviewer: StartWorker = (board, root, eve) => {
     type: agentTaskType(reviewer),
     run: agentAttempt(reviewer, {
       sessions,
-      workspace: reviewWorkspace.at({ root, sourceFor: throughHub(board) }),
+      workspace: reviewWorkspace.at({ root, sourceFor: throughHub(board), board }),
     }),
     log,
     retryDelayMs: 0,
@@ -329,7 +329,17 @@ const incompleteReview = {
   limitations: ["src/generated.ts is binary and was not inspected."],
 };
 
-const incompleteReviewTurn: ScriptedTurn = { ...reviewTurn, result: incompleteReview };
+const carryingEarlierFinding = (report: Pick<typeof review, "findings">) => ({
+  ...report,
+  findings: report.findings.map((finding) => ({ ...finding, earlier: "E1" })),
+});
+
+const incompleteReviewTurn: ScriptedTurn = {
+  ...reviewTurn,
+  result: carryingEarlierFinding(incompleteReview),
+};
+
+const followUpReviewTurn: ScriptedTurn = { ...reviewTurn, result: carryingEarlierFinding(review) };
 
 function reviewSessions(...turns: ScriptedTurn[]) {
   const order: string[] = [];
@@ -421,12 +431,11 @@ const manualReviewTask = async () => {
 
 const prReactions = () => github.reactions(REPOSITORY, PR);
 
-function pushToPullRequest(): string {
+function pushToPullRequest(
+  payments = 'export function refund(amount: number): number {\n  // amounts in dollars, rounded by the caller\n  if (amount < 0) throw new Error("invalid amount");\n  return amount * 100;\n}\n',
+): string {
   fixtureGit(repo.dir, "checkout", "-q", "feature");
-  writeFileSync(
-    join(repo.dir, "src/payments.ts"),
-    'export function refund(amount: number): number {\n  // amounts in dollars, rounded by the caller\n  if (amount < 0) throw new Error("invalid amount");\n  return amount * 100;\n}\n',
-  );
+  writeFileSync(join(repo.dir, "src/payments.ts"), payments);
   fixtureGit(repo.dir, "commit", "-q", "-am", "push");
   const headSha = fixtureGit(repo.dir, "rev-parse", "HEAD");
   fixtureGit(repo.dir, "checkout", "-q", "main");
@@ -487,7 +496,7 @@ describe("a /review comment on a reviewed pull request", () => {
   it("lets a push supersede an open manual review and publishes only the new head's review", async () => {
     openPullRequest();
     const manualReview = gate();
-    const sessions = reviewSessions(reviewTurn, reviewTurn, reviewTurn);
+    const sessions = reviewSessions(reviewTurn, followUpReviewTurn, followUpReviewTurn);
     await startAgent(
       "reviewer",
       sessions.script,
@@ -533,6 +542,182 @@ describe("a /review comment on a reviewed pull request", () => {
     expect(reviews.some((entry) => entry.body.includes(`task=${superseded._id}`))).toBe(false);
     expect(prReactions()).toEqual([{ content: "-1", login: BOT }]);
   }, 60_000);
+});
+
+const floatDollars = review.findings[0] as (typeof review.findings)[number];
+
+const zeroAmount = {
+  axis: "standards",
+  severity: "note",
+  title: "Refund accepts a zero amount",
+  detail: "The guard rejects only negative amounts; the standards also reject zero.",
+  location: { path: "src/payments.ts", line: 3 },
+};
+
+const missingTest = {
+  axis: "standards",
+  severity: "note",
+  title: "No test covers refund",
+  detail: "refund() changed its unit, and no test shows the new behavior.",
+};
+
+const hiddenCents = {
+  axis: "standards",
+  severity: "note",
+  title: "Math.round hides sub-cent amounts",
+  detail: "A dollar amount with more than two decimals is rounded without notice.",
+  location: { path: "src/payments.ts", line: 4 },
+};
+
+const firstHeadTurn: ScriptedTurn = {
+  ...reviewTurn,
+  result: { ...review, findings: [floatDollars, zeroAmount, missingTest] },
+};
+
+const secondHeadTurn: ScriptedTurn = {
+  ...reviewTurn,
+  result: {
+    ...review,
+    findings: [
+      {
+        ...floatDollars,
+        detail: "Math.round(amount * 100) still takes float dollars at the boundary.",
+        earlier: "E1",
+      },
+      hiddenCents,
+    ],
+    resolved: [{ earlier: "E2", reason: "The guard now rejects zero." }],
+    withdrawn: [{ earlier: "E3", reason: "The repository has no tests for payments to extend." }],
+  },
+};
+
+const manualFollowUpTurn: ScriptedTurn = {
+  ...reviewTurn,
+  result: {
+    ...review,
+    findings: [
+      { ...floatDollars, earlier: "E1" },
+      { ...hiddenCents, earlier: "E2" },
+    ],
+  },
+};
+
+const ROUNDED_PAYMENTS =
+  'export function refund(amount: number): number {\n  // amounts in dollars, rounded by the caller\n  if (amount <= 0) throw new Error("invalid amount");\n  return Math.round(amount * 100);\n}\n';
+
+const reviewUrl = (id: number | undefined) =>
+  `https://github.com/${REPOSITORY}/pull/${PR}#pullrequestreview-${id}`;
+
+const section = (body: string, heading: string) => {
+  const start = body.indexOf(heading);
+  if (start === -1) return "";
+  const rest = body.slice(start + heading.length);
+  const end = rest.search(/\n(###|\*\*|_)/);
+  return end === -1 ? rest : rest.slice(0, end);
+};
+
+const briefs = () =>
+  (eves[0]?.messages ?? [])
+    .map(({ message }) => message)
+    .filter((message) => message.includes("Earlier findings:"));
+
+async function reviewTwoHeads(...manual: ScriptedTurn[]): Promise<string> {
+  openPullRequest();
+  await startAgent(
+    "reviewer",
+    reviewSessions(firstHeadTurn, secondHeadTurn, ...manual).script,
+    startReviewer,
+  );
+  await startAgent("explainer", explainTurn, startExplainer);
+  await deliver(t, pullRequestEvent(pullRequest(), { installationId: INSTALLATION }));
+  await settled(2);
+  const pushed = pushToPullRequest(ROUNDED_PAYMENTS);
+  github.addPullRequest(pullRequest(pushed));
+  await deliver(
+    t,
+    pullRequestEvent(pullRequest(pushed), { action: "synchronize", installationId: INSTALLATION }),
+  );
+  await settled(4);
+  return pushed;
+}
+
+describe("a push of a second head on a reviewed pull request", () => {
+  it("publishes the second head's review with follow-ups on the first head's review", async () => {
+    const pushed = await reviewTwoHeads();
+
+    const [first, second] = github.reviews(REPOSITORY, PR);
+    expect(github.reviews(REPOSITORY, PR)).toHaveLength(2);
+    expect(first?.commitId).toBe(repo.headSha);
+    expect(second?.commitId).toBe(pushed);
+    expect(briefs()).toHaveLength(1);
+    expect(briefs()[0]).toContain(`Previous review at head ${repo.headSha}.`);
+    expect(briefs()[0]).toContain(
+      `- E1 (blocking, standards) at src/payments.ts line 4: "${floatDollars.title}".`,
+    );
+    expect(briefs()[0]).toContain(
+      `- E2 (note, standards) at src/payments.ts line 3: "${zeroAmount.title}".`,
+    );
+    expect(briefs()[0]).toContain(
+      `- E3 (note, standards) with no location: "${missingTest.title}".`,
+    );
+
+    const body = second?.body ?? "";
+    expect(body).toContain("### Since the previous review");
+    expect(body).toContain(
+      `Follow-ups on the [previous review](${reviewUrl(first?.id)}) of \`${repo.headSha.slice(0, 7)}\`.`,
+    );
+    expect(section(body, "**Resolved**").trim()).toBe(
+      `- ${zeroAmount.title} (\`src/payments.ts:3\`): The guard now rejects zero.`,
+    );
+    expect(section(body, "**Withdrawn**").trim()).toBe(
+      `- ${missingTest.title}: The repository has no tests for payments to extend.`,
+    );
+    const stillOpen = section(body, "**Still open**");
+    expect(stillOpen).toContain(floatDollars.title);
+    expect(stillOpen).toContain("Math.round(amount * 100) still takes float dollars");
+    expect(stillOpen).not.toContain(hiddenCents.title);
+    expect(section(body, "### Issues")).toBe("");
+    const notes = section(body, "### Notes");
+    expect(notes).toContain(hiddenCents.title);
+    for (const earlier of [floatDollars, zeroAmount, missingTest]) {
+      expect(notes).not.toContain(earlier.title);
+    }
+  }, 90_000);
+
+  it("follows up a /review of the second head on that head's automatic review", async () => {
+    const pushed = await reviewTwoHeads(manualFollowUpTurn);
+
+    await commentTaskCommand("/review", pushed);
+    await settled(5);
+
+    const task = await manualReviewTask();
+    expect(task).toMatchObject({
+      version: pushed,
+      state: "completed",
+      publication: { status: "published" },
+    });
+    const reviews = github.reviews(REPOSITORY, PR);
+    expect(reviews).toHaveLength(3);
+    const [, automatic, manual] = reviews;
+    expect(briefs()).toHaveLength(2);
+    expect(briefs()[1]).toContain(`Previous review at head ${pushed}.`);
+    expect(briefs()[1]).toContain(
+      `- E1 (blocking, standards) at src/payments.ts line 4: "${floatDollars.title}".`,
+    );
+    expect(briefs()[1]).toContain(
+      `- E2 (note, standards) at src/payments.ts line 4: "${hiddenCents.title}".`,
+    );
+    expect(briefs()[1]).not.toContain("E3");
+    const body = manual?.body ?? "";
+    expect(body).toContain(
+      `Follow-ups on the [previous review](${reviewUrl(automatic?.id)}) of \`${pushed.slice(0, 7)}\`.`,
+    );
+    const stillOpen = section(body, "**Still open**");
+    expect(stillOpen).toContain(floatDollars.title);
+    expect(stillOpen).toContain(hiddenCents.title);
+    expect(body).not.toContain("**Resolved**");
+    expect(body).not.toContain("### Notes");
+  }, 90_000);
 });
 
 describe("a pull request from an author without write access", () => {

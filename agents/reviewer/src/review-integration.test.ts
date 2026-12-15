@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { eveSessions } from "@access-guild/agent-runtime/eve-session";
 import {
   type ScriptedEve,
+  type ScriptedMessage,
+  type ScriptedTurn,
   startScriptedEve,
 } from "@access-guild/agent-runtime/testing/scripted-eve";
 import { agentAttempt, agentTaskType } from "@access-guild/agent-worker";
@@ -110,11 +112,11 @@ const review = {
   limitations: [],
 };
 
-async function startReviewer(sourceFor?: RepositorySourceFor) {
-  eve = await startScriptedEve(snapshotTools(root), "reviewer", () => ({
-    calls: reading,
-    result: review,
-  }));
+async function startReviewer(
+  sourceFor?: RepositorySourceFor,
+  script: (message: ScriptedMessage) => ScriptedTurn = () => ({ calls: reading, result: review }),
+) {
+  eve = await startScriptedEve(snapshotTools(root), "reviewer", script);
   worker = startAgentWorker({
     board: fake.client(machineKey),
     type: agentTaskType(reviewer),
@@ -123,6 +125,7 @@ async function startReviewer(sourceFor?: RepositorySourceFor) {
       workspace: reviewWorkspace.at({
         root,
         sourceFor: sourceFor ?? hubSourceFor(fake.client(machineKey)),
+        board: fake.client(machineKey),
       }),
     }),
     log: (line) => logs.push(line),
@@ -168,6 +171,57 @@ describe("a review task through the hub, the reviewer's analysis and its snapsho
     expect(report.inspection?.files).toContain("src/payments.ts");
     expect(report.findings[0]?.location).toEqual({ path: "src/payments.ts", line: 4 });
     expect(report.ruleChanges?.[0]).toMatchObject({ path: "CODING_STANDARDS.md" });
+  }, 30_000);
+
+  it("corrects a report that forgets an earlier finding, then completes with one follow-up for each", async () => {
+    const id = fake.admit("review", requestOf(automaticId()));
+    fake.setPreviousReview(id, {
+      headSha: "c".repeat(40),
+      url: `https://github.com/acme/web/pull/${PR}#pullrequestreview-7`,
+      findings: [
+        {
+          id: "E1",
+          axis: "standards",
+          severity: "blocking",
+          title: "Refund amounts become floating-point dollars",
+          detail: "amount * 100 on a float is not integer cents.",
+          location: { path: "src/payments.ts", line: 4 },
+        },
+        {
+          id: "E2",
+          axis: "standards",
+          severity: "note",
+          title: "Refund log is noisy",
+          detail: "Every refund logs twice.",
+        },
+      ],
+    });
+    const carried = { ...review, findings: [{ ...review.findings[0], earlier: "E1" }] };
+    await startReviewer(localRepository, (message) =>
+      message.turn === 0
+        ? { calls: reading, result: carried }
+        : {
+            result: {
+              ...carried,
+              withdrawn: [
+                { earlier: "E2", reason: "The refund logs once; the log was a misread." },
+              ],
+            },
+          },
+    );
+
+    const task = await settled(id, "completed", "failed");
+    expect(task.state).toBe("completed");
+    expect(eve?.messages[0]?.message).toContain("- E2 (note, standards) with no location");
+    expect(eve?.messages[1]?.message).toContain(
+      "earlier finding E2 has no follow-up: carry it as a finding with earlier E2, or list it in resolved or withdrawn",
+    );
+    const report = reportOf(id);
+    expect(report.findings.map((finding) => finding.earlier)).toEqual(["E1"]);
+    expect(report.withdrawn).toEqual([
+      { earlier: "E2", reason: "The refund logs once; the log was a misread." },
+    ]);
+    expect(report.resolved).toBeUndefined();
   }, 30_000);
 
   it("fails just the task when the hub refuses repository access, before any model turn", async () => {

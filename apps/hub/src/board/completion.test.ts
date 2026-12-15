@@ -47,6 +47,8 @@ const FAIL_SUMMARY = {
   ],
 };
 
+const { kind: _kind, ...FAIL_SUMMARY_REVIEW } = FAIL_SUMMARY;
+
 type Summary = typeof FAIL_SUMMARY | { kind: "explain" };
 
 function complete(
@@ -165,6 +167,23 @@ describe("complete", () => {
       epoch: started.epoch,
       data: { attemptId: started.attemptId, outcome: "completed", sessions: ["ses_review_1"] },
     });
+  });
+
+  it("completes a review task whose report follows up on a previous review", async () => {
+    const t = hubTest();
+    const started = await startedTask(t, "review");
+    const report = failingReviewReport(await boundTo(t, started));
+    const stored = await storeReport(t, {
+      ...report,
+      findings: report.findings.map((finding, index) =>
+        index === 0 ? { ...finding, earlier: "E1" } : finding,
+      ),
+      resolved: [{ earlier: "E2", reason: "Zero amounts are now rejected." }],
+    });
+
+    await complete(t, started, stored);
+
+    expect((await storedTask(t, started.taskId)).result?.review).toEqual(FAIL_SUMMARY_REVIEW);
   });
 
   it("schedules the first delivery attempt of the publication and its delivery guard", async () => {

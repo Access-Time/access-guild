@@ -1,8 +1,9 @@
 import { agentContextWindowTokens } from "@access-guild/agent-runtime/model-api";
 import { defineAgentWorker } from "@access-guild/agent-worker";
 import type { AttemptInput } from "@access-guild/agent-worker/attempt";
-import type { CompletionSummary } from "@access-guild/agent-worker/board-client";
+import type { CompletionSummary, PreviousReview } from "@access-guild/agent-worker/board-client";
 import {
+  type EarlierFinding,
   parseReviewReport,
   REVIEW_REPORT_SCHEMA,
   type ReviewReport,
@@ -24,10 +25,16 @@ import {
 export const reviewWorkspace = pullRequestWorkspace({
   setting: "REVIEW_WORKSPACE_DIR",
   dir: "/var/lib/reviewer/repos",
-  facts: async (facts): Promise<ReviewFacts> => ({
-    ...facts,
-    rules: await projectRules(facts.snapshot, facts.changed),
-  }),
+  facts: async (facts, { input, board }): Promise<ReviewFacts> => {
+    const previous = board
+      ? await board.previousReview({ taskId: input.taskId, epoch: input.epoch })
+      : null;
+    return {
+      ...facts,
+      rules: await projectRules(facts.snapshot, facts.changed),
+      ...(previous ? { previous, earlierIds: previous.findings.map((finding) => finding.id) } : {}),
+    };
+  },
 });
 
 export const reviewer = defineAgentWorker({
@@ -147,6 +154,7 @@ function reviewBrief(
     "",
     ...requirementLines(requirements),
     ...(requirements.spec === undefined ? [noSpecLine(request.trigger)] : []),
+    ...(facts.previous ? ["", ...previousReviewLines(facts.previous)] : []),
   ].join("\n");
 }
 
@@ -154,4 +162,24 @@ function noSpecLine(trigger: TaskTrigger): string {
   return trigger.kind === "manual"
     ? `${trigger.sender}, a person with write access, confirmed a review without a spec with a task command: this is a general review, not a spec review.`
     : "This is a general review, not a spec review.";
+}
+
+const describeLocation = ({ location }: EarlierFinding) => {
+  if (!location) return "with no location";
+  const { path, line, endLine } = location;
+  if (line === undefined) return `at ${path}`;
+  return endLine !== undefined && endLine !== line
+    ? `at ${path} lines ${line}-${endLine}`
+    : `at ${path} line ${line}`;
+};
+
+const describeEarlierFinding = (finding: EarlierFinding) =>
+  `- ${finding.id} (${finding.severity}, ${finding.axis}) ${describeLocation(finding)}: ${JSON.stringify(finding.title)}. ${JSON.stringify(finding.detail)}`;
+
+function previousReviewLines({ headSha, findings }: PreviousReview): string[] {
+  return [
+    `Previous review at head ${headSha}. That head is information only: judge each earlier finding against this snapshot, even if the head is gone after a force push.`,
+    "Give each earlier finding exactly one follow-up: carry it as a finding with earlier set to its id while it is still there, fully or partly; list it in resolved when the change fixed it; list it in withdrawn when you now find it wrong or no longer relevant. Never report an earlier finding again as a new finding.",
+    `Earlier findings:\n${findings.map(describeEarlierFinding).join("\n")}`,
+  ];
 }

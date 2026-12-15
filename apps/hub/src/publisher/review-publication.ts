@@ -5,6 +5,7 @@ import {
   type PullRequestReview,
   type ReviewEvent,
 } from "../github/github-app.ts";
+import type { FollowUps } from "./follow-ups.ts";
 import {
   type Delivered,
   failed,
@@ -28,10 +29,11 @@ type Posted = {
 export async function publishReview(
   report: ReviewReport,
   target: PublicationTarget,
+  followUps?: FollowUps,
 ): Promise<Delivered> {
   const { task, log } = target;
   const session = await target.connect();
-  const posted = await post(report, target, session);
+  const posted = await post(report, target, session, followUps);
   if (!posted.current) {
     log({
       event: "review-reaction",
@@ -67,6 +69,7 @@ async function post(
   report: ReviewReport,
   target: PublicationTarget,
   { github, token }: GitHubSession,
+  followUps: FollowUps | undefined,
 ): Promise<Posted> {
   const { task, marker, log } = target;
   const repository = task.request.subject.repository.fullName;
@@ -89,6 +92,7 @@ async function post(
       files,
       filesTruncated: truncated,
       inline,
+      ...(followUps === undefined ? {} : { followUps }),
     });
   const dismissEarlier = async (latest: PullRequestReview) => {
     try {

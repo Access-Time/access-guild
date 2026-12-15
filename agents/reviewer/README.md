@@ -75,6 +75,18 @@ The agent decides how to review:
 
 The agent reads the subagents' answers critically, merges findings that are the same problem and writes the whole report, verdict included.
 
+### Follow-ups on the previous review
+
+In each attempt, the code asks the hub for the task's previous review (`previousReview`). The hub fixes it at the task's first claim, so every attempt of one task gets the same previous review. When there is one, the brief lists its earlier findings as `E1` to `En`, in their order in the previous report, with severity, axis, title, detail and location. The brief also names the previous head SHA, as information only. The agent judges each earlier finding against the current snapshot, so the follow-ups stay correct after a force push. Without a previous review, the brief is the same as for a first review.
+
+The agent decides each follow-up:
+
+- `open`: the finding is still there, fully or partly. The agent carries it as a finding with `earlier: "En"`. Its title, detail, severity and location can change, for example when a partial fix lowers the severity or the lines move.
+- `resolved`: the change fixed it. The agent gives a one-line reason.
+- `withdrawn`: the agent now finds it wrong or no longer relevant. The agent gives a one-line reason.
+
+In a full review, the agent gives the earlier findings to `standards` and `spec`, so that they do not report them again as new findings. They tell the agent what they found for each earlier finding on their axis. In a trivial review, the agent decides alone. The earlier findings do not change which depth is allowed.
+
 The code then checks the report. It never rewrites it. When the code finds an issue, it sends the issue back to the same session, and the agent fixes its own report. After two corrections that fail, the attempt fails and a fresh attempt follows. The code checks that:
 
 - The report matches the schema, and the verdict agrees with the findings: FAIL needs a blocking finding, and PASS cannot keep one.
@@ -83,6 +95,7 @@ The code then checks the report. It never rewrites it. When the code finds an is
 - Each finding points at a file an agent read and a line that exists. Each spec finding quotes words that are in `SPEC`. A PR without a spec has no spec findings.
 - Every governing rule the PR changes is assessed, and a spec review states its scope.
 - Each axis result agrees with the findings: a FAIL result needs a blocking finding on its axis, and PASS needs every axis to pass. A spec result needs a spec.
+- Each earlier finding of the previous review gets exactly one follow-up. The follow-up is a carried finding (`earlier: "En"`, follow-up `open`), or an entry in `resolved` or `withdrawn` with a one-line reason. A follow-up names only an earlier finding that exists. A review without a previous review has no `earlier`, `resolved` or `withdrawn` entries. A carried finding counts for the verdict and the axis results like any other finding.
 
 The code adds what only it knows: the binding to the task and snapshot, the sessions, the files read and the gaps, the CI evidence, the spec entry (present with its hash, size and read status, or absent with the person who confirmed the review) and the standard limits (static inspection, CI unavailable, no spec). Then it binds the report to its contract. If the contract refuses it there, the attempt fails at once and the code sends no correction. The agent cannot fix what code made.
 

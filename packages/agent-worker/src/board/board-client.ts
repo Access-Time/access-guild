@@ -1,5 +1,6 @@
 import type { AgentRole, TaskKind } from "@access-guild/contracts/agent-roles";
 import type { RefusalCode } from "@access-guild/contracts/refusal";
+import type { EarlierFinding } from "@access-guild/contracts/review-report";
 
 export class BoardRefusal extends Error {
   readonly code: RefusalCode;
@@ -69,6 +70,12 @@ export interface RepositoryGrant {
   apiUrl: string;
 }
 
+export interface PreviousReview {
+  headSha: string;
+  url: string;
+  findings: EarlierFinding[];
+}
+
 export interface BoardClient {
   whoami(): Promise<{ machine: string; role: AgentRole }>;
   watchClaimable(
@@ -98,5 +105,6 @@ export interface BoardClient {
     },
   ): Promise<void>;
   repositoryAccess(held: HeldTask): Promise<RepositoryGrant>;
+  previousReview(held: HeldTask): Promise<PreviousReview | null>;
   close(): Promise<void>;
 }

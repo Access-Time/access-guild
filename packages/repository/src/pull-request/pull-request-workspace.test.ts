@@ -189,4 +189,30 @@ describe("the pull request workspace", () => {
     });
     expect(calls.every((call) => call === "remote" || call === "ci")).toBe(true);
   });
+
+  it("gives the agent's facts the attempt and the Board client the workspace opened on", async () => {
+    const fixture = createFixtureRepository();
+    const fake = startBoardFake();
+    try {
+      const board = fake.client(fake.machineKey("reviewer-machine", "reviewer"));
+      const extended = pullRequestWorkspace({
+        setting: "TEST_WORKSPACE_DIR",
+        dir: "/var/lib/test",
+        facts: async (facts, { input, board: held }) => ({
+          ...facts,
+          attemptId: input.attemptId,
+          board: held,
+        }),
+      });
+
+      const facts = await extended
+        .at({ root: root(), sourceFor: () => localSource(fixture), board })
+        .prepare(attemptInput(fixtureRequest(fixture)));
+
+      expect(facts.attemptId).toBe("review-812-e1-a1");
+      expect(facts.board).toBe(board);
+    } finally {
+      fake.close();
+    }
+  });
 });

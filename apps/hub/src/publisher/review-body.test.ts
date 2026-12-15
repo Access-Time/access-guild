@@ -8,6 +8,7 @@ import {
   addReviewedPullRequest,
   captureLogs,
   completedTask,
+  NEW_HEAD,
   PR,
   REPOSITORY,
   runDue,
@@ -306,5 +307,180 @@ describe("model-written text in the review", () => {
     expect(body).toContain("…");
     expect(body).toContain("`<b>`");
     expect(body.replaceAll("`<b>`", "")).not.toContain("<");
+  });
+});
+
+describe("Since the previous review", () => {
+  async function previousReviewUrl() {
+    const { task } = await publishedReview();
+    const delivered = task.publication?.delivered;
+    if (delivered === undefined || !("review" in delivered)) throw new Error("not published");
+    github.updatePullRequest(REPOSITORY, PR, { headSha: NEW_HEAD });
+    return delivered.review.url;
+  }
+
+  async function followUpReview(change: Change) {
+    const completed = await completedTask(t, "review", {
+      head: NEW_HEAD,
+      report: (bound: ReportBound) => change(failingReviewReport(bound)),
+    });
+    await runDue(t);
+    const review = github.reviews(REPOSITORY, PR).at(-1);
+    return {
+      ...completed,
+      body: review?.body ?? "",
+      comments: review?.comments ?? [],
+      task: await storedTask(t, completed.taskId),
+    };
+  }
+
+  const carried: ReviewFinding = {
+    axis: "standards",
+    severity: "blocking",
+    title: "Negative zero refund still accepted",
+    detail: "A -0 amount still reaches the payment provider.",
+    location: { path: "src/payments.py", line: 43 },
+    earlier: "E1",
+  };
+
+  const withFollowUps: Change = (report) => ({
+    ...report,
+    findings: [
+      carried,
+      note({ title: "Audit flush unchecked", location: { path: "src/payments.py", line: 94 } }),
+    ],
+    resolved: [{ earlier: "E2", reason: "The refund path calls the shared validator again." }],
+    withdrawn: [{ earlier: "E3", reason: "The logged value is the refund id, not the amount." }],
+  });
+
+  it("lists the Resolved, Withdrawn and Still open follow-ups above the notes, with a link to the previous review", async () => {
+    const url = await previousReviewUrl();
+
+    const { body } = await followUpReview(withFollowUps);
+
+    expect(body).toContain(
+      [
+        "### Since the previous review",
+        "",
+        `Follow-ups on the [previous review](${url}) of \`aaaaaaa\`.`,
+        "",
+        "**Resolved**",
+        "",
+        "- Validation moved out of the shared helper (`src/payments.py:12`): The refund path calls the shared validator again.",
+        "",
+        "**Withdrawn**",
+        "",
+        "- Refund amount logged in full (`src/payments.py:50`): The logged value is the refund id, not the amount.",
+        "",
+        "**Still open**",
+        "",
+        "- **[blocking · standards]** Negative zero refund still accepted (`src/payments.py:43`) (inline comment)",
+        "  A -0 amount still reaches the payment provider.",
+        "",
+        "### Notes",
+        "",
+        "- **[note · standards]** Audit flush unchecked (`src/payments.py:94`) (inline comment)",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("lists a carried finding only under Still open, never again under Issues or Notes", async () => {
+    await previousReviewUrl();
+
+    const { body, comments } = await followUpReview(withFollowUps);
+
+    expect(body.split("- **[blocking · standards]** Negative zero refund")).toHaveLength(2);
+    expect(body).not.toContain("### Issues");
+    expect(body).toContain("## ❌ Failed: Negative zero refund still accepted");
+    expect(comments.map(({ line }) => line)).toEqual([43, 94]);
+  });
+
+  it("has no section when the review has no follow-ups", async () => {
+    const { body } = await publishedReview();
+
+    expect(body).not.toContain("Since the previous review");
+    expect(body).toContain("### Issues");
+  });
+
+  it("escapes model-written reasons like the rest of the body", async () => {
+    await previousReviewUrl();
+
+    const { body } = await followUpReview((report) => ({
+      ...withFollowUps(report),
+      resolved: [{ earlier: "E2", reason: "Fixed for @octocat <b>" }],
+    }));
+
+    expect(body).toContain("Fixed for @\u200boctocat &lt;b>");
+  });
+
+  it("shortens an oversized review by its follow-ups too, keeping the section's link", async () => {
+    const url = await previousReviewUrl();
+
+    const { body, taskId } = await followUpReview((report) => ({
+      ...withFollowUps(report),
+      findings: [
+        { ...carried, detail: `Still open: ${"d".repeat(3900)}` },
+        ...Array.from({ length: 30 }, (_, n) => ({
+          ...note({ title: `Long note ${n}`, location: { path: "src/payments.py", line: 12 } }),
+          detail: `Note ${n}: ${"d".repeat(3900)}`,
+        })),
+      ],
+    }));
+
+    expect(body.length).toBeLessThanOrEqual(60_000);
+    expect(body).toContain(`[previous review](${url})`);
+    expect(body).toContain("Refund amount logged in full");
+    expect(body).toContain("Negative zero refund still accepted");
+    expect(body).not.toContain("Long note 29");
+    expect(body).toContain(`full report is attached to Board task ${taskId}`);
+  });
+
+  it("withholds a review whose follow-ups name an Earlier finding the Previous review does not have", async () => {
+    await previousReviewUrl();
+
+    const { task } = await followUpReview((report) => ({
+      ...withFollowUps(report),
+      withdrawn: [{ earlier: "E4", reason: "No longer relevant." }],
+    }));
+
+    expect(task.publication).toMatchObject({
+      status: "withheld",
+      cause: "report",
+      reason: "the report follows up E4, which the Previous review does not have",
+    });
+  });
+
+  it("withholds a review with follow-ups when the task has no Previous review", async () => {
+    github.updatePullRequest(REPOSITORY, PR, { headSha: NEW_HEAD });
+
+    const { task } = await followUpReview(withFollowUps);
+
+    expect(task.publication).toMatchObject({
+      status: "withheld",
+      cause: "report",
+      reason: "the report has follow-ups, but the task has no Previous review",
+    });
+    expect(github.reviews(REPOSITORY, PR)).toEqual([]);
+  });
+
+  it("withholds a review with follow-ups when the Previous review's report file is gone", async () => {
+    const { task: previous } = await publishedReview();
+    github.updatePullRequest(REPOSITORY, PR, { headSha: NEW_HEAD });
+    const { taskId } = await completedTask(t, "review", {
+      head: NEW_HEAD,
+      report: (bound: ReportBound) => withFollowUps(failingReviewReport(bound)),
+    });
+    const report = previous.result?.report;
+    if (report === undefined) throw new Error("no report");
+    await t.run((ctx) => ctx.storage.delete(report));
+    await runDue(t);
+
+    expect((await storedTask(t, taskId)).publication).toMatchObject({
+      status: "withheld",
+      cause: "report",
+      reason:
+        "the Previous review could not be read: The Previous review's report file could not be read.",
+    });
   });
 });

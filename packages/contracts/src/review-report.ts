@@ -15,20 +15,31 @@ export const requirementCitation = z
 const axis = z.enum(["standards", "spec"]);
 const severity = z.enum(["blocking", "note"]);
 
+export const earlierFindingId = z.string().regex(/^E[1-9][0-9]*$/, "earlier finding id E1-En");
+
+const findingLocation = z
+  .object({
+    path: text(500),
+    line: z.number().int().positive().optional(),
+    endLine: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const closedFollowUp = z
+  .object({
+    earlier: earlierFindingId,
+    reason: text(500).regex(/^[^\r\n]*$/, "a one-line reason"),
+  })
+  .strict();
+
 export const reviewFinding = z
   .object({
     axis,
     severity,
     title: text(200),
     detail: text(),
-    location: z
-      .object({
-        path: text(500),
-        line: z.number().int().positive().optional(),
-        endLine: z.number().int().positive().optional(),
-      })
-      .strict()
-      .optional(),
+    location: findingLocation.optional(),
+    earlier: earlierFindingId.optional(),
     source: text(500).optional(),
     requirement: requirementCitation.optional(),
     merged: z
@@ -104,7 +115,7 @@ export const ruleChange = z
   })
   .strict();
 
-export const reviewReport = z
+const reviewReportFields = z
   .object({
     schema: z.literal(REVIEW_REPORT_SCHEMA),
     binding: reportBinding,
@@ -130,89 +141,108 @@ export const reviewReport = z
       .optional(),
     specification: reviewSpecification.optional(),
     contradictions: z.array(reviewContradiction).max(20).optional(),
+    resolved: z.array(closedFollowUp).max(200).optional(),
+    withdrawn: z.array(closedFollowUp).max(200).optional(),
   })
-  .strict()
-  .superRefine((report, ctx) => {
-    const blocking = report.findings.some((finding) => finding.severity === "blocking");
-    const issue = (message: string) => ctx.addIssue({ code: "custom", message });
-    if (report.verdict === "FAIL" && !blocking) issue("a FAIL verdict needs a blocking finding");
-    if (report.verdict === "PASS" && blocking)
-      issue("a PASS verdict cannot keep blocking findings");
-    if (report.verdict === "PASS" && report.coverage.standards !== "performed") {
-      issue("a PASS verdict needs a performed standards review");
-    }
-    if (report.verdict === "INCOMPLETE" && report.limitations.length === 0) {
-      issue("an INCOMPLETE verdict must state what could not be inspected");
-    }
-    if (report.coverage.standards === "performed" && !report.inspection) {
-      issue("a performed standards review must record its inspection");
-    }
-    if (report.verdict === "PASS" && (report.inspection?.gaps.length ?? 0) > 0) {
-      issue("a PASS verdict cannot leave required material unread (inspection gaps)");
-    }
-    const inspected = new Set(report.inspection?.files ?? []);
-    for (const { location } of report.findings) {
-      if (!location) continue;
-      if (!inspected.has(location.path)) {
-        issue(`finding location ${location.path} is not a file the review inspected`);
-      }
-      if (location.endLine !== undefined && location.endLine < (location.line ?? 1)) {
-        issue(`finding location ${location.path}: endLine before line`);
-      }
-    }
-    for (const axis of ["standards", "spec"] as const) {
-      if (
-        report.coverage[axis] !== "performed" &&
-        report.findings.some((finding) => finding.axis === axis)
-      ) {
-        issue(`${axis} findings need a performed ${axis} review`);
-      }
-      const result = report.assessments?.[axis];
-      if (!result) continue;
-      if (report.coverage[axis] !== "performed") {
-        issue(`a ${axis} result needs a performed ${axis} review`);
-      }
-      const blockingOnAxis = report.findings.some(
-        (finding) =>
-          (finding.axis === axis && finding.severity === "blocking") ||
-          finding.merged?.some((entry) => entry.axis === axis && entry.severity === "blocking"),
-      );
-      if (result.verdict === "FAIL" && !blockingOnAxis) {
-        issue(`a ${axis} FAIL result needs a blocking ${axis} finding`);
-      }
-      if (result.verdict !== "FAIL" && blockingOnAxis) {
-        issue(`a ${axis} result with a blocking ${axis} finding must be FAIL`);
-      }
-      if (report.verdict === "PASS" && result.verdict !== "PASS") {
-        issue(`a PASS verdict needs every axis to PASS (${axis} is ${result.verdict})`);
-      }
-    }
+  .strict();
 
-    const spec = report.specification?.spec;
-    if (report.coverage.spec === "performed") {
-      if (spec?.status !== "present") issue("a performed spec review needs a spec");
-      else if (!report.specification?.scope) issue("a performed spec review must state its scope");
+type ReviewReportFields = z.infer<typeof reviewReportFields>;
+
+export const reviewReport = reviewReportFields.superRefine(reportRules);
+
+function followUpIds(report: ReviewReportFields): string[] {
+  return [
+    ...report.findings.flatMap((finding) => (finding.earlier ? [finding.earlier] : [])),
+    ...(report.resolved ?? []).map((entry) => entry.earlier),
+    ...(report.withdrawn ?? []).map((entry) => entry.earlier),
+  ];
+}
+
+function reportRules(report: ReviewReportFields, ctx: z.RefinementCtx): void {
+  const blocking = report.findings.some((finding) => finding.severity === "blocking");
+  const issue = (message: string) => ctx.addIssue({ code: "custom", message });
+  if (report.verdict === "FAIL" && !blocking) issue("a FAIL verdict needs a blocking finding");
+  if (report.verdict === "PASS" && blocking) issue("a PASS verdict cannot keep blocking findings");
+  if (report.verdict === "PASS" && report.coverage.standards !== "performed") {
+    issue("a PASS verdict needs a performed standards review");
+  }
+  if (report.verdict === "INCOMPLETE" && report.limitations.length === 0) {
+    issue("an INCOMPLETE verdict must state what could not be inspected");
+  }
+  if (report.coverage.standards === "performed" && !report.inspection) {
+    issue("a performed standards review must record its inspection");
+  }
+  if (report.verdict === "PASS" && (report.inspection?.gaps.length ?? 0) > 0) {
+    issue("a PASS verdict cannot leave required material unread (inspection gaps)");
+  }
+  const inspected = new Set(report.inspection?.files ?? []);
+  for (const { location } of report.findings) {
+    if (!location) continue;
+    if (!inspected.has(location.path)) {
+      issue(`finding location ${location.path} is not a file the review inspected`);
     }
-    if (spec?.status !== "present" && report.specification?.scope) {
-      issue("a spec scope needs a spec");
+    if (location.endLine !== undefined && location.endLine < (location.line ?? 1)) {
+      issue(`finding location ${location.path}: endLine before line`);
     }
-    if (report.verdict === "PASS" && report.coverage.spec === "performed") {
-      if (spec?.status === "present" && spec.read !== "complete") {
-        issue("a PASS verdict cannot rest on a spec read only in part");
-      }
+  }
+  for (const axis of ["standards", "spec"] as const) {
+    if (
+      report.coverage[axis] !== "performed" &&
+      report.findings.some((finding) => finding.axis === axis)
+    ) {
+      issue(`${axis} findings need a performed ${axis} review`);
     }
-    for (const finding of report.findings) {
-      const citations = [
-        ...(finding.axis === "spec" ? [finding.requirement] : []),
-        ...(finding.merged ?? [])
-          .filter((entry) => entry.axis === "spec")
-          .map((entry) => entry.requirement),
-      ];
-      if (citations.some((citation) => !citation)) {
-        issue(`spec finding "${finding.title.slice(0, 80)}" must cite SPEC with a quote`);
-      }
+    const result = report.assessments?.[axis];
+    if (!result) continue;
+    if (report.coverage[axis] !== "performed") {
+      issue(`a ${axis} result needs a performed ${axis} review`);
     }
-  });
+    const blockingOnAxis = report.findings.some(
+      (finding) =>
+        (finding.axis === axis && finding.severity === "blocking") ||
+        finding.merged?.some((entry) => entry.axis === axis && entry.severity === "blocking"),
+    );
+    if (result.verdict === "FAIL" && !blockingOnAxis) {
+      issue(`a ${axis} FAIL result needs a blocking ${axis} finding`);
+    }
+    if (result.verdict !== "FAIL" && blockingOnAxis) {
+      issue(`a ${axis} result with a blocking ${axis} finding must be FAIL`);
+    }
+    if (report.verdict === "PASS" && result.verdict !== "PASS") {
+      issue(`a PASS verdict needs every axis to PASS (${axis} is ${result.verdict})`);
+    }
+  }
+
+  const spec = report.specification?.spec;
+  if (report.coverage.spec === "performed") {
+    if (spec?.status !== "present") issue("a performed spec review needs a spec");
+    else if (!report.specification?.scope) issue("a performed spec review must state its scope");
+  }
+  if (spec?.status !== "present" && report.specification?.scope) {
+    issue("a spec scope needs a spec");
+  }
+  if (report.verdict === "PASS" && report.coverage.spec === "performed") {
+    if (spec?.status === "present" && spec.read !== "complete") {
+      issue("a PASS verdict cannot rest on a spec read only in part");
+    }
+  }
+  for (const finding of report.findings) {
+    const citations = [
+      ...(finding.axis === "spec" ? [finding.requirement] : []),
+      ...(finding.merged ?? [])
+        .filter((entry) => entry.axis === "spec")
+        .map((entry) => entry.requirement),
+    ];
+    if (citations.some((citation) => !citation)) {
+      issue(`spec finding "${finding.title.slice(0, 80)}" must cite SPEC with a quote`);
+    }
+  }
+  const followedUp = new Set<string>();
+  for (const earlier of followUpIds(report)) {
+    if (followedUp.has(earlier)) issue(`earlier finding ${earlier} has more than one follow-up`);
+    followedUp.add(earlier);
+  }
+}
 
 export type ReviewReport = z.infer<typeof reviewReport>;
 export type ReviewFinding = z.infer<typeof reviewFinding>;
@@ -222,6 +252,38 @@ export type ReviewSpec = z.infer<typeof reviewSpec>;
 export type ReviewSpecification = z.infer<typeof reviewSpecification>;
 export type ReviewContradiction = z.infer<typeof reviewContradiction>;
 
+export const earlierFinding = z
+  .object({
+    id: earlierFindingId,
+    axis,
+    severity,
+    title: text(200),
+    detail: text(),
+    location: findingLocation.optional(),
+  })
+  .strict();
+
+export const previousReviewReport = reviewReport.transform((report) => ({
+  headSha: report.binding.pullRequest.headSha,
+  findings: report.findings.map(
+    ({ axis, severity, title, detail, location }, index): EarlierFinding => ({
+      id: `E${index + 1}`,
+      axis,
+      severity,
+      title,
+      detail,
+      ...(location ? { location } : {}),
+    }),
+  ),
+}));
+
+export type EarlierFinding = z.infer<typeof earlierFinding>;
+export type PreviousReviewReport = z.infer<typeof previousReviewReport>;
+
 export function parseReviewReport(value: unknown): ReviewReport {
   return reviewReport.parse(value);
+}
+
+export function readPreviousReview(value: unknown): PreviousReviewReport {
+  return previousReviewReport.parse(value);
 }
