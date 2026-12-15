@@ -85,8 +85,13 @@ export async function loadPreviousReview(
   if ((await sha256Hex(bytes)) !== source.sha256) {
     throw new Error("The Previous review's report file does not match its recorded sha256.");
   }
-  const { headSha, findings } = readPreviousReview(JSON.parse(new TextDecoder().decode(bytes)));
-  return { headSha, url: source.url, findings: findings.map(boardFinding) };
+  const previous = readPreviousReview(JSON.parse(new TextDecoder().decode(bytes)));
+  if (previous === null) return null;
+  return {
+    headSha: previous.headSha,
+    url: source.url,
+    findings: previous.findings.map(boardFinding),
+  };
 }
 
 function boardFinding({ location, ...finding }: EarlierFinding): Finding {

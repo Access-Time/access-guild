@@ -284,6 +284,7 @@ export function parseReviewReport(value: unknown): ReviewReport {
   return reviewReport.parse(value);
 }
 
-export function readPreviousReview(value: unknown): PreviousReviewReport {
-  return previousReviewReport.parse(value);
+export function readPreviousReview(value: unknown): PreviousReviewReport | null {
+  const read = previousReviewReport.safeParse(value);
+  return read.success ? read.data : null;
 }

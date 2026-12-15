@@ -20,7 +20,7 @@ import {
   REPOSITORY_ID,
   runDue,
 } from "../../testing/publications.ts";
-import { failingReviewReport, type ReportBound } from "../../testing/reports.ts";
+import { failingReviewReport, type ReportBound, storeReport } from "../../testing/reports.ts";
 import { loadPreviousReview } from "./previous-review.ts";
 import { REPORT_RETENTION_MS } from "./report-cleanup.ts";
 
@@ -89,6 +89,45 @@ async function publishedReview(options: CompletedOptions = {}) {
   const { taskId } = await completedTask(t, "review", options);
   await runDue(t);
   return { taskId, url: await deliveredUrl(taskId) };
+}
+
+async function storedWithRequirementSources(taskId: HeldTask["taskId"]) {
+  const task = await storedTask(t, taskId);
+  if (task.result === undefined) throw new Error(`task ${taskId} has no result`);
+  const report = failingReviewReport({
+    taskId,
+    attemptId: task.result.attempt,
+    request: task.request,
+  });
+  const stored = await storeReport(t, {
+    ...report,
+    coverage: { standards: "performed", spec: "performed" },
+    findings: [
+      ...report.findings,
+      {
+        axis: "spec",
+        severity: "note",
+        title: "Refund window unclear",
+        detail: "The issue names no time zone for the refund window.",
+        requirement: { source: "R1", quote: "Refunds are allowed for 30 days." },
+      },
+    ],
+    specification: {
+      scope: "The refund window.",
+      sources: [
+        {
+          id: "R1",
+          kind: "issue",
+          url: "https://github.com/acme/web/issues/7",
+          status: "retrieved",
+          read: "complete",
+          assessment: { use: "applied", detail: "States the refund window." },
+        },
+      ],
+    },
+  });
+  const result = { ...task.result, report: stored.storageId, sha256: stored.sha256 };
+  await t.run((ctx) => ctx.db.patch(taskId, { result }));
 }
 
 function claimedReview(head = NEXT_HEAD) {
@@ -193,6 +232,30 @@ describe("Previous review", () => {
     const held = await claimedReview();
 
     expect(await previousReviewFor(held)).toMatchObject({ headSha: HEAD, url: previous.url });
+  });
+
+  it("is nothing when the published report was stored with requirement sources", async () => {
+    const previous = await publishedReview();
+    await storedWithRequirementSources(previous.taskId);
+
+    const held = await claimedReview();
+    const source = await t.query(internal.board.previousReviewSource, { taskId: held.taskId });
+
+    expect(source).not.toBeNull();
+    expect(await previousReviewFor(held)).toBeNull();
+    expect(
+      await t.run((ctx) => loadPreviousReview(source, (report) => ctx.storage.get(report))),
+    ).toBeNull();
+  });
+
+  it("lets a review whose Previous review was stored with requirement sources publish", async () => {
+    const previous = await publishedReview();
+    await storedWithRequirementSources(previous.taskId);
+    moveHead(NEXT_HEAD);
+
+    const next = await publishedReview({ head: NEXT_HEAD });
+
+    expect((await storedTask(t, next.taskId)).publication?.status).toBe("published");
   });
 
   it("is fixed at the first claim and kept after a release and a new claim", async () => {

@@ -497,13 +497,42 @@ describe("review report read as a previous review", () => {
       confidence: { score: 4, rationale: "Small and covered." },
       findings: [],
     };
-    expect(readPreviousReview(passed).findings).toEqual([]);
+    expect(readPreviousReview(passed)?.findings).toEqual([]);
   });
 
-  it("refuses a stored report that breaks its contract", () => {
-    expect(() => readPreviousReview({ ...first, verdict: "PASS" })).toThrow(/PASS/);
-    expect(() =>
-      readPreviousReview({ ...first, schema: "access-guild.review-report/v2" }),
-    ).toThrow();
+  it("reads a stored report that breaks its contract as no previous review", () => {
+    expect(readPreviousReview({ ...first, verdict: "PASS" })).toBeNull();
+    expect(readPreviousReview({ ...first, schema: "access-guild.review-report/v2" })).toBeNull();
+  });
+
+  it("reads a report stored with requirement sources as no previous review", () => {
+    const sourced = {
+      ...first,
+      coverage: { standards: "performed", spec: "performed" },
+      findings: [
+        ...first.findings,
+        {
+          axis: "spec",
+          severity: "note",
+          title: "Refund window unclear",
+          detail: "The issue names no time zone for the refund window.",
+          requirement: { source: "R1", quote: "Refunds are allowed for 30 days." },
+        },
+      ],
+      specification: {
+        scope: "The refund window.",
+        sources: [
+          {
+            id: "R1",
+            kind: "issue",
+            url: "https://github.com/acme/web/issues/7",
+            status: "retrieved",
+            read: "complete",
+            assessment: { use: "applied", detail: "States the refund window." },
+          },
+        ],
+      },
+    };
+    expect(readPreviousReview(sourced)).toBeNull();
   });
 });

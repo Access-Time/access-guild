@@ -71,7 +71,7 @@ A review finding that is not blocking. It names a concrete risk or a likely defe
 _Avoid_: Observation, comment (for a note)
 
 **Previous review**:
-The latest published review report of the same PR when a review task is first claimed, from any head and from an automatic or a manual task. The new review follows up on its findings. A result that was withheld, superseded or never published is not a previous review.
+The latest published review report of the same PR when a review task is first claimed, from any head and from an automatic or a manual task. The new review follows up on its findings. A result that was withheld, superseded or never published is not a previous review. A report that the current review report contract refuses, such as one stored with requirement sources before the spec moved into the PR description, is not a previous review either.
 _Avoid_: Last review, old review
 
 **Earlier finding**:
