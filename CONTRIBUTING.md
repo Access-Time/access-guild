@@ -157,7 +157,8 @@ Small pull requests are easier to review. Use a draft pull request when you want
 
 The reviewer checks the change against the spec. The spec is the text under the `## Spec` heading of the pull request description. Paste the approved spec there, for example the scope that the maintainer approved in the issue. A short text is enough for a small change. A link is context, not a spec: the hub reads no issue and no linked page.
 
-- The heading is `## Spec`, in any case. The section ends at the next `#` or `##` heading. HTML comments, such as the template's placeholder, do not count.
+- The heading is `## Spec`, in any case. The section ends at the next `#` or `##` heading outside a code fence. A `# comment` line in a fenced shell block stays in the spec.
+- HTML comments, such as the template's placeholder, do not count. Close every `<!--` with `-->`: an unclosed comment hides the rest of the description, including the spec.
 - The hub keeps the spec with the task when it admits the task. An edit to the description after that does not change a running review.
 - The rest of the description is context for the reviewer and the explainer, not a requirement.
 
