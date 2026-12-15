@@ -25,6 +25,7 @@ export const gitHubPullRequest = v.object({
   }),
   description: v.optional(v.object({ title: v.string(), body: v.string() })),
   spec: v.optional(v.string()),
+  requirements: v.optional(v.array(v.any())),
 });
 
 export const gitHubDelivered = v.union(
