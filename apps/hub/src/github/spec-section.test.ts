@@ -34,6 +34,26 @@ describe("the spec section of a PR description", () => {
     expect(specSection(body)).toBe("### Goal\n\nFaster.\n\n### Non-goals\n\nNone.");
   });
 
+  it.each([
+    ["backtick", "```"],
+    ["tilde", "~~~"],
+  ])("keeps heading-like lines inside a %s code fence", (_, fence) => {
+    const block = `${fence}sh\n# install deps\npnpm install\n## not a section\n${fence}`;
+    const body = `## Spec\n\nRun:\n\n${block}\n\nThen ship.\n\n## Validation\n\npnpm validate`;
+
+    expect(specSection(body)).toBe(`Run:\n\n${block}\n\nThen ship.`);
+  });
+
+  it("ends at a heading after a fence that a shorter fence did not close", () => {
+    const body = "## Spec\n\n````md\n```\n## Inner\n````\n\nDone.\n## Next\n\nLater.";
+
+    expect(specSection(body)).toBe("````md\n```\n## Inner\n````\n\nDone.");
+  });
+
+  it("is absent when an unclosed HTML comment starts before the ## Spec heading", () => {
+    expect(specSection("## Problem\n\n<!-- help\n\n## Spec\n\nFix the bug.")).toBeUndefined();
+  });
+
   it("is absent when the PR template's placeholder is all the section holds", async () => {
     const template = await readFile(TEMPLATE, "utf8");
 
