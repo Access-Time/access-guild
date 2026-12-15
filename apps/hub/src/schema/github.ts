@@ -1,6 +1,16 @@
 import { GITHUB_PULL_REQUEST } from "@access-guild/contracts/subjects/github-pull-request";
 import { v } from "convex/values";
 
+const requirementReference = v.union(
+  v.object({
+    kind: v.literal("issue"),
+    repository: v.string(),
+    number: v.number(),
+    url: v.string(),
+  }),
+  v.object({ kind: v.literal("link"), url: v.string() }),
+);
+
 export const gitHubPullRequest = v.object({
   source: v.literal(GITHUB_PULL_REQUEST),
   webhook: v.object({
@@ -25,7 +35,7 @@ export const gitHubPullRequest = v.object({
   }),
   description: v.optional(v.object({ title: v.string(), body: v.string() })),
   spec: v.optional(v.string()),
-  requirements: v.optional(v.array(v.any())),
+  requirements: v.optional(v.array(requirementReference)),
 });
 
 export const gitHubDelivered = v.union(
