@@ -98,7 +98,7 @@ describe("claim", () => {
     const t = hubTest();
     const { key } = await machineKeyFor(t, "laptop", "reviewer");
     const request = taskRequest({ kind: "review" });
-    const requirements = [{ kind: "link", url: "https://docs.acme.dev/spec.md" }];
+    const requirements = [{ kind: "link" as const, url: "https://docs.acme.dev/spec.md" }];
     const admittedEarlier = { ...request, subject: { ...request.subject, requirements } };
     const task = await seedTask(t, { kind: "review", request: admittedEarlier });
 
