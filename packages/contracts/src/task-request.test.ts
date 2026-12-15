@@ -101,18 +101,20 @@ describe("the task request a Board task carries", () => {
         },
       },
     ],
-    [
-      "requirement references beside its description",
-      {
-        ...request,
-        subject: {
-          ...subject,
-          requirements: [{ kind: "link", url: "https://docs.acme.dev/spec.md" }],
-        },
-      },
-    ],
     ["an unknown schema version", { ...request, schema: "access-guild.review-request/v1" }],
   ])("refuses a request with %s", (_label, invalid) => {
     expect(() => taskRequest.parse(invalid)).toThrow();
+  });
+
+  it("still reads a task admitted with requirement references before the spec", () => {
+    const admittedEarlier = {
+      ...request,
+      subject: {
+        ...subject,
+        requirements: [{ kind: "link", url: "https://docs.acme.dev/spec.md" }],
+      },
+    };
+
+    expect(taskRequest.parse(admittedEarlier).subject.pullRequest).toEqual(subject.pullRequest);
   });
 });

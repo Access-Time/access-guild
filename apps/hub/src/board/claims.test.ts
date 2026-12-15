@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../convex/_generated/api.js";
 import { claimAs, type HeldTask, heldTask, MINUTE, storedTask } from "../../testing/board.ts";
 import { type HubTest, hubTest, machineKeyFor, refusalOf } from "../../testing/hub.ts";
-import { seedTask } from "../../testing/tasks.ts";
+import { seedTask, taskRequest } from "../../testing/tasks.ts";
 import type { ClaimAnswer } from "./claims.ts";
 
 const NOW = Date.UTC(2026, 11, 6, 12);
@@ -92,6 +92,19 @@ describe("claim", () => {
       attempts: 3,
     });
     expect(stored?.claim).toEqual({ agent, until: claimedAt + 5 * MINUTE, epoch: 3 });
+  });
+
+  it("gives a task admitted with requirement references before the spec", async () => {
+    const t = hubTest();
+    const { key } = await machineKeyFor(t, "laptop", "reviewer");
+    const request = taskRequest({ kind: "review" });
+    const requirements = [{ kind: "link", url: "https://docs.acme.dev/spec.md" }];
+    const admittedEarlier = { ...request, subject: { ...request.subject, requirements } };
+    const task = await seedTask(t, { kind: "review", request: admittedEarlier });
+
+    const answer = await t.mutation(api.board.claim, { machineKey: key, taskId: task, ...CLAIM });
+
+    expect(answer).toMatchObject({ status: "claimed", request: admittedEarlier });
   });
 
   it("leases for 300 s when the agent asks for no lease", async () => {
